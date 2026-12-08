@@ -1,0 +1,228 @@
+import type { AlertNotifierConfig, WebhookRelayResult } from './types.js';
+
+export interface SheetsSyncWebhookPayload {
+  fromDate?: string;
+  toDate?: string;
+  rows?: Array<Record<string, unknown>>;
+  records?: Array<Record<string, unknown>>;
+}
+
+export interface AlertNotifierWebhookPayload {
+  type?: string;
+  table?: string;
+  test?: boolean;
+  record?: {
+    id?: string;
+    email?: string;
+    alert_type?: string;
+    severity?: string;
+    title?: string;
+    description?: string;
+    distance_meters?: number | null;
+    created_at?: string;
+  };
+}
+
+export async function handleSheetsSyncWebhook(
+  payload: SheetsSyncWebhookPayload,
+  webhookUrl: string | undefined = process.env.GOOGLE_SHEETS_WEBHOOK_URL,
+  fetchImpl: typeof fetch = fetch
+): Promise<WebhookRelayResult> {
+  const rows = Array.isArray(payload.rows)
+    ? payload.rows
+    : Array.isArray(payload.records)
+      ? payload.records
+      : [];
+
+  const targetUrl = (webhookUrl ?? '').trim();
+  if (!targetUrl) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'GOOGLE_SHEETS_WEBHOOK_URL is not configured.',
+      count: rows.length,
+    };
+  }
+
+  try {
+    const resp = await fetchImpl(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: 'hsg-telangana-backend',
+        fromDate: payload.fromDate ?? null,
+        toDate: payload.toDate ?? null,
+        syncedAtIso: new Date().toISOString(),
+        rows,
+      }),
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      return {
+        ok: false,
+        statusCode: resp.status,
+        reason: errText || `Sheets webhook returned HTTP ${resp.status}.`,
+        count: rows.length,
+      };
+    }
+
+    return {
+      ok: true,
+      statusCode: resp.status,
+      deliveries: ['google_sheets'],
+      count: rows.length,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason:
+        err instanceof Error ? err.message : 'Sheets webhook request failed.',
+      count: rows.length,
+    };
+  }
+}
+
+export async function handleAlertNotifierWebhook(
+  payload: AlertNotifierWebhookPayload,
+  config: AlertNotifierConfig = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<WebhookRelayResult> {
+  const alert = payload.record ?? {
+    alert_type: 'mock_gps_detected',
+    severity: 'high',
+    title: 'HSG Telangana Test Security Alert',
+    description: 'Test security notification triggered.',
+    email: 'test@hsgtelangana.in',
+    created_at: new Date().toISOString(),
+  };
+
+  const severity = (alert.severity ?? 'medium').toLowerCase();
+  if (!payload.test && severity !== 'critical' && severity !== 'high') {
+    return {
+      ok: true,
+      skipped: true,
+      reason: `Severity '${severity}' is below instant notification threshold.`,
+      deliveries: [],
+    };
+  }
+
+  const resendApiKey = (
+    config.resendApiKey ??
+    process.env.RESEND_API_KEY ??
+    ''
+  ).trim();
+  const resendFromEmail = (
+    config.resendFromEmail ??
+    process.env.ALERT_FROM_EMAIL ??
+    'HSG Security Alerts <alerts@hsgtelangana.in>'
+  ).trim();
+  const gmailWebhookUrl = (
+    config.gmailAlertWebhookUrl ??
+    process.env.GMAIL_ALERT_WEBHOOK_URL ??
+    ''
+  ).trim();
+  const adminAlertEmail = (
+    config.adminAlertEmail ??
+    process.env.ADMIN_ALERT_EMAIL ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+
+  const subject = `[HSG Telangana ${severity.toUpperCase()}] ${alert.title ?? alert.alert_type ?? 'Security Alert'}`;
+  const textBody = [
+    'Hindustan Scouts & Guides — Telangana State Headquarters',
+    'Attendance Security & Anti-Cheat Alert',
+    '------------------------------------------------------',
+    `Severity: ${severity.toUpperCase()}`,
+    `Alert Type: ${alert.alert_type ?? 'unknown'}`,
+    `Staff Email: ${alert.email ?? 'unknown'}`,
+    `Distance: ${alert.distance_meters != null ? `${Math.round(alert.distance_meters)} m` : 'N/A'}`,
+    `Details: ${alert.description ?? ''}`,
+    `Timestamp: ${alert.created_at ?? new Date().toISOString()}`,
+  ].join('\n');
+
+  const deliveries: string[] = [];
+
+  if (resendApiKey && adminAlertEmail) {
+    try {
+      const resp = await fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: resendFromEmail,
+          to: [adminAlertEmail],
+          subject,
+          text: textBody,
+        }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        return {
+          ok: false,
+          statusCode: resp.status,
+          reason: errText || `Resend returned HTTP ${resp.status}.`,
+          deliveries,
+        };
+      }
+      deliveries.push('resend');
+    } catch (err) {
+      return {
+        ok: false,
+        reason: err instanceof Error ? err.message : 'Resend request failed.',
+        deliveries,
+      };
+    }
+  }
+
+  if (gmailWebhookUrl) {
+    try {
+      const resp = await fetchImpl(gmailWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: adminAlertEmail || null,
+          subject,
+          text: textBody,
+          alert,
+        }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        return {
+          ok: false,
+          statusCode: resp.status,
+          reason: errText || `Gmail webhook returned HTTP ${resp.status}.`,
+          deliveries,
+        };
+      }
+      deliveries.push('gmail_webhook');
+    } catch (err) {
+      return {
+        ok: false,
+        reason:
+          err instanceof Error ? err.message : 'Gmail webhook request failed.',
+        deliveries,
+      };
+    }
+  }
+
+  if (deliveries.length === 0) {
+    return {
+      ok: false,
+      skipped: true,
+      reason:
+        'No alert delivery channel configured (set RESEND_API_KEY + ADMIN_ALERT_EMAIL or GMAIL_ALERT_WEBHOOK_URL).',
+      deliveries: [],
+    };
+  }
+
+  return {
+    ok: true,
+    deliveries,
+  };
+}

@@ -1,0 +1,657 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Camera,
+  Download,
+  Printer,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
+import {
+  DESIGNATIONS,
+  type AttendanceRecord,
+  type AttendanceType,
+  type Designation,
+  type Employee,
+  type GeofenceStatus,
+  type School,
+} from '../../types/domain';
+import { dataClient } from '../../services/dataClient';
+import {
+  exportDailyRegisterCsv,
+  formatIstDateTime,
+} from '../../services/monthlyReport';
+import { StatusBadge } from '../common/StatusBadge';
+
+export interface AttendanceRegisterTabProps {
+  records: AttendanceRecord[];
+  employees: Employee[];
+  schools: School[];
+  onRefresh: () => Promise<void>;
+  loading?: boolean;
+}
+
+function geofenceBadgeVariant(
+  status: GeofenceStatus | null
+): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status === 'inside') return 'success';
+  if (status === 'outside_exception') return 'warning';
+  if (status === 'blocked') return 'danger';
+  return 'neutral';
+}
+
+function riskBadgeVariant(score: number): 'success' | 'warning' | 'danger' {
+  if (score >= 40) return 'danger';
+  if (score > 0) return 'warning';
+  return 'success';
+}
+
+interface SelfieModalState {
+  record: AttendanceRecord;
+  employeeName: string;
+  schoolName: string;
+  checkinUrl: string | null;
+  checkoutUrl: string | null;
+  loading: boolean;
+  error: string | null;
+}
+
+export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
+  records,
+  employees,
+  schools,
+  onRefresh,
+  loading = false,
+}) => {
+  const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [schoolId, setSchoolId] = useState('all');
+  const [designation, setDesignation] = useState<'all' | Designation>('all');
+  const [attendanceType, setAttendanceType] = useState<'all' | AttendanceType>('all');
+  const [geofenceFilter, setGeofenceFilter] = useState<'all' | GeofenceStatus>('all');
+  const [demoFilter, setDemoFilter] = useState<'all' | 'live' | 'demo'>('all');
+  const [selfieModal, setSelfieModal] = useState<SelfieModalState | null>(null);
+
+  const employeesById = useMemo(
+    () => Object.fromEntries(employees.map((e) => [e.id, e])),
+    [employees]
+  );
+
+  const schoolsById = useMemo(
+    () => Object.fromEntries(schools.map((s) => [s.id, s])),
+    [schools]
+  );
+
+  const filteredRecords = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return records.filter((rec) => {
+      const emp = employeesById[rec.employee_id];
+      if (q) {
+        const hay = `${emp?.full_name ?? ''} ${emp?.hsg_id ?? ''} ${emp?.email ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (fromDate && rec.attendance_date < fromDate) return false;
+      if (toDate && rec.attendance_date > toDate) return false;
+      if (schoolId !== 'all' && rec.school_id !== schoolId) return false;
+      if (designation !== 'all' && emp?.designation !== designation) return false;
+      if (attendanceType !== 'all' && rec.attendance_type !== attendanceType) {
+        return false;
+      }
+      if (geofenceFilter !== 'all') {
+        const matchesCheckin = rec.checkin_geofence_status === geofenceFilter;
+        const matchesCheckout = rec.checkout_geofence_status === geofenceFilter;
+        if (!matchesCheckin && !matchesCheckout) return false;
+      }
+      if (demoFilter === 'live' && rec.is_demo) return false;
+      if (demoFilter === 'demo' && !rec.is_demo) return false;
+      return true;
+    });
+  }, [
+    records,
+    employeesById,
+    search,
+    fromDate,
+    toDate,
+    schoolId,
+    designation,
+    attendanceType,
+    geofenceFilter,
+    demoFilter,
+  ]);
+
+  const handleExportCsv = () => {
+    const csv = exportDailyRegisterCsv(filteredRecords, employeesById, schoolsById);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hsg-telangana-attendance-register-${fromDate || 'all'}-to-${toDate || 'latest'}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleOpenSelfieModal = async (rec: AttendanceRecord) => {
+    const emp = employeesById[rec.employee_id];
+    const sch = schoolsById[rec.school_id];
+
+    setSelfieModal({
+      record: rec,
+      employeeName: emp ? `${emp.full_name} (${emp.hsg_id})` : rec.employee_id,
+      schoolName: sch?.name ?? rec.school_id,
+      checkinUrl: null,
+      checkoutUrl: null,
+      loading: true,
+      error: null,
+    });
+
+    try {
+      const [checkinUrl, checkoutUrl] = await Promise.all([
+        rec.checkin_photo_path
+          ? dataClient.getSelfieSignedUrl(rec.checkin_photo_path)
+          : Promise.resolve(null),
+        rec.checkout_photo_path
+          ? dataClient.getSelfieSignedUrl(rec.checkout_photo_path)
+          : Promise.resolve(null),
+      ]);
+
+      setSelfieModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              checkinUrl,
+              checkoutUrl,
+              loading: false,
+            }
+          : null
+      );
+    } catch (err) {
+      setSelfieModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              loading: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to load selfie evidence.',
+            }
+          : null
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-xl font-bold text-hsg-navy">
+            Daily Attendance Register
+          </h2>
+          <p className="text-sm text-slate-600">
+            Verified IST check-in/check-out log, geofence distances, risk scores,
+            and live selfie evidence
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-green px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-hsg-green/90"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-navy px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-hsg-navy/90"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print / PDF View
+          </button>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="no-print grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-4">
+        <div className="relative sm:col-span-2">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by Name, HSG ID, or Email..."
+            className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-hsg-navy focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+            From Date (IST)
+          </label>
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+            To Date (IST)
+          </label>
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+            School
+          </label>
+          <select
+            value={schoolId}
+            onChange={(e) => setSchoolId(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="all">All Schools</option>
+            {schools.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+            Designation
+          </label>
+          <select
+            value={designation}
+            onChange={(e) =>
+              setDesignation(e.target.value as 'all' | Designation)
+            }
+            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="all">All Designations</option>
+            {DESIGNATIONS.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+            Attendance Type
+          </label>
+          <select
+            value={attendanceType}
+            onChange={(e) =>
+              setAttendanceType(e.target.value as 'all' | AttendanceType)
+            }
+            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="all">All Types</option>
+            <option value="full_day">Full Day</option>
+            <option value="half_day">Half Day</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+              Geofence
+            </label>
+            <select
+              value={geofenceFilter}
+              onChange={(e) =>
+                setGeofenceFilter(e.target.value as 'all' | GeofenceStatus)
+              }
+              className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+            >
+              <option value="all">All</option>
+              <option value="inside">Inside</option>
+              <option value="outside_exception">Outside Exception</option>
+              <option value="blocked">Blocked</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+              Source
+            </label>
+            <select
+              value={demoFilter}
+              onChange={(e) =>
+                setDemoFilter(e.target.value as 'all' | 'live' | 'demo')
+              }
+              className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+            >
+              <option value="all">Demo + Live</option>
+              <option value="live">Live Only</option>
+              <option value="demo">Demo Seeds</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Print-only Institutional Header */}
+      <div className="print-only mb-4 border-b-2 border-slate-800 pb-2">
+        <h1 className="text-lg font-bold">
+          HINDUSTAN SCOUTS &amp; GUIDES — TELANGANA STATE HEADQUARTERS
+        </h1>
+        <p className="text-xs">
+          Daily Staff Attendance Register • Records: {filteredRecords.length} •
+          Date Range: {fromDate || 'All'} to {toDate || 'Latest'}
+        </p>
+      </div>
+
+      {/* Register Table */}
+      <div className="print-container overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="no-print flex items-center justify-between border-b border-slate-100 px-4 py-2.5 text-xs text-slate-500">
+          <span>
+            Showing <strong className="text-slate-800">{filteredRecords.length}</strong>{' '}
+            of {records.length} attendance records
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+            <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              <tr>
+                <th className="px-3 py-3">Date (IST)</th>
+                <th className="px-3 py-3">Staff Member</th>
+                <th className="px-3 py-3">School</th>
+                <th className="px-3 py-3">Type</th>
+                <th className="px-3 py-3">Check-In (IST)</th>
+                <th className="px-3 py-3">Check-Out (IST)</th>
+                <th className="px-3 py-3">Risk</th>
+                <th className="no-print px-3 py-3 text-right">Live Selfies</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredRecords.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                    No attendance records match the selected filters.
+                  </td>
+                </tr>
+              ) : (
+                filteredRecords.map((rec) => {
+                  const emp = employeesById[rec.employee_id];
+                  const school = schoolsById[rec.school_id];
+
+                  return (
+                    <tr key={rec.id} className="hover:bg-slate-50/70">
+                      <td className="whitespace-nowrap px-3 py-3 font-semibold text-slate-800">
+                        <div>{rec.attendance_date}</div>
+                        {rec.is_demo && (
+                          <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                            DEMO
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-3">
+                        <div className="font-semibold text-slate-900">
+                          {emp?.full_name ?? 'Unknown Staff'}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {emp?.hsg_id ?? '—'} • {emp?.designation ?? '—'}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {emp?.email ?? rec.employee_id}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-3">
+                        <div className="font-medium text-slate-800">
+                          {school?.name ?? rec.school_id}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {school?.district ?? ''}
+                        </div>
+                      </td>
+
+                      <td className="whitespace-nowrap px-3 py-3">
+                        <StatusBadge
+                          variant={
+                            rec.attendance_type === 'full_day' ? 'info' : 'warning'
+                          }
+                        >
+                          {rec.attendance_type === 'full_day'
+                            ? 'Full Day'
+                            : 'Half Day'}
+                        </StatusBadge>
+                      </td>
+
+                      <td className="px-3 py-3">
+                        {rec.checkin_at ? (
+                          <div className="space-y-1">
+                            <div className="font-medium text-slate-800">
+                              {formatIstDateTime(rec.checkin_at)}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[11px] text-slate-600">
+                                {rec.checkin_distance_m !== null
+                                  ? `${Math.round(rec.checkin_distance_m)} m`
+                                  : '—'}
+                              </span>
+                              <StatusBadge
+                                variant={geofenceBadgeVariant(
+                                  rec.checkin_geofence_status
+                                )}
+                              >
+                                {rec.checkin_geofence_status ?? 'unknown'}
+                              </StatusBadge>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Not checked in</span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-3">
+                        {rec.checkout_at ? (
+                          <div className="space-y-1">
+                            <div className="font-medium text-slate-800">
+                              {formatIstDateTime(rec.checkout_at)}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[11px] text-slate-600">
+                                {rec.checkout_distance_m !== null
+                                  ? `${Math.round(rec.checkout_distance_m)} m`
+                                  : '—'}
+                              </span>
+                              <StatusBadge
+                                variant={geofenceBadgeVariant(
+                                  rec.checkout_geofence_status
+                                )}
+                              >
+                                {rec.checkout_geofence_status ?? 'unknown'}
+                              </StatusBadge>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-amber-600">Pending check-out</span>
+                        )}
+                      </td>
+
+                      <td className="whitespace-nowrap px-3 py-3">
+                        <StatusBadge variant={riskBadgeVariant(rec.risk_score)}>
+                          Risk {rec.risk_score}
+                        </StatusBadge>
+                      </td>
+
+                      <td className="no-print whitespace-nowrap px-3 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenSelfieModal(rec)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-hsg-navy/20 bg-hsg-navy/5 px-2.5 py-1.5 text-xs font-semibold text-hsg-navy hover:bg-hsg-navy/10"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          View Selfies
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Live Selfie Evidence Modal */}
+      {selfieModal && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live Selfie Verification Evidence"
+        >
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div>
+                <h3 className="text-base font-bold text-hsg-navy">
+                  Live Camera Selfie Evidence
+                </h3>
+                <p className="text-xs text-slate-600">
+                  {selfieModal.employeeName} • {selfieModal.schoolName} •{' '}
+                  {selfieModal.record.attendance_date}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelfieModal(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                aria-label="Close selfie modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5">
+              {selfieModal.loading && (
+                <p className="py-8 text-center text-sm text-slate-500">
+                  Fetching signed selfie verification URLs...
+                </p>
+              )}
+
+              {selfieModal.error && (
+                <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                  {selfieModal.error}
+                </div>
+              )}
+
+              {!selfieModal.loading && (
+                <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                  {/* Check-In Selfie */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase text-hsg-navy">
+                        Check-In Selfie
+                      </span>
+                      <StatusBadge
+                        variant={geofenceBadgeVariant(
+                          selfieModal.record.checkin_geofence_status
+                        )}
+                      >
+                        {selfieModal.record.checkin_geofence_status ?? 'none'}
+                      </StatusBadge>
+                    </div>
+                    {selfieModal.checkinUrl ? (
+                      <img
+                        src={selfieModal.checkinUrl}
+                        alt="Check-in live selfie"
+                        className="aspect-[4/3] w-full rounded-lg border border-slate-200 bg-slate-900 object-contain"
+                      />
+                    ) : (
+                      <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-xs text-slate-400">
+                        No Check-In photo recorded
+                      </div>
+                    )}
+                    <div className="mt-2 space-y-0.5 text-[11px] text-slate-600">
+                      <div>
+                        IST:{' '}
+                        {formatIstDateTime(selfieModal.record.checkin_at) || '—'}
+                      </div>
+                      <div>
+                        Distance:{' '}
+                        {selfieModal.record.checkin_distance_m !== null
+                          ? `${Math.round(selfieModal.record.checkin_distance_m)} m`
+                          : '—'}{' '}
+                        | Accuracy: ±
+                        {selfieModal.record.checkin_accuracy ?? '—'} m
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Check-Out Selfie */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase text-hsg-navy">
+                        Check-Out Selfie
+                      </span>
+                      <StatusBadge
+                        variant={geofenceBadgeVariant(
+                          selfieModal.record.checkout_geofence_status
+                        )}
+                      >
+                        {selfieModal.record.checkout_geofence_status ?? 'pending'}
+                      </StatusBadge>
+                    </div>
+                    {selfieModal.checkoutUrl ? (
+                      <img
+                        src={selfieModal.checkoutUrl}
+                        alt="Check-out live selfie"
+                        className="aspect-[4/3] w-full rounded-lg border border-slate-200 bg-slate-900 object-contain"
+                      />
+                    ) : (
+                      <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-xs text-slate-400">
+                        No Check-Out photo recorded yet
+                      </div>
+                    )}
+                    <div className="mt-2 space-y-0.5 text-[11px] text-slate-600">
+                      <div>
+                        IST:{' '}
+                        {formatIstDateTime(selfieModal.record.checkout_at) || '—'}
+                      </div>
+                      <div>
+                        Distance:{' '}
+                        {selfieModal.record.checkout_distance_m !== null
+                          ? `${Math.round(selfieModal.record.checkout_distance_m)} m`
+                          : '—'}{' '}
+                        | Accuracy: ±
+                        {selfieModal.record.checkout_accuracy ?? '—'} m
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

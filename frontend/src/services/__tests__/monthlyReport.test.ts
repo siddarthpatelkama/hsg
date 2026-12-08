@@ -1,0 +1,315 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  AttendanceRecord,
+  Employee,
+  Holiday,
+  School,
+  TelemetryEvent,
+} from '../../types/domain';
+import {
+  computeMonthlyStaffReport,
+  computeMonthlyWorkingDays,
+  escapeCsvCell,
+  exportDailyRegisterCsv,
+  exportMonthlyReportCsv,
+} from '../monthlyReport';
+
+function makeEmployee(overrides: Partial<Employee> = {}): Employee {
+  return {
+    id: 'emp-1',
+    auth_user_id: 'auth-1',
+    email: 'ramesh@hsgtelangana.in',
+    full_name: 'Ramesh Kumar',
+    hsg_id: 'HSG-TG-1001',
+    designation: 'Scout Master',
+    assigned_school_id: 'school-1',
+    approval_status: 'approved',
+    profile_locked: true,
+    is_demo_seed: false,
+    created_at: '2025-01-01T00:00:00.000Z',
+    updated_at: '2025-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeRecord(overrides: Partial<AttendanceRecord> = {}): AttendanceRecord {
+  return {
+    id: 'rec-1',
+    employee_id: 'emp-1',
+    school_id: 'school-1',
+    attendance_date: '2025-01-02',
+    attendance_type: 'full_day',
+    checkin_at: '2025-01-02T03:30:00.000Z',
+    checkin_lat: 17.4036,
+    checkin_lng: 78.5144,
+    checkin_accuracy: 10,
+    checkin_distance_m: 12,
+    checkin_photo_path: 'auth-1/2025-01-02/checkin.jpg',
+    checkin_geofence_status: 'inside',
+    checkout_at: '2025-01-02T11:30:00.000Z',
+    checkout_lat: 17.4036,
+    checkout_lng: 78.5144,
+    checkout_accuracy: 12,
+    checkout_distance_m: 15,
+    checkout_photo_path: 'auth-1/2025-01-02/checkout.jpg',
+    checkout_geofence_status: 'inside',
+    risk_score: 0,
+    flags: {},
+    is_demo: false,
+    ...overrides,
+  };
+}
+
+describe('computeMonthlyWorkingDays', () => {
+  it('includes Monday through Saturday and excludes all Sundays', () => {
+    // January 2025 has 31 days; Sundays are Jan 5, 12, 19, 26 -> 27 Mon-Sat working days
+    const days = computeMonthlyWorkingDays(2025, 1, [], '2025-01-31');
+    expect(days).toHaveLength(27);
+    expect(days).not.toContain('2025-01-05');
+    expect(days).not.toContain('2025-01-12');
+    expect(days).not.toContain('2025-01-19');
+    expect(days).not.toContain('2025-01-26');
+    // Saturdays must be included
+    expect(days).toContain('2025-01-04');
+    expect(days).toContain('2025-01-25');
+  });
+
+  it('excludes admin-marked holidays and honors upToIsoDate cutoff', () => {
+    const holidays: Holiday[] = [
+      {
+        id: 'h-1',
+        holiday_date: '2025-01-01',
+        name: 'New Year',
+        created_at: '2025-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'h-2',
+        holiday_date: '2025-01-15',
+        name: 'Sankranti',
+        created_at: '2025-01-01T00:00:00.000Z',
+      },
+    ];
+    // Cutoff 2025-01-10: Jan 1..10 has 10 days, minus Sunday Jan 5 and Holiday Jan 1 -> 8 days
+    const days = computeMonthlyWorkingDays(2025, 1, holidays, '2025-01-10');
+    expect(days).toEqual([
+      '2025-01-02',
+      '2025-01-03',
+      '2025-01-04',
+      '2025-01-06',
+      '2025-01-07',
+      '2025-01-08',
+      '2025-01-09',
+      '2025-01-10',
+    ]);
+  });
+
+  it('returns [] for a future month when upToIsoDate is omitted', () => {
+    expect(computeMonthlyWorkingDays(2099, 6, [])).toEqual([]);
+  });
+});
+
+describe('computeMonthlyStaffReport', () => {
+  it('tallies full_day, half_day, distinct days_worked, missing_dates, geofence violations, and app_opens', () => {
+    const emp1 = makeEmployee();
+    const pendingEmp = makeEmployee({
+      id: 'emp-pending',
+      email: 'pending@hsgtelangana.in',
+      approval_status: 'pending',
+    });
+
+    const holidays: Holiday[] = [
+      {
+        id: 'h-1',
+        holiday_date: '2025-01-01',
+        name: 'New Year',
+        created_at: '2025-01-01T00:00:00.000Z',
+      },
+    ];
+    // Scope: 2025-01-01..2025-01-06 -> working days are Jan 2, 3, 4, 6 (Jan 1 holiday, Jan 5 Sunday)
+    const records: AttendanceRecord[] = [
+      makeRecord({
+        id: 'r-1',
+        attendance_date: '2025-01-02',
+        attendance_type: 'full_day',
+        checkin_geofence_status: 'inside',
+        checkout_geofence_status: 'inside',
+      }),
+      makeRecord({
+        id: 'r-2',
+        attendance_date: '2025-01-03',
+        attendance_type: 'half_day',
+        checkin_geofence_status: 'outside_exception',
+        checkout_geofence_status: 'inside',
+      }),
+      makeRecord({
+        id: 'r-3',
+        attendance_date: '2025-01-04',
+        attendance_type: 'full_day',
+        checkin_at: null,
+        checkout_at: null,
+      }),
+    ];
+
+    const telemetryEvents: TelemetryEvent[] = [
+      {
+        id: 't-1',
+        employee_id: 'emp-1',
+        email: emp1.email,
+        session_id: 's-1',
+        event_type: 'app_open',
+        event_date: '2025-01-02',
+        server_timestamp: '2025-01-02T03:25:00.000Z',
+        client_timestamp: '2025-01-02T03:25:00.000Z',
+        latitude: 17.4036,
+        longitude: 78.5144,
+        accuracy: 10,
+        user_agent: 'vitest',
+        platform: 'web',
+        metadata: {},
+      },
+      {
+        id: 't-2',
+        employee_id: 'emp-1',
+        email: emp1.email,
+        session_id: 's-2',
+        event_type: 'app_open',
+        event_date: '2025-01-03',
+        server_timestamp: '2025-01-03T03:25:00.000Z',
+        client_timestamp: '2025-01-03T03:25:00.000Z',
+        latitude: 17.4036,
+        longitude: 78.5144,
+        accuracy: 10,
+        user_agent: 'vitest',
+        platform: 'web',
+        metadata: {},
+      },
+      {
+        id: 't-3',
+        employee_id: 'emp-1',
+        email: emp1.email,
+        session_id: 's-2',
+        event_type: 'geofence_blocked',
+        event_date: '2025-01-03',
+        server_timestamp: '2025-01-03T03:26:00.000Z',
+        client_timestamp: '2025-01-03T03:26:00.000Z',
+        latitude: 17.41,
+        longitude: 78.5144,
+        accuracy: 12,
+        user_agent: 'vitest',
+        platform: 'web',
+        metadata: {},
+      },
+      // Different month should be excluded
+      {
+        id: 't-4',
+        employee_id: 'emp-1',
+        email: emp1.email,
+        session_id: 's-3',
+        event_type: 'app_open',
+        event_date: '2025-02-01',
+        server_timestamp: '2025-02-01T03:25:00.000Z',
+        client_timestamp: '2025-02-01T03:25:00.000Z',
+        latitude: 17.4036,
+        longitude: 78.5144,
+        accuracy: 10,
+        user_agent: 'vitest',
+        platform: 'web',
+        metadata: {},
+      },
+    ];
+
+    const report = computeMonthlyStaffReport({
+      year: 2025,
+      month1To12: 1,
+      employees: [emp1, pendingEmp],
+      records,
+      holidays,
+      telemetryEvents,
+      upToIsoDate: '2025-01-06',
+    });
+
+    expect(report).toHaveLength(1);
+    const summary = report[0];
+    expect(summary.employee_id).toBe('emp-1');
+    expect(summary.working_days_in_scope).toBe(4);
+    expect(summary.days_worked).toBe(2);
+    expect(summary.full_days).toBe(1);
+    expect(summary.half_days).toBe(1);
+    expect(summary.missing_dates).toEqual(['2025-01-04', '2025-01-06']);
+    expect(summary.missing_checkins_count).toBe(2);
+    // 1 outside_exception record + 1 geofence_blocked telemetry event = 2
+    expect(summary.geofence_violations_count).toBe(2);
+    expect(summary.total_app_opens).toBe(2);
+  });
+});
+
+describe('CSV escaping and exports', () => {
+  it('escapes RFC 4180 special characters and mitigates CSV formula injection', () => {
+    expect(escapeCsvCell('=CMD("calc")')).toBe('"\'=CMD(""calc"")"');
+    expect(escapeCsvCell('+1234')).toBe("'+1234");
+    expect(escapeCsvCell('-SUM(A1:A2)')).toBe("'-SUM(A1:A2)");
+    expect(escapeCsvCell('@malicious')).toBe("'@malicious");
+    expect(escapeCsvCell('Hyderabad, Telangana')).toBe(
+      '"Hyderabad, Telangana"'
+    );
+    expect(escapeCsvCell('Line1\nLine2')).toBe('"Line1\nLine2"');
+    expect(escapeCsvCell(null)).toBe('');
+  });
+
+  it('exports daily register CSV with headers and formula-safe cells', () => {
+    const emp = makeEmployee({ full_name: '=Ramesh, Kumar' });
+    const school: School = {
+      id: 'school-1',
+      name: 'HSG Telangana HQ',
+      place_id: null,
+      address: 'Vidya Nagar',
+      district: 'Hyderabad',
+      latitude: 17.4036,
+      longitude: 78.5144,
+      radius_meters: 200,
+      geofence_mode: 'strict',
+      is_active: true,
+      is_demo_seed: false,
+      created_at: '2025-01-01T00:00:00.000Z',
+    };
+    const csv = exportDailyRegisterCsv(
+      [makeRecord()],
+      { 'emp-1': emp },
+      { 'school-1': school }
+    );
+    const lines = csv.split('\r\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('Attendance Date,HSG ID,Full Name');
+    expect(lines[1]).toContain('"\'=Ramesh, Kumar"');
+    expect(lines[1]).toContain('HSG Telangana HQ');
+  });
+
+  it('exports monthly report CSV with month label and sanitized cells', () => {
+    const csv = exportMonthlyReportCsv(
+      [
+        {
+          employee_id: 'emp-1',
+          full_name: '+Anitha',
+          hsg_id: 'HSG-TG-1002',
+          email: 'anitha@hsgtelangana.in',
+          designation: 'Guide Captain',
+          working_days_in_scope: 25,
+          days_worked: 23,
+          full_days: 20,
+          half_days: 3,
+          missing_checkins_count: 2,
+          missing_dates: ['2025-01-10', '2025-01-20'],
+          geofence_violations_count: 1,
+          total_app_opens: 30,
+        },
+      ],
+      2025,
+      1
+    );
+    const lines = csv.split('\r\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('Month,HSG ID,Full Name');
+    expect(lines[1]).toContain('2025-01,HSG-TG-1002,\'+Anitha');
+    expect(lines[1]).toContain('2025-01-10; 2025-01-20');
+  });
+});

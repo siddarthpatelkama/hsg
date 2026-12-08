@@ -1,0 +1,263 @@
+package in.hsgtelangana.attendance;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@CapacitorPlugin(
+    name = "MockLocationCheck",
+    permissions = {
+        @Permission(
+            strings = {
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            },
+            alias = "location"
+        )
+    }
+)
+public class MockLocationPlugin extends Plugin {
+
+    private static final long LOCATION_TIMEOUT_MS = 8000L;
+
+    @PluginMethod
+    public void checkCurrentLocation(PluginCall call) {
+        if (getPermissionState("location") != PermissionState.GRANTED) {
+            requestPermissionForAlias("location", call, "locationPermissionCallback");
+            return;
+        }
+        resolveVerifiedLocation(call);
+    }
+
+    @PermissionCallback
+    private void locationPermissionCallback(PluginCall call) {
+        if (getPermissionState("location") == PermissionState.GRANTED) {
+            resolveVerifiedLocation(call);
+        } else {
+            call.reject("Location permission is required to verify school geofence.");
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void resolveVerifiedLocation(PluginCall call) {
+        Context context = getContext();
+        LocationManager locationManager =
+            (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+
+        if (locationManager == null) {
+            call.reject("Device LocationManager service is unavailable.");
+            return;
+        }
+
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+        final LocationListener listener = new LocationListener() {
+            @Override
+            public void onLocationChanged(Location location) {
+                if (completed.compareAndSet(false, true)) {
+                    try {
+                        locationManager.removeUpdates(this);
+                    } catch (Exception ignored) {
+                    }
+                    deliverLocationResult(call, location);
+                }
+            }
+
+            @Override
+            public void onStatusChanged(String provider, int status, Bundle extras) {
+            }
+
+            @Override
+            public void onProviderEnabled(String provider) {
+            }
+
+            @Override
+            public void onProviderDisabled(String provider) {
+            }
+        };
+
+        boolean requested = false;
+        try {
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    0L,
+                    0f,
+                    listener,
+                    Looper.getMainLooper()
+                );
+                requested = true;
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    0L,
+                    0f,
+                    listener,
+                    Looper.getMainLooper()
+                );
+                requested = true;
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (!requested) {
+            Location fallback = getBestLastKnownLocation(locationManager);
+            if (fallback != null && completed.compareAndSet(false, true)) {
+                deliverLocationResult(call, fallback);
+            } else {
+                call.reject("GPS and Network location providers are disabled. Please enable Location.");
+            }
+            return;
+        }
+
+        mainHandler.postDelayed(() -> {
+            if (completed.compareAndSet(false, true)) {
+                try {
+                    locationManager.removeUpdates(listener);
+                } catch (Exception ignored) {
+                }
+                Location fallback = getBestLastKnownLocation(locationManager);
+                if (fallback != null) {
+                    deliverLocationResult(call, fallback);
+                } else {
+                    call.reject("Timed out waiting for verified GPS fix. Move outdoors and retry.");
+                }
+            }
+        }, LOCATION_TIMEOUT_MS);
+    }
+
+    @SuppressLint("MissingPermission")
+    private Location getBestLastKnownLocation(LocationManager locationManager) {
+        Location best = null;
+        String[] providers = new String[] {
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        };
+        for (String provider : providers) {
+            try {
+                Location candidate = locationManager.getLastKnownLocation(provider);
+                if (candidate == null) {
+                    continue;
+                }
+                if (best == null || candidate.getAccuracy() < best.getAccuracy()) {
+                    best = candidate;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return best;
+    }
+
+    private void deliverLocationResult(PluginCall call, Location location) {
+        boolean locationMockFlag = isLocationMarkedMock(location);
+        boolean legacyMockSetting = isLegacyMockLocationSettingEnabled(getContext());
+        List<String> mockPackages = findInstalledMockLocationPackages(getContext());
+
+        JSArray packagesArray = new JSArray();
+        for (String pkg : mockPackages) {
+            packagesArray.put(pkg);
+        }
+
+        JSObject result = new JSObject();
+        result.put("lat", location.getLatitude());
+        result.put("lng", location.getLongitude());
+        result.put("accuracy", location.hasAccuracy() ? location.getAccuracy() : 999f);
+        result.put("isMock", locationMockFlag || legacyMockSetting);
+        result.put("mockSourcePackages", packagesArray);
+        result.put("provider", location.getProvider() != null ? location.getProvider() : "unknown");
+
+        call.resolve(result);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean isLocationMarkedMock(Location location) {
+        if (location == null) {
+            return false;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                return location.isMock();
+            }
+            if (Build.VERSION.SDK_INT >= 18) {
+                return location.isFromMockProvider();
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean isLegacyMockLocationSettingEnabled(Context context) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            return false;
+        }
+        try {
+            String setting = Settings.Secure.getString(
+                context.getContentResolver(),
+                Settings.Secure.ALLOW_MOCK_LOCATION
+            );
+            return setting != null && !"0".equals(setting);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private List<String> findInstalledMockLocationPackages(Context context) {
+        List<String> matches = new ArrayList<>();
+        try {
+            PackageManager pm = context.getPackageManager();
+            List<PackageInfo> packages = pm.getInstalledPackages(PackageManager.GET_PERMISSIONS);
+            for (PackageInfo pkgInfo : packages) {
+                if (pkgInfo == null || pkgInfo.requestedPermissions == null) {
+                    continue;
+                }
+                ApplicationInfo appInfo = pkgInfo.applicationInfo;
+                if (appInfo != null && (appInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
+                    continue;
+                }
+                for (String perm : pkgInfo.requestedPermissions) {
+                    if ("android.permission.ACCESS_MOCK_LOCATION".equals(perm)) {
+                        matches.add(pkgInfo.packageName);
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // API 30+ package visibility restrictions are handled gracefully.
+        }
+        return matches;
+    }
+}

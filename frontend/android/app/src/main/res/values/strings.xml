@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">HSG Telangana Attendance</string>
+    <string name="title_activity_main">HSG Telangana Attendance</string>
+    <string name="package_name">in.hsgtelangana.attendance</string>
+    <string name="custom_url_scheme">in.hsgtelangana.attendance</string>
+</resources>

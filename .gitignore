@@ -1,0 +1,29 @@
+# Dependencies & Build Outputs
+**/node_modules/
+**/dist/
+dist-ssr/
+**/coverage/
+*.tsbuildinfo
+
+# Environment & Secrets
+**/.env
+**/.env.local
+**/.env.*.local
+
+# Agent & Tooling State
+.agents/
+
+# Android / Gradle Build Artifacts
+frontend/android/app/build/
+frontend/android/build/
+frontend/android/.gradle/
+.gradle/
+*.apk
+*.aab
+local.properties
+
+# Logs & OS Files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

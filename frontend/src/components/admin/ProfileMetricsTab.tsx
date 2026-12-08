@@ -1,0 +1,639 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Camera,
+  CheckCircle2,
+  MapPin,
+  Navigation,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+} from 'lucide-react';
+import type {
+  AttendanceRecord,
+  CheatAlert,
+  Employee,
+  EmployeeMetricsSummary,
+  School,
+  TelemetryEvent,
+  TelemetryEventType,
+} from '../../types/domain';
+import {
+  formatIstDateTime,
+  getIstDateString,
+} from '../../services/monthlyReport';
+import { StatusBadge } from '../common/StatusBadge';
+
+export interface ProfileMetricsTabProps {
+  employees: Employee[];
+  records: AttendanceRecord[];
+  schools: School[];
+  telemetryEvents: TelemetryEvent[];
+  alerts: CheatAlert[];
+  onRefresh: () => Promise<void>;
+  loading?: boolean;
+}
+
+function eventBadgeVariant(
+  type: TelemetryEventType
+): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
+  switch (type) {
+    case 'checkin_submit':
+    case 'checkout_submit':
+    case 'photo_capture':
+      return 'success';
+    case 'mock_gps_detected':
+    case 'security_override_attempt':
+    case 'geofence_blocked':
+      return 'danger';
+    case 'camera_cancel':
+    case 'app_background':
+    case 'app_close':
+      return 'warning';
+    case 'app_open':
+    case 'app_resume':
+    case 'gps_acquire':
+    case 'camera_open':
+      return 'info';
+    default:
+      return 'neutral';
+  }
+}
+
+export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
+  employees,
+  records,
+  schools,
+  telemetryEvents,
+  alerts,
+  onRefresh,
+  loading = false,
+}) => {
+  const todayIst = getIstDateString();
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
+    employees[0]?.id ?? ''
+  );
+  const [scopeMode, setScopeMode] = useState<'month' | 'date'>('month');
+  const [selectedMonth, setSelectedMonth] = useState(todayIst.slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState(todayIst);
+  const [timelineOrder, setTimelineOrder] = useState<'asc' | 'desc'>('desc');
+
+  useEffect(() => {
+    if (!selectedEmployeeId && employees.length > 0) {
+      setSelectedEmployeeId(employees[0].id);
+    } else if (
+      selectedEmployeeId &&
+      employees.length > 0 &&
+      !employees.some((e) => e.id === selectedEmployeeId)
+    ) {
+      setSelectedEmployeeId(employees[0].id);
+    }
+  }, [employees, selectedEmployeeId]);
+
+  const selectedEmployee = useMemo(
+    () => employees.find((e) => e.id === selectedEmployeeId) ?? null,
+    [employees, selectedEmployeeId]
+  );
+
+  const schoolsById = useMemo(
+    () => Object.fromEntries(schools.map((s) => [s.id, s])),
+    [schools]
+  );
+
+  const scopeValue = scopeMode === 'month' ? selectedMonth : selectedDate;
+
+  const summary: EmployeeMetricsSummary = useMemo(() => {
+    const matchesScope = (dateStr: string) =>
+      scopeMode === 'month'
+        ? dateStr.startsWith(selectedMonth)
+        : dateStr === selectedDate;
+
+    const empEvents = telemetryEvents.filter((ev) => {
+      const sameEmp =
+        ev.employee_id === selectedEmployeeId ||
+        (selectedEmployee &&
+          ev.email.toLowerCase() === selectedEmployee.email.toLowerCase());
+      return sameEmp && matchesScope(ev.event_date);
+    });
+
+    const empRecords = records.filter(
+      (r) => r.employee_id === selectedEmployeeId && matchesScope(r.attendance_date)
+    );
+
+    const empAlerts = alerts.filter((a) => {
+      const sameEmp =
+        a.employee_id === selectedEmployeeId ||
+        (selectedEmployee &&
+          a.email.toLowerCase() === selectedEmployee.email.toLowerCase());
+      if (!sameEmp) return false;
+      const alertIstDate = getIstDateString(new Date(a.created_at));
+      return matchesScope(alertIstDate);
+    });
+
+    const appOpens = empEvents.filter((e) => e.event_type === 'app_open').length;
+    const appClosesAndBackgrounds = empEvents.filter(
+      (e) => e.event_type === 'app_close' || e.event_type === 'app_background'
+    ).length;
+    const cameraOpens = empEvents.filter(
+      (e) => e.event_type === 'camera_open'
+    ).length;
+    const cameraCancels = empEvents.filter(
+      (e) => e.event_type === 'camera_cancel'
+    ).length;
+    const gpsAcquisitions = empEvents.filter(
+      (e) => e.event_type === 'gps_acquire'
+    ).length;
+    const geofenceBlocks = empEvents.filter(
+      (e) => e.event_type === 'geofence_blocked'
+    ).length;
+    const mockOrSuspiciousTriggers =
+      empEvents.filter(
+        (e) =>
+          e.event_type === 'mock_gps_detected' ||
+          e.event_type === 'security_override_attempt'
+      ).length +
+      empAlerts.filter(
+        (a) =>
+          a.alert_type === 'mock_gps_detected' ||
+          a.alert_type === 'security_override_attempt' ||
+          a.alert_type === 'impossible_travel'
+      ).length;
+
+    const completedShifts = empRecords.filter(
+      (r) => r.checkin_at !== null && r.checkout_at !== null
+    ).length;
+
+    const sortedEvents = [...empEvents].sort((a, b) =>
+      timelineOrder === 'asc'
+        ? a.server_timestamp.localeCompare(b.server_timestamp)
+        : b.server_timestamp.localeCompare(a.server_timestamp)
+    );
+
+    return {
+      employeeId: selectedEmployeeId,
+      dateOrMonth: scopeValue,
+      appOpens,
+      appClosesAndBackgrounds,
+      cameraOpens,
+      cameraCancels,
+      gpsAcquisitions,
+      geofenceBlocks,
+      mockOrSuspiciousTriggers,
+      completedShifts,
+      events: sortedEvents,
+      alerts: empAlerts,
+    };
+  }, [
+    selectedEmployeeId,
+    selectedEmployee,
+    scopeMode,
+    selectedMonth,
+    selectedDate,
+    scopeValue,
+    telemetryEvents,
+    records,
+    alerts,
+    timelineOrder,
+  ]);
+
+  const dailyActivityBars = useMemo(() => {
+    const byDate = new Map<
+      string,
+      { date: string; opens: number; closes: number }
+    >();
+    summary.events.forEach((ev) => {
+      const entry = byDate.get(ev.event_date) ?? {
+        date: ev.event_date,
+        opens: 0,
+        closes: 0,
+      };
+      if (ev.event_type === 'app_open' || ev.event_type === 'app_resume') {
+        entry.opens += 1;
+      } else if (
+        ev.event_type === 'app_close' ||
+        ev.event_type === 'app_background'
+      ) {
+        entry.closes += 1;
+      }
+      byDate.set(ev.event_date, entry);
+    });
+    const list = Array.from(byDate.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+    const maxVal = Math.max(
+      1,
+      ...list.map((d) => Math.max(d.opens, d.closes))
+    );
+    return { list, maxVal };
+  }, [summary.events]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-xl font-bold text-hsg-navy">
+            Staff Profile Telemetry &amp; Audit Metrics
+          </h2>
+          <p className="text-sm text-slate-600">
+            App open/close lifecycle, camera cancels, GPS acquisitions, upload
+            timestamps, and anti-cheat alerts per employee
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void onRefresh()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh Telemetry
+        </button>
+      </div>
+
+      {/* Employee & Date/Month Picker */}
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-3">
+        <div>
+          <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Select Employee
+          </label>
+          <select
+            aria-label="Select employee"
+            value={selectedEmployeeId}
+            onChange={(e) => setSelectedEmployeeId(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900"
+          >
+            {employees.length === 0 ? (
+              <option value="">No staff records available</option>
+            ) : (
+              employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.full_name} ({emp.hsg_id}) — {emp.designation}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Scope Mode
+          </label>
+          <div className="inline-flex w-full rounded-lg border border-slate-300 bg-slate-50 p-1">
+            <button
+              type="button"
+              onClick={() => setScopeMode('month')}
+              className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                scopeMode === 'month'
+                  ? 'bg-hsg-navy text-white'
+                  : 'text-slate-700 hover:bg-white'
+              }`}
+            >
+              Monthly View
+            </button>
+            <button
+              type="button"
+              onClick={() => setScopeMode('date')}
+              className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                scopeMode === 'date'
+                  ? 'bg-hsg-navy text-white'
+                  : 'text-slate-700 hover:bg-white'
+              }`}
+            >
+              Specific IST Date
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+            {scopeMode === 'month' ? 'Select Month' : 'Select IST Date'}
+          </label>
+          {scopeMode === 'month' ? (
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-900"
+            />
+          ) : (
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-900"
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Employee Identity Bar */}
+      {selectedEmployee && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-base font-bold text-hsg-navy">
+                {selectedEmployee.full_name}
+              </span>
+              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
+                {selectedEmployee.hsg_id}
+              </span>
+              <StatusBadge
+                variant={
+                  selectedEmployee.approval_status === 'approved'
+                    ? 'success'
+                    : selectedEmployee.approval_status === 'pending'
+                    ? 'warning'
+                    : 'danger'
+                }
+              >
+                {selectedEmployee.approval_status}
+              </StatusBadge>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {selectedEmployee.designation} • {selectedEmployee.email} • Assigned:{' '}
+              {selectedEmployee.assigned_school_id
+                ? schoolsById[selectedEmployee.assigned_school_id]?.name ??
+                  selectedEmployee.assigned_school_id
+                : 'Unassigned'}
+            </p>
+          </div>
+          <div className="text-xs font-medium text-slate-500 tabular-nums">
+            Audit Scope: <strong className="text-slate-800">{scopeValue}</strong>
+          </div>
+        </div>
+      )}
+
+      {/* Summary Telemetry KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>App Opens</span>
+            <Smartphone className="h-4 w-4 text-hsg-navy" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-hsg-navy">
+            {summary.appOpens}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>Closes / Bg</span>
+            <Activity className="h-4 w-4 text-amber-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-slate-900">
+            {summary.appClosesAndBackgrounds}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>Cam Open / Cancel</span>
+            <Camera className="h-4 w-4 text-hsg-saffron" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-slate-900">
+            {summary.cameraOpens}{' '}
+            <span className="text-sm font-medium text-slate-400">/</span>{' '}
+            <span className="text-amber-700">{summary.cameraCancels}</span>
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>GPS Fixes</span>
+            <Navigation className="h-4 w-4 text-sky-700" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-sky-800">
+            {summary.gpsAcquisitions}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>Geofence Blocks</span>
+            <MapPin className="h-4 w-4 text-red-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-red-700">
+            {summary.geofenceBlocks}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>Mock / Suspicious</span>
+            <ShieldAlert className="h-4 w-4 text-red-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-red-700">
+            {summary.mockOrSuspiciousTriggers}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase text-slate-500">
+            <span>Shifts Done</span>
+            <CheckCircle2 className="h-4 w-4 text-hsg-green" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-hsg-green">
+            {summary.completedShifts}
+          </p>
+        </div>
+      </div>
+
+      {/* Daily App Open / Close Activity Bar Chart */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-hsg-navy">
+              Daily App Open &amp; Close / Background Activity
+            </h3>
+            <p className="text-xs text-slate-500">
+              Session opens vs closes/backgrounds per IST date in scope
+            </p>
+          </div>
+          <div className="flex items-center gap-4 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-hsg-navy" />
+              Opens / Resumes
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-hsg-saffron" />
+              Closes / Backgrounds
+            </span>
+          </div>
+        </div>
+
+        {dailyActivityBars.list.length === 0 ? (
+          <p className="py-6 text-center text-xs text-slate-400">
+            No app lifecycle events recorded in {scopeValue}.
+          </p>
+        ) : (
+          <div className="flex items-end gap-3 overflow-x-auto pb-2 pt-4">
+            {dailyActivityBars.list.map((bar) => {
+              const openPct = Math.max(
+                8,
+                Math.round((bar.opens / dailyActivityBars.maxVal) * 100)
+              );
+              const closePct = Math.max(
+                bar.closes > 0 ? 8 : 0,
+                Math.round((bar.closes / dailyActivityBars.maxVal) * 100)
+              );
+              return (
+                <div
+                  key={bar.date}
+                  className="flex min-w-[64px] flex-col items-center gap-1.5"
+                >
+                  <div className="flex h-28 items-end gap-1.5">
+                    <div className="flex flex-col items-center">
+                      <span className="mb-1 text-[10px] font-semibold tabular-nums text-hsg-navy">
+                        {bar.opens}
+                      </span>
+                      <div
+                        className="w-5 rounded-t bg-hsg-navy"
+                        style={{ height: `${Math.round(openPct * 0.9)}px` }}
+                        title={`${bar.date}: ${bar.opens} opens/resumes`}
+                      />
+                    </div>
+                    <div className="flex flex-col items-center">
+                      <span className="mb-1 text-[10px] font-semibold tabular-nums text-orange-700">
+                        {bar.closes}
+                      </span>
+                      <div
+                        className="w-5 rounded-t bg-hsg-saffron"
+                        style={{ height: `${Math.round(closePct * 0.9)}px` }}
+                        title={`${bar.date}: ${bar.closes} closes/backgrounds`}
+                      />
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {bar.date.slice(5)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Employee Alerts & Chronological Audit Timeline */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        {/* Audit Timeline */}
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
+          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+            <div>
+              <h3 className="text-sm font-bold text-hsg-navy">
+                Chronological Audit Timeline ({summary.events.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Server IST timestamps including check-in/out upload events
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setTimelineOrder((o) => (o === 'desc' ? 'asc' : 'desc'))
+              }
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              {timelineOrder === 'desc' ? 'Newest First' : 'Oldest First'}
+            </button>
+          </div>
+
+          {summary.events.length === 0 ? (
+            <p className="px-5 py-8 text-center text-xs text-slate-400">
+              No telemetry audit events found for this employee in {scopeValue}.
+            </p>
+          ) : (
+            <div className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
+              {summary.events.map((ev) => (
+                <div key={ev.id} className="px-5 py-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge variant={eventBadgeVariant(ev.event_type)}>
+                        {ev.event_type}
+                      </StatusBadge>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                        {ev.platform}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700">
+                      IST {formatIstDateTime(ev.server_timestamp)}
+                    </span>
+                  </div>
+
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 tabular-nums">
+                    {ev.latitude !== null && ev.longitude !== null && (
+                      <span>
+                        GPS: {ev.latitude.toFixed(5)}, {ev.longitude.toFixed(5)}
+                      </span>
+                    )}
+                    {ev.accuracy !== null && (
+                      <span>Accuracy: ±{Math.round(ev.accuracy)} m</span>
+                    )}
+                    <span className="font-mono text-[10px] text-slate-400">
+                      Session: {ev.session_id}
+                    </span>
+                  </div>
+
+                  {ev.metadata && Object.keys(ev.metadata).length > 0 && (
+                    <pre className="mt-1.5 overflow-x-auto rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10px] text-slate-600">
+                      {JSON.stringify(ev.metadata)}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Employee Filtered Alerts */}
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 px-5 py-3.5">
+            <h3 className="text-sm font-bold text-hsg-navy">
+              Employee Security Alerts ({summary.alerts.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Filtered alerts raised in {scopeValue}
+            </p>
+          </div>
+
+          {summary.alerts.length === 0 ? (
+            <div className="px-5 py-8 text-center">
+              <CheckCircle2 className="mx-auto h-7 w-7 text-hsg-green/70" />
+              <p className="mt-2 text-xs font-medium text-slate-600">
+                No security alerts for this employee in {scopeValue}.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {summary.alerts.map((alert) => (
+                <div key={alert.id} className="space-y-1.5 px-5 py-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusBadge
+                      variant={
+                        alert.severity === 'critical' || alert.severity === 'high'
+                          ? 'danger'
+                          : alert.severity === 'medium'
+                          ? 'warning'
+                          : 'info'
+                      }
+                    >
+                      {alert.severity.toUpperCase()}
+                    </StatusBadge>
+                    <StatusBadge variant={alert.resolved ? 'success' : 'warning'}>
+                      {alert.resolved ? 'Resolved' : 'Open'}
+                    </StatusBadge>
+                  </div>
+                  <p className="font-bold text-slate-900">{alert.title}</p>
+                  <p className="text-slate-600">{alert.description}</p>
+                  <p className="font-mono text-[10px] tabular-nums text-slate-400">
+                    IST {formatIstDateTime(alert.created_at)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,420 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CalendarPlus,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Printer,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
+import type {
+  AttendanceRecord,
+  Employee,
+  Holiday,
+  TelemetryEvent,
+} from '../../types/domain';
+import {
+  computeMonthlyStaffReport,
+  computeMonthlyWorkingDays,
+  exportMonthlyReportCsv,
+  getIstDateString,
+} from '../../services/monthlyReport';
+import { StatusBadge } from '../common/StatusBadge';
+
+export interface MonthlyReportTabProps {
+  employees: Employee[];
+  records: AttendanceRecord[];
+  holidays: Holiday[];
+  telemetryEvents: TelemetryEvent[];
+  onAddHoliday: (input: { holiday_date: string; name: string }) => Promise<void>;
+  onRemoveHoliday: (id: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
+  loading?: boolean;
+}
+
+export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
+  employees,
+  records,
+  holidays,
+  telemetryEvents,
+  onAddHoliday,
+  onRemoveHoliday,
+  onRefresh,
+  loading = false,
+}) => {
+  const defaultMonth = getIstDateString().slice(0, 7);
+  const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
+  const [holidayDrawerOpen, setHolidayDrawerOpen] = useState(false);
+  const [holidayDate, setHolidayDate] = useState('');
+  const [holidayName, setHolidayName] = useState('');
+  const [holidayBusy, setHolidayBusy] = useState(false);
+  const [holidayError, setHolidayError] = useState<string | null>(null);
+  const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<string, boolean>>({});
+
+  const { year, month1To12 } = useMemo(() => {
+    const [yStr, mStr] = selectedMonth.split('-');
+    return {
+      year: Number(yStr) || new Date().getFullYear(),
+      month1To12: Number(mStr) || 1,
+    };
+  }, [selectedMonth]);
+
+  const workingDays = useMemo(
+    () => computeMonthlyWorkingDays(year, month1To12, holidays),
+    [year, month1To12, holidays]
+  );
+
+  const summaries = useMemo(
+    () =>
+      computeMonthlyStaffReport({
+        year,
+        month1To12,
+        employees,
+        records,
+        holidays,
+        telemetryEvents,
+      }),
+    [year, month1To12, employees, records, holidays, telemetryEvents]
+  );
+
+  const monthHolidays = useMemo(
+    () => holidays.filter((h) => h.holiday_date.startsWith(selectedMonth)),
+    [holidays, selectedMonth]
+  );
+
+  const toggleExpanded = (employeeId: string) => {
+    setExpandedEmployeeIds((prev) => ({
+      ...prev,
+      [employeeId]: !prev[employeeId],
+    }));
+  };
+
+  const handleAddHolidaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setHolidayError(null);
+    if (!holidayDate || !holidayName.trim()) {
+      setHolidayError('Please enter both a holiday date and holiday name.');
+      return;
+    }
+    setHolidayBusy(true);
+    try {
+      await onAddHoliday({ holiday_date: holidayDate, name: holidayName.trim() });
+      setHolidayDate('');
+      setHolidayName('');
+    } catch (err) {
+      setHolidayError(
+        err instanceof Error ? err.message : 'Failed to add holiday.'
+      );
+    } finally {
+      setHolidayBusy(false);
+    }
+  };
+
+  const handleExportMonthlyCsv = () => {
+    const csv = exportMonthlyReportCsv(summaries, year, month1To12);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hsg-telangana-monthly-report-${selectedMonth}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-xl font-bold text-hsg-navy">
+            Monthly Working-Day Attendance Report
+          </h2>
+          <p className="text-sm text-slate-600">
+            Mon–Sat working schedule excluding Sundays and State HQ marked
+            holidays ({workingDays.length} working days in scope for{' '}
+            <span className="font-semibold text-slate-800">{selectedMonth}</span>)
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="month"
+            aria-label="Select report month"
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800"
+          />
+
+          <button
+            type="button"
+            onClick={() => setHolidayDrawerOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-hsg-saffron/40 bg-orange-50 px-3 py-2 text-xs font-semibold text-orange-800 hover:bg-orange-100"
+          >
+            <CalendarPlus className="h-3.5 w-3.5" />
+            Manage Holidays ({holidays.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportMonthlyCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-green px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-hsg-green/90"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Monthly CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-navy px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-hsg-navy/90"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print / PDF Monthly Report
+          </button>
+        </div>
+      </div>
+
+      {/* Holiday Management Drawer */}
+      {holidayDrawerOpen && (
+        <div className="no-print rounded-xl border border-orange-200 bg-white p-5 shadow-sm">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-hsg-navy">
+                Telangana Public &amp; School Holidays
+              </h3>
+              <p className="text-xs text-slate-500">
+                Marked dates are excluded from Mon–Sat missing check-in
+                calculations. {monthHolidays.length} holiday(s) in{' '}
+                {selectedMonth}.
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleAddHolidaySubmit(e)}
+            className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end"
+          >
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Holiday Date
+              </label>
+              <input
+                type="date"
+                value={holidayDate}
+                onChange={(e) => setHolidayDate(e.target.value)}
+                required
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div className="flex-1">
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Holiday Name
+              </label>
+              <input
+                type="text"
+                value={holidayName}
+                onChange={(e) => setHolidayName(e.target.value)}
+                placeholder="e.g., Bathukamma / Sankranti"
+                required
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={holidayBusy}
+              className="rounded-lg bg-hsg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-hsg-navy/90 disabled:opacity-60"
+            >
+              {holidayBusy ? 'Saving...' : 'Add Holiday'}
+            </button>
+          </form>
+
+          {holidayError && (
+            <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {holidayError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            {holidays.length === 0 ? (
+              <span className="text-xs text-slate-400">
+                No holidays configured yet.
+              </span>
+            ) : (
+              holidays.map((h) => (
+                <div
+                  key={h.id}
+                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs ${
+                    h.holiday_date.startsWith(selectedMonth)
+                      ? 'border-orange-300 bg-orange-50 text-orange-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <span className="font-mono font-semibold">{h.holiday_date}</span>
+                  <span>{h.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => void onRemoveHoliday(h.id)}
+                    aria-label={`Remove holiday ${h.name}`}
+                    className="rounded-full p-0.5 text-slate-400 hover:bg-red-100 hover:text-red-600"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Print-only Institutional Header */}
+      <div className="print-only mb-4 border-b-2 border-slate-800 pb-2">
+        <h1 className="text-lg font-bold">
+          HINDUSTAN SCOUTS &amp; GUIDES — TELANGANA STATE HEADQUARTERS
+        </h1>
+        <p className="text-xs">
+          Monthly Staff Attendance Summary ({selectedMonth}) • Working Days in
+          Scope (Mon–Sat excl. holidays): {workingDays.length}
+        </p>
+      </div>
+
+      {/* Monthly Report Table */}
+      <div className="print-container overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+            <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              <tr>
+                <th className="px-3 py-3">Full Name</th>
+                <th className="px-3 py-3">HSG ID</th>
+                <th className="px-3 py-3">Designation</th>
+                <th className="px-3 py-3 text-center">Working Days</th>
+                <th className="px-3 py-3 text-center">Days Worked</th>
+                <th className="px-3 py-3 text-center">Full Days</th>
+                <th className="px-3 py-3 text-center">Half Days</th>
+                <th className="px-3 py-3">Missing Check-Ins</th>
+                <th className="px-3 py-3 text-center">Geofence Violations</th>
+                <th className="px-3 py-3 text-center">App Opens</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {summaries.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
+                    No approved staff members available for {selectedMonth}.
+                  </td>
+                </tr>
+              ) : (
+                summaries.map((row) => {
+                  const isExpanded = Boolean(expandedEmployeeIds[row.employee_id]);
+                  return (
+                    <React.Fragment key={row.employee_id}>
+                      <tr className="hover:bg-slate-50/70">
+                        <td className="px-3 py-3">
+                          <div className="font-semibold text-slate-900">
+                            {row.full_name}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {row.email}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 font-mono font-medium text-slate-700">
+                          {row.hsg_id}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-slate-700">
+                          {row.designation}
+                        </td>
+                        <td className="px-3 py-3 text-center font-semibold text-slate-700">
+                          {row.working_days_in_scope}
+                        </td>
+                        <td className="px-3 py-3 text-center font-bold text-hsg-green">
+                          {row.days_worked}
+                        </td>
+                        <td className="px-3 py-3 text-center font-medium text-slate-800">
+                          {row.full_days}
+                        </td>
+                        <td className="px-3 py-3 text-center font-medium text-slate-800">
+                          {row.half_days}
+                        </td>
+                        <td className="px-3 py-3">
+                          {row.missing_checkins_count === 0 ? (
+                            <StatusBadge variant="success">0 Missed</StatusBadge>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusBadge variant="danger">
+                                {row.missing_checkins_count} Missed
+                              </StatusBadge>
+                              <button
+                                type="button"
+                                onClick={() => toggleExpanded(row.employee_id)}
+                                className="no-print inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    Hide Dates <ChevronUp className="h-3 w-3" />
+                                  </>
+                                ) : (
+                                  <>
+                                    View Dates <ChevronDown className="h-3 w-3" />
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-center">
+                          <StatusBadge
+                            variant={
+                              row.geofence_violations_count > 0
+                                ? 'warning'
+                                : 'neutral'
+                            }
+                          >
+                            {row.geofence_violations_count}
+                          </StatusBadge>
+                        </td>
+                        <td className="px-3 py-3 text-center font-semibold text-hsg-navy">
+                          {row.total_app_opens}
+                        </td>
+                      </tr>
+
+                      {isExpanded && row.missing_dates.length > 0 && (
+                        <tr className="bg-red-50/40">
+                          <td colSpan={10} className="px-4 py-3">
+                            <div className="text-[11px] font-semibold uppercase tracking-wide text-red-800">
+                              Exact Missed Working Dates (Mon–Sat excl. holidays):
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {row.missing_dates.map((dateStr) => (
+                                <span
+                                  key={dateStr}
+                                  className="rounded-md border border-red-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-red-700"
+                                >
+                                  {dateStr}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
