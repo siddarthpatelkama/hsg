@@ -196,7 +196,6 @@ export function exportDailyRegisterCsv(
     'Check-Out Distance (m)',
     'Check-Out Geofence',
     'Risk Score',
-    'Demo Record',
   ];
 
   const rows = records.map((rec) => {
@@ -218,7 +217,6 @@ export function exportDailyRegisterCsv(
       rec.checkout_distance_m ?? '',
       rec.checkout_geofence_status ?? '',
       rec.risk_score,
-      rec.is_demo ? 'Yes' : 'No',
     ]
       .map(escapeCsvCell)
       .join(',');

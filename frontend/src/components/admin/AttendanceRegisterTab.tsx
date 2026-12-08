@@ -70,7 +70,6 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
   const [designation, setDesignation] = useState<'all' | Designation>('all');
   const [attendanceType, setAttendanceType] = useState<'all' | AttendanceType>('all');
   const [geofenceFilter, setGeofenceFilter] = useState<'all' | GeofenceStatus>('all');
-  const [demoFilter, setDemoFilter] = useState<'all' | 'live' | 'demo'>('all');
   const [selfieModal, setSelfieModal] = useState<SelfieModalState | null>(null);
 
   const employeesById = useMemo(
@@ -103,8 +102,6 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
         const matchesCheckout = rec.checkout_geofence_status === geofenceFilter;
         if (!matchesCheckin && !matchesCheckout) return false;
       }
-      if (demoFilter === 'live' && rec.is_demo) return false;
-      if (demoFilter === 'demo' && !rec.is_demo) return false;
       return true;
     });
   }, [
@@ -117,7 +114,6 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
     designation,
     attendanceType,
     geofenceFilter,
-    demoFilter,
   ]);
 
   const handleExportCsv = () => {
@@ -317,40 +313,22 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
           </select>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
-              Geofence
-            </label>
-            <select
-              value={geofenceFilter}
-              onChange={(e) =>
-                setGeofenceFilter(e.target.value as 'all' | GeofenceStatus)
-              }
-              className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-            >
-              <option value="all">All</option>
-              <option value="inside">Inside</option>
-              <option value="outside_exception">Outside Exception</option>
-              <option value="blocked">Blocked</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
-              Source
-            </label>
-            <select
-              value={demoFilter}
-              onChange={(e) =>
-                setDemoFilter(e.target.value as 'all' | 'live' | 'demo')
-              }
-              className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-            >
-              <option value="all">Demo + Live</option>
-              <option value="live">Live Only</option>
-              <option value="demo">Demo Seeds</option>
-            </select>
-          </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">
+            Geofence
+          </label>
+          <select
+            value={geofenceFilter}
+            onChange={(e) =>
+              setGeofenceFilter(e.target.value as 'all' | GeofenceStatus)
+            }
+            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="all">All</option>
+            <option value="inside">Inside</option>
+            <option value="outside_exception">Outside Exception</option>
+            <option value="blocked">Blocked</option>
+          </select>
         </div>
       </div>
 
@@ -404,11 +382,6 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                     <tr key={rec.id} className="hover:bg-slate-50/70">
                       <td className="whitespace-nowrap px-3 py-3 font-semibold text-slate-800">
                         <div>{rec.attendance_date}</div>
-                        {rec.is_demo && (
-                          <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                            DEMO
-                          </span>
-                        )}
                       </td>
 
                       <td className="px-3 py-3">

@@ -6,7 +6,6 @@ import type {
   AuthSession,
   CheatAlert,
   Designation,
-  DevSimulatedGpsOverride,
   Employee,
   Holiday,
   School,
@@ -15,18 +14,17 @@ import type {
   TelemetryEvent,
   TelemetryEventType,
 } from '../types/domain';
-import {
-  devPreviewStore,
-  getRuntimeMode as resolveRuntimeMode,
-  isDevPreviewMode,
-} from './devPreviewStore';
 import { getIstDateString } from './monthlyReport';
-import { getConfiguredAdminEmail, supabase } from './supabaseClient';
+import {
+  getConfiguredAdminEmail,
+  isSupabaseConfigured,
+  supabase,
+} from './supabaseClient';
 
 function requireSupabase() {
   if (!supabase) {
     throw new Error(
-      'Supabase client is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.'
+      'Supabase client is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local.'
     );
   }
   return supabase;
@@ -58,16 +56,12 @@ function getMonthDateRange(monthPrefix: string): { start: string; end: string } 
 }
 
 export const dataClient = {
-  getRuntimeMode(): 'supabase' | 'dev_preview' | 'misconfigured' {
-    return resolveRuntimeMode();
+  getRuntimeMode(): 'supabase' | 'misconfigured' {
+    return isSupabaseConfigured() && supabase ? 'supabase' : 'misconfigured';
   },
 
   async getSession(): Promise<AuthSession | null> {
-    const mode = resolveRuntimeMode();
-    if (mode === 'dev_preview') {
-      return devPreviewStore.getSession();
-    }
-    if (mode === 'misconfigured' || !supabase) {
+    if (!isSupabaseConfigured() || !supabase) {
       return null;
     }
 
@@ -103,12 +97,6 @@ export const dataClient = {
   },
 
   async signInWithGoogle(): Promise<void> {
-    const mode = resolveRuntimeMode();
-    if (mode === 'dev_preview') {
-      throw new Error(
-        'Use devSignInAs() when running in Localhost Dev Preview Mode.'
-      );
-    }
     const client = requireSupabase();
     const redirectTo =
       typeof window !== 'undefined' ? window.location.origin : undefined;
@@ -128,10 +116,6 @@ export const dataClient = {
   },
 
   async signOut(): Promise<void> {
-    if (isDevPreviewMode()) {
-      devPreviewStore.signOut();
-      return;
-    }
     if (!supabase) return;
     const { error } = await supabase.auth.signOut();
     if (error) {
@@ -142,11 +126,7 @@ export const dataClient = {
   onAuthStateChange(
     listener: (session: AuthSession | null) => void
   ): () => void {
-    const mode = resolveRuntimeMode();
-    if (mode === 'dev_preview') {
-      return devPreviewStore.onAuthStateChange(listener);
-    }
-    if (mode === 'misconfigured' || !supabase) {
+    if (!isSupabaseConfigured() || !supabase) {
       return () => {};
     }
 
@@ -161,33 +141,7 @@ export const dataClient = {
     };
   },
 
-  async devSignInAs(email: string, displayName?: string): Promise<AuthSession> {
-    if (!isDevPreviewMode()) {
-      throw new Error(
-        'devSignInAs is only allowed in Localhost Dev Preview Mode.'
-      );
-    }
-    return devPreviewStore.signInAs(email, displayName);
-  },
-
-  getDevSimulatedGps(): DevSimulatedGpsOverride | null {
-    if (!isDevPreviewMode()) {
-      return null;
-    }
-    return devPreviewStore.getSimulatedGps();
-  },
-
-  setDevSimulatedGps(override: DevSimulatedGpsOverride | null): void {
-    if (!isDevPreviewMode()) {
-      return;
-    }
-    devPreviewStore.setSimulatedGps(override);
-  },
-
   async getAppConfig(): Promise<AppConfig> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.getAppConfig();
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('app_config')
@@ -213,9 +167,6 @@ export const dataClient = {
       >
     >
   ): Promise<AppConfig> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.updateAppConfig(patch);
-    }
     const client = requireSupabase();
     const current = await dataClient.getAppConfig();
     const normalizedPatch = {
@@ -240,9 +191,6 @@ export const dataClient = {
   },
 
   async getMyEmployeeProfile(): Promise<Employee | null> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.getMyEmployeeProfile();
-    }
     const client = requireSupabase();
     const { data, error } = await client.rpc('get_or_link_my_employee');
     if (error) {
@@ -261,9 +209,6 @@ export const dataClient = {
     designation: Designation;
     assigned_school_id: string;
   }): Promise<Employee> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.upsertMyEmployeeProfile(input);
-    }
     const client = requireSupabase();
     const { data, error } = await client.rpc('upsert_my_employee_profile', {
       p_full_name: input.full_name,
@@ -278,9 +223,6 @@ export const dataClient = {
   },
 
   async listEmployees(): Promise<Employee[]> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.listEmployees();
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('employees')
@@ -300,9 +242,6 @@ export const dataClient = {
     assigned_school_id: string | null;
     approval_status?: ApprovalStatus;
   }): Promise<Employee> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.preRegisterEmployee(input);
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('employees')
@@ -314,7 +253,6 @@ export const dataClient = {
         assigned_school_id: input.assigned_school_id,
         approval_status: input.approval_status ?? 'approved',
         profile_locked: true,
-        is_demo_seed: false,
       })
       .select('*')
       .single();
@@ -338,9 +276,6 @@ export const dataClient = {
       >
     >
   ): Promise<Employee> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.updateEmployee(id, patch);
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('employees')
@@ -357,35 +292,7 @@ export const dataClient = {
     return data as Employee;
   },
 
-  async deleteDemoSeeds(): Promise<void> {
-    if (isDevPreviewMode()) {
-      devPreviewStore.deleteDemoSeeds();
-      return;
-    }
-    const client = requireSupabase();
-    const { error: attErr } = await client
-      .from('attendance_records')
-      .delete()
-      .eq('is_demo', true);
-    if (attErr) throw attErr;
-
-    const { error: empErr } = await client
-      .from('employees')
-      .delete()
-      .eq('is_demo_seed', true);
-    if (empErr) throw empErr;
-
-    const { error: schErr } = await client
-      .from('schools')
-      .delete()
-      .eq('is_demo_seed', true);
-    if (schErr) throw schErr;
-  },
-
   async listSchools(includeInactive = false): Promise<School[]> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.listSchools(includeInactive);
-    }
     const client = requireSupabase();
     let query = client
       .from('schools')
@@ -402,9 +309,6 @@ export const dataClient = {
   },
 
   async createSchool(input: Omit<School, 'id' | 'created_at'>): Promise<School> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.createSchool(input);
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('schools')
@@ -421,9 +325,6 @@ export const dataClient = {
     id: string,
     patch: Partial<Omit<School, 'id' | 'created_at'>>
   ): Promise<School> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.updateSchool(id, patch);
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('schools')
@@ -438,10 +339,6 @@ export const dataClient = {
   },
 
   async deleteSchool(id: string): Promise<void> {
-    if (isDevPreviewMode()) {
-      devPreviewStore.deleteSchool(id);
-      return;
-    }
     const client = requireSupabase();
     const { error } = await client.from('schools').delete().eq('id', id);
     if (error) {
@@ -450,9 +347,6 @@ export const dataClient = {
   },
 
   async getTodayAttendance(employeeId: string): Promise<AttendanceRecord | null> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.getTodayAttendance(employeeId);
-    }
     const client = requireSupabase();
     const todayIst = getIstDateString();
     const { data, error } = await client
@@ -470,10 +364,6 @@ export const dataClient = {
   async submitAttendanceAction(
     input: SubmitAttendanceInput
   ): Promise<SubmitAttendanceResult> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.submitAttendanceAction(input);
-    }
-
     const client = requireSupabase();
     const {
       data: { user },
@@ -558,9 +448,6 @@ export const dataClient = {
     schoolId?: string;
     employeeId?: string;
   }): Promise<AttendanceRecord[]> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.listAttendanceRecords(filters);
-    }
     const client = requireSupabase();
     let query = client
       .from('attendance_records')
@@ -610,10 +497,6 @@ export const dataClient = {
     accuracy?: number | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    if (isDevPreviewMode()) {
-      devPreviewStore.recordTelemetry(event);
-      return;
-    }
     if (!supabase) return;
 
     const {
@@ -652,9 +535,6 @@ export const dataClient = {
     eventDate?: string;
     monthPrefix?: string;
   }): Promise<TelemetryEvent[]> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.listTelemetryEvents(filters);
-    }
     const client = requireSupabase();
     let query = client
       .from('telemetry_events')
@@ -682,9 +562,6 @@ export const dataClient = {
   async createCheatAlert(
     input: Omit<CheatAlert, 'id' | 'resolved' | 'resolved_at' | 'created_at'>
   ): Promise<CheatAlert> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.createCheatAlert(input);
-    }
     const client = requireSupabase();
     const { data, error } = await client.rpc('record_security_alert', {
       p_alert_type: input.alert_type,
@@ -705,9 +582,6 @@ export const dataClient = {
     employeeId?: string;
     unresolvedOnly?: boolean;
   }): Promise<CheatAlert[]> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.listCheatAlerts(filters);
-    }
     const client = requireSupabase();
     let query = client
       .from('cheat_alerts')
@@ -729,9 +603,6 @@ export const dataClient = {
   },
 
   async resolveCheatAlert(id: string): Promise<CheatAlert> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.resolveCheatAlert(id);
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('cheat_alerts')
@@ -749,9 +620,6 @@ export const dataClient = {
   },
 
   async listHolidays(): Promise<Holiday[]> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.listHolidays();
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('holidays')
@@ -767,9 +635,6 @@ export const dataClient = {
     holiday_date: string;
     name: string;
   }): Promise<Holiday> {
-    if (isDevPreviewMode()) {
-      return devPreviewStore.addHoliday(input);
-    }
     const client = requireSupabase();
     const { data, error } = await client
       .from('holidays')
@@ -786,10 +651,6 @@ export const dataClient = {
   },
 
   async removeHoliday(id: string): Promise<void> {
-    if (isDevPreviewMode()) {
-      devPreviewStore.removeHoliday(id);
-      return;
-    }
     const client = requireSupabase();
     const { error } = await client.from('holidays').delete().eq('id', id);
     if (error) {

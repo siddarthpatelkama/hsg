@@ -34,7 +34,6 @@ CREATE TABLE schools (
   radius_meters integer NOT NULL DEFAULT 200 CHECK (radius_meters >= 20 AND radius_meters <= 5000),
   geofence_mode text NOT NULL DEFAULT 'strict' CHECK (geofence_mode IN ('strict', 'exception_flagged')),
   is_active boolean NOT NULL DEFAULT true,
-  is_demo_seed boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -49,7 +48,6 @@ CREATE TABLE employees (
   assigned_school_id uuid REFERENCES schools(id) ON DELETE SET NULL,
   approval_status text NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('approved', 'pending', 'suspended')),
   profile_locked boolean NOT NULL DEFAULT true,
-  is_demo_seed boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -77,7 +75,6 @@ CREATE TABLE attendance_records (
   checkout_geofence_status text CHECK (checkout_geofence_status IN ('inside', 'outside_exception', 'blocked')),
   risk_score integer NOT NULL DEFAULT 0,
   flags jsonb NOT NULL DEFAULT '{}'::jsonb,
-  is_demo boolean NOT NULL DEFAULT false,
   UNIQUE (employee_id, attendance_date)
 );
 
@@ -417,8 +414,7 @@ INSERT INTO public.schools (
   longitude,
   radius_meters,
   geofence_mode,
-  is_active,
-  is_demo_seed
+  is_active
 )
 SELECT
   'HSG Telangana State Headquarters',
@@ -429,79 +425,7 @@ SELECT
   78.5144,
   200,
   'strict',
-  true,
-  false
+  true
 WHERE NOT EXISTS (
   SELECT 1 FROM public.schools WHERE name = 'HSG Telangana State Headquarters'
-);
-
--- 4 Sample Telangana Schools (flagged is_demo_seed = true for one-click admin cleanup)
-INSERT INTO public.schools (
-  name,
-  place_id,
-  address,
-  district,
-  latitude,
-  longitude,
-  radius_meters,
-  geofence_mode,
-  is_active,
-  is_demo_seed
-)
-SELECT
-  v.name,
-  v.place_id,
-  v.address,
-  v.district,
-  v.latitude,
-  v.longitude,
-  v.radius_meters,
-  v.geofence_mode,
-  true,
-  true
-FROM (
-  VALUES
-    (
-      'Zilla Parishad High School, Amberpet',
-      'zphs-amberpet-hyd',
-      'Amberpet Main Road, Amberpet, Hyderabad, Telangana 500013',
-      'Hyderabad',
-      17.3916,
-      78.5182,
-      200,
-      'strict'
-    ),
-    (
-      'Telangana State Residential School, Saroornagar',
-      'tsrs-saroornagar-rr',
-      'Saroornagar, Rangareddy District, Telangana 500035',
-      'Rangareddy',
-      17.3563,
-      78.5326,
-      200,
-      'strict'
-    ),
-    (
-      'Govt High School, Kazipet',
-      'ghs-kazipet-hnk',
-      'Station Road, Kazipet, Hanumakonda, Telangana 506003',
-      'Hanumakonda',
-      17.9784,
-      79.5122,
-      200,
-      'strict'
-    ),
-    (
-      'Kendriya Vidyalaya, Bowenpally',
-      'kv-bowenpally-sec',
-      'Bowenpally, Secunderabad, Telangana 500009',
-      'Medchal-Malkajgiri',
-      17.4685,
-      78.4774,
-      200,
-      'strict'
-    )
-) AS v(name, place_id, address, district, latitude, longitude, radius_meters, geofence_mode)
-WHERE NOT EXISTS (
-  SELECT 1 FROM public.schools s WHERE s.name = v.name
 );

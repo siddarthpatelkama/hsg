@@ -28,7 +28,6 @@ import { MonthlyReportTab } from '../../components/admin/MonthlyReportTab';
 import { ProfileMetricsTab } from '../../components/admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
 import { StaffDirectoryTab } from '../../components/admin/StaffDirectoryTab';
-import { DevPreviewBanner } from '../../components/common/DevPreviewBanner';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 
 export interface AdminPortalProps {
@@ -36,7 +35,6 @@ export interface AdminPortalProps {
   appConfig: AppConfig;
   onRefreshConfig: () => Promise<void>;
   onSignOut: () => void;
-  onSwitchDevAccount?: (email: string, name?: string) => Promise<void>;
 }
 
 type AdminTabId =
@@ -53,7 +51,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   appConfig,
   onRefreshConfig,
   onSignOut,
-  onSwitchDevAccount,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
   const [loading, setLoading] = useState(true);
@@ -170,11 +167,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     await loadAllAdminData();
   };
 
-  const handleDeleteDemoSeeds = async () => {
-    await dataClient.deleteDemoSeeds();
-    await loadAllAdminData();
-  };
-
   const handlePreRegister = async (input: {
     email: string;
     full_name: string;
@@ -269,10 +261,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   return (
     <div className="min-h-screen bg-hsg-surface">
       <div className="no-print">
-        <DevPreviewBanner
-          session={session}
-          onSwitchAccount={onSwitchDevAccount}
-        />
         <InstitutionalHeader
           session={session}
           subtitle="State Headquarters — Admin Command Portal"
@@ -381,7 +369,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onCreateSchool={handleCreateSchool}
             onUpdateSchool={handleUpdateSchool}
             onDeleteSchool={handleDeleteSchool}
-            onDeleteDemoSeeds={handleDeleteDemoSeeds}
             onRefresh={loadAllAdminData}
             loading={loading}
           />

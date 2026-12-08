@@ -28,7 +28,7 @@ The workspace is cleanly divided into two independently deployable packages:
 # Install dependencies in both frontend/ and backend/
 npm run install:all
 
-# Start Localhost Dev Preview (no Supabase env vars required on localhost)
+# Configure frontend/.env.local first (from frontend/.env.example) and start Vite
 npm run dev
 
 # Start frontend or backend individually

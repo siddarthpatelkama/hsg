@@ -1,6 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
-  DevSimulatedGpsOverride,
   GpsSample,
   TelemetryEvent,
   VerifiedGpsResult,
@@ -243,22 +242,7 @@ export function analyzeGpsSamples(
 export async function acquireVerifiedLocation(options?: {
   previousAnchor?: { lat: number; lng: number; timestampMs: number } | null;
   timeoutMs?: number;
-  simulatedOverride?: DevSimulatedGpsOverride | null;
 }): Promise<VerifiedGpsResult> {
-  if (options?.simulatedOverride) {
-    const ov = options.simulatedOverride;
-    const sample: GpsSample = {
-      lat: ov.lat,
-      lng: ov.lng,
-      accuracy: ov.accuracy,
-      timestampMs: Date.now(),
-      isMock: ov.isMock,
-      provider: 'dev_simulated',
-      mockSourcePackages: ov.isMock ? ['dev.preview.mock'] : [],
-    };
-    return analyzeGpsSamples([sample], options.previousAnchor);
-  }
-
   if (Capacitor.isNativePlatform()) {
     try {
       const nativeLoc = await MockLocationCheck.checkCurrentLocation();

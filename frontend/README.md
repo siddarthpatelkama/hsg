@@ -4,9 +4,7 @@ Standalone frontend package for the **Hindustan Scouts & Guides (Telangana) Staf
 
 ## Local Development
 
-### Localhost Dev Preview Mode (Zero Backend Setup Required)
-
-When `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are empty and the app runs on `localhost` or `127.0.0.1`, it runs in **Localhost Dev Preview Mode** backed by `localStorage` with 5 pre-seeded Telangana schools and demo staff.
+Configure `.env.local` from `.env.example` with your real Supabase URL, Supabase anon key, and designated admin Gmail ID before running the dev server:
 
 ```bash
 npm install

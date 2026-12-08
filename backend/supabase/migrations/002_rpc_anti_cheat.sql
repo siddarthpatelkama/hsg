@@ -195,8 +195,7 @@ BEGIN
     designation,
     assigned_school_id,
     approval_status,
-    profile_locked,
-    is_demo_seed
+    profile_locked
   )
   VALUES (
     v_uid,
@@ -206,8 +205,7 @@ BEGIN
     p_designation,
     p_assigned_school_id,
     v_approval_status,
-    true,
-    false
+    true
   )
   RETURNING * INTO v_emp;
 
@@ -666,8 +664,7 @@ BEGIN
       checkin_photo_path,
       checkin_geofence_status,
       risk_score,
-      flags,
-      is_demo
+      flags
     )
     VALUES (
       v_emp.id,
@@ -682,8 +679,7 @@ BEGIN
       p_photo_path,
       v_geofence_status,
       v_risk_score,
-      coalesce(p_flags, '{}'::jsonb),
-      false
+      coalesce(p_flags, '{}'::jsonb)
     )
     RETURNING * INTO v_saved;
   ELSE

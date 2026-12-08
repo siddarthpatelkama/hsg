@@ -22,7 +22,6 @@ export interface SchoolsManagerTabProps {
     patch: Partial<Omit<School, 'id' | 'created_at'>>
   ) => Promise<void>;
   onDeleteSchool: (id: string) => Promise<void>;
-  onDeleteDemoSeeds: () => Promise<void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -131,7 +130,6 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
   onCreateSchool,
   onUpdateSchool,
   onDeleteSchool,
-  onDeleteDemoSeeds,
   onRefresh,
   loading = false,
 }) => {
@@ -499,7 +497,6 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
           radius_meters: clampedRadius,
           geofence_mode: geofenceMode,
           is_active: isActive,
-          is_demo_seed: false,
         });
         setFormSuccess(`Added "${name.trim()}" (${clampedRadius} m ${geofenceMode}).`);
         resetForm();
@@ -512,29 +509,6 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
       setSaving(false);
     }
   };
-
-  const handleCleanDemoSeeds = async () => {
-    if (
-      typeof window !== 'undefined' &&
-      !window.confirm(
-        'Remove all seeded demo schools, demo staff, and demo attendance records? Live records will be preserved.'
-      )
-    ) {
-      return;
-    }
-    setFormError(null);
-    setFormSuccess(null);
-    try {
-      await onDeleteDemoSeeds();
-      setFormSuccess('Demo seed data cleaned up successfully.');
-    } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Failed to clean demo seeds.'
-      );
-    }
-  };
-
-  const demoCount = schools.filter((s) => s.is_demo_seed).length;
 
   return (
     <div className="space-y-6">
@@ -554,14 +528,6 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleCleanDemoSeeds()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Clean Up Demo Seeds ({demoCount})
-          </button>
           <button
             type="button"
             onClick={() => void onRefresh()}
@@ -864,9 +830,6 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                       <span className="font-semibold text-slate-900">
                         {sch.name}
                       </span>
-                      {sch.is_demo_seed && (
-                        <StatusBadge variant="neutral">DEMO SEED</StatusBadge>
-                      )}
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {sch.district} • {sch.address}

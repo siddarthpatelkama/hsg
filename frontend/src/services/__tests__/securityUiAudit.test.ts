@@ -30,7 +30,7 @@ function collectFiles(
 
 const SRC_ROOT = resolve(__dirname, '../..');
 
-describe('Static security & minimalist white theme audit', () => {
+describe('Static security, real-data & minimalist white theme audit', () => {
   it('contains zero <input type="file"> elements in employee portal components and pages', () => {
     const employeeDirs = [
       join(SRC_ROOT, 'components', 'employee'),
@@ -71,6 +71,40 @@ describe('Static security & minimalist white theme audit', () => {
       const m = content.match(gradientPattern);
       if (m) {
         violations.push({ file, match: m[0] });
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('contains zero fake/demo stores, GPS simulators, or mock account switchers in production source', () => {
+    const files = collectFiles(
+      SRC_ROOT,
+      ['.ts', '.tsx'],
+      ['__tests__', 'node_modules', 'dist']
+    );
+    expect(files.length).toBeGreaterThan(0);
+
+    const forbiddenPatterns = [
+      /devPreviewStore/i,
+      /DevPreviewBanner/i,
+      /DevSimulatedGpsOverride/i,
+      /SAMPLE_STAFF_ACCOUNTS/,
+      /ramesh\.scout@gmail\.com/i,
+      /lakshmi\.guide@gmail\.com/i,
+      /srinivas\.doc@gmail\.com/i,
+      /anitha\.pending@gmail\.com/i,
+      /is_demo_seed/,
+      /\bis_demo\b/,
+    ];
+
+    const violations: Array<{ file: string; pattern: string }> = [];
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8');
+      for (const pat of forbiddenPatterns) {
+        if (pat.test(content)) {
+          violations.push({ file, pattern: pat.source });
+        }
       }
     }
 

@@ -25,7 +25,6 @@ function makeEmployee(overrides: Partial<Employee> = {}): Employee {
     assigned_school_id: 'school-1',
     approval_status: 'approved',
     profile_locked: true,
-    is_demo_seed: false,
     created_at: '2025-01-01T00:00:00.000Z',
     updated_at: '2025-01-01T00:00:00.000Z',
     ...overrides,
@@ -55,7 +54,6 @@ function makeRecord(overrides: Partial<AttendanceRecord> = {}): AttendanceRecord
     checkout_geofence_status: 'inside',
     risk_score: 0,
     flags: {},
-    is_demo: false,
     ...overrides,
   };
 }
@@ -269,7 +267,6 @@ describe('CSV escaping and exports', () => {
       radius_meters: 200,
       geofence_mode: 'strict',
       is_active: true,
-      is_demo_seed: false,
       created_at: '2025-01-01T00:00:00.000Z',
     };
     const csv = exportDailyRegisterCsv(

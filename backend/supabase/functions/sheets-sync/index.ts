@@ -109,13 +109,11 @@ Deno.serve(async (req: Request) => {
           checkout_distance_m,
           checkout_geofence_status,
           risk_score,
-          is_demo,
           employees:employee_id (full_name, hsg_id, email, designation),
           schools:school_id (name, district)
         `)
         .gte('attendance_date', fromDate)
         .lte('attendance_date', toDate)
-        .eq('is_demo', false)
         .order('attendance_date', { ascending: false });
 
       if (error) {

@@ -21,7 +21,7 @@ import { StatusBadge } from '../common/StatusBadge';
 export interface ConnectorsSetupTabProps {
   session: AuthSession;
   appConfig: AppConfig;
-  runtimeMode: 'supabase' | 'dev_preview' | 'misconfigured';
+  runtimeMode: 'supabase' | 'misconfigured';
   schoolsCount: number;
   employeesCount: number;
 }
@@ -47,7 +47,7 @@ export const ConnectorsSetupTab: React.FC<ConnectorsSetupTabProps> = ({
       done: Boolean(configuredAdminEmail),
     },
     {
-      label: 'Live authenticated session mode is `supabase` (not Dev Preview)',
+      label: 'Live authenticated session mode is `supabase`',
       done: runtimeMode === 'supabase',
     },
     {
@@ -84,13 +84,13 @@ export const ConnectorsSetupTab: React.FC<ConnectorsSetupTabProps> = ({
               </h3>
             </div>
             <StatusBadge variant={supabaseReady ? 'success' : 'warning'}>
-              {supabaseReady ? 'Configured' : 'Localhost Dev Preview'}
+              {supabaseReady ? 'Configured' : 'Setup Required'}
             </StatusBadge>
           </div>
           <p className="mt-2 text-xs text-slate-600">
             {supabaseReady
               ? 'Frontend is connected to the configured Supabase project. Ensure both SQL migrations have been applied in SQL Editor.'
-              : 'VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are not set. Running in Localhost Dev Preview Mode with localStorage demo data.'}
+              : 'VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are not set in frontend/.env.local.'}
           </p>
           <div className="mt-3 space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-700">
             <div>1. backend/supabase/migrations/001_schema_and_rls.sql</div>

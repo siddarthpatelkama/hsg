@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import { acquireVerifiedLocation } from '../../services/antiCheatService';
 import { dataClient } from '../../services/dataClient';
-import { isDevPreviewMode } from '../../services/devPreviewStore';
 import {
   computeHaversineMeters,
   evaluateGeofence,
@@ -23,7 +22,6 @@ import type {
   AttendanceRecord,
   AttendanceType,
   AuthSession,
-  DevSimulatedGpsOverride,
   Employee,
   School,
   TelemetryEventType,
@@ -74,7 +72,6 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   onAttendanceUpdated,
   onTrackEvent,
 }) => {
-  const devPreview = isDevPreviewMode();
   const [now, setNow] = useState<Date>(() => new Date());
   const [selectedSchoolId, setSelectedSchoolId] = useState<string>(
     todayRecord?.school_id ??
@@ -87,9 +84,6 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   );
   const [gps, setGps] = useState<VerifiedGpsResult | null>(null);
   const [acquiringGps, setAcquiringGps] = useState<boolean>(false);
-  const [activeDevPreset, setActiveDevPreset] = useState<string | null>(
-    () => (devPreview ? dataClient.getDevSimulatedGps()?.preset ?? null : null)
-  );
   const [capturedPhoto, setCapturedPhoto] = useState<{
     blob: Blob;
     dataUrl: string;
@@ -154,57 +148,46 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
     ? 'checkout'
     : 'checkin';
 
-  const refreshGps = useCallback(
-    async (explicitOverride?: DevSimulatedGpsOverride | null) => {
-      if (isCompletedToday) return;
-      setAcquiringGps(true);
-      setSubmitError(null);
-      try {
-        const overrideToUse =
-          explicitOverride !== undefined
-            ? explicitOverride
-            : devPreview
-              ? dataClient.getDevSimulatedGps()
-              : null;
+  const refreshGps = useCallback(async () => {
+    if (isCompletedToday) return;
+    setAcquiringGps(true);
+    setSubmitError(null);
+    try {
+      const result = await acquireVerifiedLocation({
+        previousAnchor: lastAnchorRef.current,
+      });
+      setGps(result);
 
-        const result = await acquireVerifiedLocation({
-          previousAnchor: lastAnchorRef.current,
-          simulatedOverride: overrideToUse,
-        });
-        setGps(result);
-
-        if (
-          result.status === 'ok' &&
-          result.lat !== null &&
-          result.lng !== null
-        ) {
-          lastAnchorRef.current = {
-            lat: result.lat,
-            lng: result.lng,
-            timestampMs: Date.now(),
-          };
-        }
-
-        void onTrackEvent(
-          'gps_acquire',
-          {
-            status: result.status,
-            provider: result.provider,
-            flags: result.flags,
-            school_id: selectedSchool?.id ?? null,
-          },
-          {
-            lat: result.lat,
-            lng: result.lng,
-            accuracy: result.accuracy,
-          }
-        );
-      } finally {
-        setAcquiringGps(false);
+      if (
+        result.status === 'ok' &&
+        result.lat !== null &&
+        result.lng !== null
+      ) {
+        lastAnchorRef.current = {
+          lat: result.lat,
+          lng: result.lng,
+          timestampMs: Date.now(),
+        };
       }
-    },
-    [devPreview, isCompletedToday, onTrackEvent, selectedSchool?.id]
-  );
+
+      void onTrackEvent(
+        'gps_acquire',
+        {
+          status: result.status,
+          provider: result.provider,
+          flags: result.flags,
+          school_id: selectedSchool?.id ?? null,
+        },
+        {
+          lat: result.lat,
+          lng: result.lng,
+          accuracy: result.accuracy,
+        }
+      );
+    } finally {
+      setAcquiringGps(false);
+    }
+  }, [isCompletedToday, onTrackEvent, selectedSchool?.id]);
 
   useEffect(() => {
     if (!isCompletedToday) {
@@ -314,53 +297,6 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       setCapturedPhoto(null);
     }
   }, [capturedPhoto, evaluation.allowedToRenderSubmit]);
-
-  const handleDevPreset = async (
-    preset: 'inside_200m' | 'outside_200m' | 'mock_gps' | 'reset'
-  ) => {
-    if (!devPreview || !selectedSchool) return;
-
-    if (preset === 'reset') {
-      dataClient.setDevSimulatedGps(null);
-      setActiveDevPreset(null);
-      await refreshGps(null);
-      return;
-    }
-
-    let override: DevSimulatedGpsOverride;
-    if (preset === 'inside_200m') {
-      override = {
-        preset: 'inside_200m',
-        lat: Number((selectedSchool.latitude + 0.00018).toFixed(6)),
-        lng: Number((selectedSchool.longitude + 0.00012).toFixed(6)),
-        accuracy: 12,
-        isMock: false,
-        label: 'Inside 200 m (~24 m)',
-      };
-    } else if (preset === 'outside_200m') {
-      override = {
-        preset: 'outside_200m',
-        lat: Number((selectedSchool.latitude + 0.0038).toFixed(6)),
-        lng: selectedSchool.longitude,
-        accuracy: 15,
-        isMock: false,
-        label: 'Outside 200 m (~422 m)',
-      };
-    } else {
-      override = {
-        preset: 'mock_gps',
-        lat: selectedSchool.latitude,
-        lng: selectedSchool.longitude,
-        accuracy: 5,
-        isMock: true,
-        label: 'Simulated Mock GPS',
-      };
-    }
-
-    dataClient.setDevSimulatedGps(override);
-    setActiveDevPreset(preset);
-    await refreshGps(override);
-  };
 
   const handleCameraTelemetry = useCallback(
     (
@@ -688,69 +624,6 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
               </p>
             </div>
           </div>
-
-          {/* Dev Preview GPS Simulator (ONLY when isDevPreviewMode() is true) */}
-          {devPreview && selectedSchool && (
-            <div
-              data-testid="dev-gps-simulator"
-              className="mt-3 rounded-lg border border-[#E2E8F0] bg-white p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  Dev Preview GPS Simulator
-                </span>
-                {activeDevPreset && (
-                  <StatusBadge variant="warning">{activeDevPreset}</StatusBadge>
-                )}
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void handleDevPreset('inside_200m')}
-                  data-testid="sim-gps-inside"
-                  className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
-                    activeDevPreset === 'inside_200m'
-                      ? 'border-[#15803D] bg-[#15803D] text-white'
-                      : 'border-[#E2E8F0] bg-white text-[#15803D] hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  Inside 200 m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDevPreset('outside_200m')}
-                  data-testid="sim-gps-outside"
-                  className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
-                    activeDevPreset === 'outside_200m'
-                      ? 'border-[#EA580C] bg-[#EA580C] text-white'
-                      : 'border-[#E2E8F0] bg-white text-[#EA580C] hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  Outside 200 m
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDevPreset('mock_gps')}
-                  data-testid="sim-gps-mock"
-                  className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
-                    activeDevPreset === 'mock_gps'
-                      ? 'border-red-700 bg-red-700 text-white'
-                      : 'border-[#E2E8F0] bg-white text-red-700 hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  Mock GPS
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDevPreset('reset')}
-                  data-testid="sim-gps-reset"
-                  className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-[#F8FAFC]"
-                >
-                  Reset to Real GPS
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* STRICT GEOFENCE DOM GATE */}

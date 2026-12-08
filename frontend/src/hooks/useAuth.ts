@@ -7,11 +7,10 @@ export interface UseAuthResult {
   employee: Employee | null;
   appConfig: AppConfig | null;
   loading: boolean;
-  runtimeMode: 'supabase' | 'dev_preview' | 'misconfigured';
+  runtimeMode: 'supabase' | 'misconfigured';
   error: string | null;
   refreshProfile: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
-  devSignInAs: (email: string, displayName?: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -128,26 +127,6 @@ export function useAuth(): UseAuthResult {
     }
   }, []);
 
-  const devSignInAs = useCallback(
-    async (email: string, displayName?: string) => {
-      setError(null);
-      setLoading(true);
-      try {
-        const nextSession = await dataClient.devSignInAs(email, displayName);
-        setSession(nextSession);
-        await loadSessionContext(nextSession);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : 'Dev Preview sign-in failed.'
-        );
-        throw err;
-      } finally {
-        setLoading(false);
-      }
-    },
-    [loadSessionContext]
-  );
-
   const signOut = useCallback(async () => {
     setError(null);
     try {
@@ -169,7 +148,6 @@ export function useAuth(): UseAuthResult {
     error,
     refreshProfile,
     signInWithGoogle,
-    devSignInAs,
     signOut,
   };
 }

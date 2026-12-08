@@ -517,9 +517,6 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
                           <span className="font-semibold text-slate-900">
                             {emp.full_name}
                           </span>
-                          {emp.is_demo_seed && (
-                            <StatusBadge variant="neutral">DEMO</StatusBadge>
-                          )}
                         </div>
                         <div className="text-[11px] text-slate-500">
                           {emp.email}

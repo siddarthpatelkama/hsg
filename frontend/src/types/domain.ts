@@ -66,7 +66,6 @@ export interface Employee {
   assigned_school_id: string | null;
   approval_status: ApprovalStatus;
   profile_locked: boolean;
-  is_demo_seed: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -82,7 +81,6 @@ export interface School {
   radius_meters: number;
   geofence_mode: GeofenceMode;
   is_active: boolean;
-  is_demo_seed: boolean;
   created_at: string;
 }
 
@@ -108,7 +106,6 @@ export interface AttendanceRecord {
   checkout_geofence_status: GeofenceStatus | null;
   risk_score: number;
   flags: Record<string, unknown>;
-  is_demo: boolean;
 }
 
 export interface TelemetryEvent {
@@ -227,7 +224,7 @@ export interface AuthSession {
   email: string;
   displayName: string;
   isAdmin: boolean;
-  mode: 'supabase' | 'dev_preview';
+  mode: 'supabase';
 }
 
 export interface GeofenceEvaluation {
@@ -235,15 +232,6 @@ export interface GeofenceEvaluation {
   geofenceStatus: GeofenceStatus;
   blockingReason: string | null;
   requiresExceptionFlag: boolean;
-}
-
-export interface DevSimulatedGpsOverride {
-  preset: 'inside_200m' | 'outside_200m' | 'mock_gps' | 'custom';
-  lat: number;
-  lng: number;
-  accuracy: number;
-  isMock: boolean;
-  label: string;
 }
 
 export interface EmployeeMetricsSummary {

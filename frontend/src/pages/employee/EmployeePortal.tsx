@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Edit3, Lock } from 'lucide-react';
-import { DevPreviewBanner } from '../../components/common/DevPreviewBanner';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { AttendanceActionCard } from '../../components/employee/AttendanceActionCard';
@@ -22,7 +21,6 @@ export interface EmployeePortalProps {
   appConfig: AppConfig;
   onRefreshProfile: () => Promise<void>;
   onSignOut: () => void;
-  onSwitchDevAccount?: (email: string, name?: string) => Promise<void>;
 }
 
 export const EmployeePortal: React.FC<EmployeePortalProps> = ({
@@ -31,7 +29,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   appConfig,
   onRefreshProfile,
   onSignOut,
-  onSwitchDevAccount,
 }) => {
   const { trackEvent } = useAppTelemetry(session);
   const [schools, setSchools] = useState<School[]>([]);
@@ -73,19 +70,13 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     employee?.approval_status === 'suspended'
   ) {
     return (
-      <>
-        <DevPreviewBanner
-          session={session}
-          onSwitchAccount={onSwitchDevAccount}
-        />
-        <AccessPendingPage
-          session={session}
-          employee={employee}
-          onboardingMode={appConfig.onboarding_mode}
-          onSignOut={onSignOut}
-          onRetry={onRefreshProfile}
-        />
-      </>
+      <AccessPendingPage
+        session={session}
+        employee={employee}
+        onboardingMode={appConfig.onboarding_mode}
+        onSignOut={onSignOut}
+        onRetry={onRefreshProfile}
+      />
     );
   }
 
@@ -95,11 +86,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
-      <DevPreviewBanner
-        session={session}
-        onSwitchAccount={onSwitchDevAccount}
-      />
-
       <InstitutionalHeader
         session={session}
         subtitle="STATE HEADQUARTERS · FIELD STAFF"
