@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { Capacitor } from '@capacitor/core';
 
 const rawUrl = (import.meta.env.VITE_SUPABASE_URL?.trim() || '').replace(
   /\/+$/,
@@ -47,7 +48,8 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured()
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        detectSessionInUrl: !Capacitor.isNativePlatform(),
+        flowType: Capacitor.isNativePlatform() ? 'pkce' : 'implicit',
       },
     })
   : null;

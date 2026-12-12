@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MockLocationPlugin extends Plugin {
 
     private static final long LOCATION_TIMEOUT_MS = 8000L;
+    private static final long MAX_LAST_KNOWN_AGE_MS = 5 * 60 * 1000L;
 
     @PluginMethod
     public void checkCurrentLocation(PluginCall call) {
@@ -76,11 +77,15 @@ public class MockLocationPlugin extends Plugin {
 
         final AtomicBoolean completed = new AtomicBoolean(false);
         final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final Runnable[] timeoutRef = new Runnable[1];
 
         final LocationListener listener = new LocationListener() {
             @Override
             public void onLocationChanged(Location location) {
                 if (completed.compareAndSet(false, true)) {
+                    if (timeoutRef[0] != null) {
+                        mainHandler.removeCallbacks(timeoutRef[0]);
+                    }
                     try {
                         locationManager.removeUpdates(this);
                     } catch (Exception ignored) {
@@ -141,7 +146,7 @@ public class MockLocationPlugin extends Plugin {
             return;
         }
 
-        mainHandler.postDelayed(() -> {
+        timeoutRef[0] = () -> {
             if (completed.compareAndSet(false, true)) {
                 try {
                     locationManager.removeUpdates(listener);
@@ -154,11 +159,13 @@ public class MockLocationPlugin extends Plugin {
                     call.reject("Timed out waiting for verified GPS fix. Move outdoors and retry.");
                 }
             }
-        }, LOCATION_TIMEOUT_MS);
+        };
+        mainHandler.postDelayed(timeoutRef[0], LOCATION_TIMEOUT_MS);
     }
 
     @SuppressLint("MissingPermission")
     private Location getBestLastKnownLocation(LocationManager locationManager) {
+        long nowMs = System.currentTimeMillis();
         Location best = null;
         String[] providers = new String[] {
             LocationManager.GPS_PROVIDER,
@@ -170,6 +177,13 @@ public class MockLocationPlugin extends Plugin {
                 Location candidate = locationManager.getLastKnownLocation(provider);
                 if (candidate == null) {
                     continue;
+                }
+                if (candidate.getTime() > 0L && (nowMs - candidate.getTime()) > MAX_LAST_KNOWN_AGE_MS) {
+                    continue;
+                }
+                // Never let a real cached network fix hide a fresh mock-provider fix.
+                if (isLocationMarkedMock(candidate)) {
+                    return candidate;
                 }
                 if (best == null || candidate.getAccuracy() < best.getAccuracy()) {
                     best = candidate;

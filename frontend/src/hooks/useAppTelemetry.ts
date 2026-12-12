@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { detectRapidToggleBurst } from '../services/antiCheatService';
 import { dataClient } from '../services/dataClient';
 import type {
@@ -153,16 +154,37 @@ export function useAppTelemetry(
       void trackEvent('app_close');
     };
 
-    if (typeof document !== 'undefined') {
+    const isNative = Capacitor.isNativePlatform();
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    let activeListenerRemoved = false;
+
+    if (isNative) {
+      void App.addListener('appStateChange', ({ isActive }) => {
+        void trackEvent(isActive ? 'app_resume' : 'app_background');
+      })
+        .then((handle) => {
+          if (activeListenerRemoved) {
+            void handle.remove().catch(() => {});
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => {});
+    } else if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
+
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', handleClose);
       window.addEventListener('beforeunload', handleClose);
     }
 
     return () => {
-      if (typeof document !== 'undefined') {
+      activeListenerRemoved = true;
+      if (appStateHandle) {
+        void appStateHandle.remove().catch(() => {});
+      }
+      if (!isNative && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       if (typeof window !== 'undefined') {

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { dataClient } from '../services/dataClient';
 import type { AppConfig, AuthSession, Employee } from '../types/domain';
 
@@ -106,9 +108,61 @@ export function useAuth(): UseAuthResult {
         });
     });
 
+    let appUrlListenerHandle: { remove: () => Promise<void> } | null = null;
+    if (runtimeMode === 'supabase' && Capacitor.isNativePlatform()) {
+      const handleNativeOAuthUrl = async (incomingUrl: string) => {
+        if (cancelled) return;
+        try {
+          const handled = await dataClient.handleOAuthCallbackUrl(incomingUrl);
+          if (!handled || cancelled) return;
+          const seq = ++authSeqRef.current;
+          setLoading(true);
+          setError(null);
+          const nextSession = await dataClient.getSession();
+          if (cancelled || seq !== authSeqRef.current) return;
+          setSession(nextSession);
+          await loadSessionContext(nextSession, seq);
+        } catch (err) {
+          if (!cancelled) {
+            setError(getErrorMessage(err, 'Google Sign-In callback failed.'));
+          }
+        } finally {
+          if (!cancelled) {
+            setLoading(false);
+          }
+        }
+      };
+
+      void App.getLaunchUrl()
+        .then((launch) => {
+          if (launch?.url) {
+            return handleNativeOAuthUrl(launch.url);
+          }
+          return undefined;
+        })
+        .catch(() => {});
+
+      void App.addListener('appUrlOpen', ({ url }) => {
+        if (url) {
+          void handleNativeOAuthUrl(url);
+        }
+      })
+        .then((handle) => {
+          if (cancelled) {
+            void handle.remove().catch(() => {});
+          } else {
+            appUrlListenerHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => {
       cancelled = true;
       unsubscribe();
+      if (appUrlListenerHandle) {
+        void appUrlListenerHandle.remove().catch(() => {});
+      }
     };
   }, [loadSessionContext, runtimeMode]);
 

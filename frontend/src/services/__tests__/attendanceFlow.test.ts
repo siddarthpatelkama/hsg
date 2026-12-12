@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dataClient } from '../dataClient';
+import { dataClient, NATIVE_OAUTH_REDIRECT_URL } from '../dataClient';
 import { getConfiguredAdminEmails, supabase } from '../supabaseClient';
 
 describe('dataClient real Supabase configuration & white-box/black-box guards', () => {
@@ -72,5 +72,26 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       'brotherinlaw@gmail.com',
       'hindustanscoutsandguidestg@gmail.com',
     ]);
+  });
+
+  it('ignores non-auth deep links and enforces OAuth error/Supabase checks on native callback URLs', async () => {
+    expect(NATIVE_OAUTH_REDIRECT_URL).toBe(
+      'in.hsgtelangana.attendance://auth/callback'
+    );
+    expect(
+      await dataClient.handleOAuthCallbackUrl(
+        'in.hsgtelangana.attendance://other/path'
+      )
+    ).toBe(false);
+    await expect(
+      dataClient.handleOAuthCallbackUrl(
+        'in.hsgtelangana.attendance://auth/callback?error_description=Access+denied'
+      )
+    ).rejects.toThrow(/Access denied/i);
+    await expect(
+      dataClient.handleOAuthCallbackUrl(
+        'in.hsgtelangana.attendance://auth/callback?code=pkce_test_code'
+      )
+    ).rejects.toThrow(/Supabase client is not configured/i);
   });
 });

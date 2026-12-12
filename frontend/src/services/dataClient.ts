@@ -1,5 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 import type {
   AppConfig,
   ApprovalStatus,
@@ -20,6 +21,23 @@ import {
   isSupabaseConfigured,
   supabase,
 } from './supabaseClient';
+
+export const NATIVE_OAUTH_REDIRECT_URL =
+  'in.hsgtelangana.attendance://auth/callback';
+
+function extractAuthParams(callbackUrl: string): URLSearchParams {
+  const parsed = new URL(callbackUrl);
+  const merged = new URLSearchParams(parsed.search);
+  if (parsed.hash && parsed.hash.length > 1) {
+    const hashParams = new URLSearchParams(parsed.hash.slice(1));
+    hashParams.forEach((value, key) => {
+      if (!merged.has(key)) {
+        merged.set(key, value);
+      }
+    });
+  }
+  return merged;
+}
 
 function requireSupabase() {
   if (!supabase) {
@@ -129,13 +147,18 @@ export const dataClient = {
 
   async signInWithGoogle(): Promise<void> {
     const client = requireSupabase();
-    const redirectTo =
-      typeof window !== 'undefined' ? window.location.origin : undefined;
+    const isNative = Capacitor.isNativePlatform();
+    const redirectTo = isNative
+      ? NATIVE_OAUTH_REDIRECT_URL
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : undefined;
 
-    const { error } = await client.auth.signInWithOAuth({
+    const { data, error } = await client.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo,
+        skipBrowserRedirect: isNative,
         queryParams: {
           prompt: 'select_account',
         },
@@ -144,6 +167,58 @@ export const dataClient = {
     if (error) {
       throw toError(error);
     }
+
+    if (isNative) {
+      if (!data?.url) {
+        throw new Error('Could not obtain Google OAuth URL for mobile sign-in.');
+      }
+      await Browser.open({
+        url: data.url,
+        presentationStyle: 'popover',
+      });
+    }
+  },
+
+  async handleOAuthCallbackUrl(callbackUrl: string): Promise<boolean> {
+    if (!callbackUrl || !callbackUrl.startsWith('in.hsgtelangana.attendance://auth')) {
+      return false;
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      await Browser.close().catch(() => {});
+    }
+
+    const params = extractAuthParams(callbackUrl);
+    const errorDesc =
+      params.get('error_description') || params.get('error');
+    if (errorDesc) {
+      throw new Error(errorDesc);
+    }
+
+    const client = requireSupabase();
+    const code = params.get('code');
+    if (code) {
+      const { error } = await client.auth.exchangeCodeForSession(code);
+      if (error) {
+        throw toError(error);
+      }
+      return true;
+    }
+
+    const accessToken = params.get('access_token');
+    const refreshToken = params.get('refresh_token');
+    if (accessToken && refreshToken) {
+      const { error } = await client.auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      });
+      if (error) {
+        throw toError(error);
+      }
+      return true;
+    }
+
+    return false;
   },
 
   async signOut(): Promise<void> {
