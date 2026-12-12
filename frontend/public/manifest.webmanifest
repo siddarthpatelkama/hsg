@@ -1,7 +1,7 @@
 {
-  "name": "Hindustan Scouts & Guides Telangana — Staff Attendance Portal",
-  "short_name": "HSG Attendance",
-  "description": "Geo-fenced live-selfie staff attendance and field verification portal for Hindustan Scouts & Guides (Telangana).",
+  "name": "Hindusthan Scouts and Guides TG",
+  "short_name": "Hindusthan Scouts TG",
+  "description": "Geo-fenced live-selfie staff attendance and field verification portal for Hindusthan Scouts & Guides (Telangana).",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

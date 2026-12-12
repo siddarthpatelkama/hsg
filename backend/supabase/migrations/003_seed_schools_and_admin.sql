@@ -26,9 +26,12 @@ $$;
 REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
--- 1. Authorize additional State HQ Admin Gmail ID
+-- 1. Authorize State HQ Admin Gmail IDs
 INSERT INTO public.admin_emails (email)
-VALUES ('hindustanscoutsandguidestg@gmail.com')
+VALUES
+  ('hindustanscoutsandguidestg@gmail.com'),
+  ('snehith.hindhustanscouts@gmail.com'),
+  ('www.hindustanscoutsandguidestg@gmail.com')
 ON CONFLICT (email) DO NOTHING;
 
 -- Ensure app_config exists (defaults to hindustanscoutsandguidestg@gmail.com if unseeded)

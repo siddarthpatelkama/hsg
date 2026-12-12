@@ -13,10 +13,11 @@ dist-ssr/
 # Agent & Tooling State
 .agents/
 
-# Android / Gradle Build Artifacts
+# Android / Gradle Build Artifacts & IDE State
 frontend/android/app/build/
 frontend/android/build/
 frontend/android/.gradle/
+**/.idea/
 .gradle/
 *.apk
 *.aab

@@ -1,30 +1,46 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dataClient, NATIVE_OAUTH_REDIRECT_URL } from '../dataClient';
-import { getConfiguredAdminEmails, supabase } from '../supabaseClient';
+
+async function loadClientsWithEnv(url: string, anonKey: string) {
+  vi.resetModules();
+  vi.stubEnv('VITE_SUPABASE_URL', url);
+  vi.stubEnv('VITE_SUPABASE_ANON_KEY', anonKey);
+  const [dataMod, supaMod] = await Promise.all([
+    import('../dataClient'),
+    import('../supabaseClient'),
+  ]);
+  return {
+    client: dataMod.dataClient,
+    redirectUrl: dataMod.NATIVE_OAUTH_REDIRECT_URL,
+    supaMod,
+  };
+}
 
 describe('dataClient real Supabase configuration & white-box/black-box guards', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    vi.resetModules();
   });
 
   it('reports misconfigured mode and blocks auth/DB calls cleanly when Supabase env vars are missing', async () => {
-    expect(dataClient.getRuntimeMode()).toBe('misconfigured');
-    expect(await dataClient.getSession()).toBeNull();
-    await expect(dataClient.signInWithGoogle()).rejects.toThrow(
+    const { client } = await loadClientsWithEnv('', '');
+    expect(client.getRuntimeMode()).toBe('misconfigured');
+    expect(await client.getSession()).toBeNull();
+    await expect(client.signInWithGoogle()).rejects.toThrow(
       /Supabase client is not configured/i
     );
-    await expect(dataClient.getAppConfig()).rejects.toThrow(
+    await expect(client.getAppConfig()).rejects.toThrow(
       /Supabase client is not configured/i
     );
-    await expect(dataClient.listSchools()).rejects.toThrow(
+    await expect(client.listSchools()).rejects.toThrow(
       /Supabase client is not configured/i
     );
   });
 
-  it('verifies dataUrl/photo conversion & submitAttendanceAction rejects missing Supabase client gracefully', async () => {
+  it('activates supabase runtime mode when URL and publishable/anon key are configured and guards unauthenticated submissions', async () => {
+    const { client: unconfigured } = await loadClientsWithEnv('', '');
     await expect(
-      dataClient.submitAttendanceAction({
+      unconfigured.submitAttendanceAction({
         action: 'checkin',
         schoolId: 'sch-1',
         attendanceType: 'full_day',
@@ -35,61 +51,86 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
         photoDataUrlOrBlob: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
       })
     ).rejects.toThrow(/Supabase client is not configured/i);
+
+    const { client: configured, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    expect(configured.getRuntimeMode()).toBe('supabase');
+    expect(supaMod.supabase).not.toBeNull();
+    const unauthResult = await configured.submitAttendanceAction({
+      action: 'checkin',
+      schoolId: 'sch-1',
+      attendanceType: 'full_day',
+      lat: 17.4036,
+      lng: 78.5144,
+      accuracy: 10,
+      isMockGps: false,
+      photoDataUrlOrBlob: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    });
+    expect(unauthResult).toMatchObject({
+      success: false,
+      geofenceStatus: 'blocked',
+      error: 'Authentication required.',
+    });
   });
 
   it('returns empty string for blank photo path and passes through http/data URLs without hitting storage', async () => {
-    expect(await dataClient.getSelfieSignedUrl('')).toBe('');
-    expect(await dataClient.getSelfieSignedUrl('https://example.com/a.jpg')).toBe(
+    const { client } = await loadClientsWithEnv('', '');
+    expect(await client.getSelfieSignedUrl('')).toBe('');
+    expect(await client.getSelfieSignedUrl('https://example.com/a.jpg')).toBe(
       'https://example.com/a.jpg'
     );
     expect(
-      await dataClient.getSelfieSignedUrl('data:image/jpeg;base64,abc')
+      await client.getSelfieSignedUrl('data:image/jpeg;base64,abc')
     ).toBe('data:image/jpeg;base64,abc');
   });
 
-  it('onAuthStateChange returns a safe no-op unsubscribe when Supabase is unconfigured', () => {
-    expect(supabase).toBeNull();
-    const unsub = dataClient.onAuthStateChange(() => {});
+  it('onAuthStateChange returns a safe no-op unsubscribe when Supabase is unconfigured', async () => {
+    const { client, supaMod } = await loadClientsWithEnv('', '');
+    expect(supaMod.supabase).toBeNull();
+    const unsub = client.onAuthStateChange(() => {});
     expect(typeof unsub).toBe('function');
     expect(() => unsub()).not.toThrow();
   });
 
   it('recordTelemetry exits quietly without throwing when Supabase client is not configured', async () => {
+    const { client } = await loadClientsWithEnv('', '');
     await expect(
-      dataClient.recordTelemetry({
+      client.recordTelemetry({
         event_type: 'app_open',
         session_id: 'sess-test',
       })
     ).resolves.toBeUndefined();
   });
 
-  it('parses single or comma-separated VITE_ADMIN_EMAIL values cleanly', () => {
+  it('parses single or comma-separated VITE_ADMIN_EMAIL values cleanly', async () => {
+    const { supaMod } = await loadClientsWithEnv('', '');
     vi.stubEnv(
       'VITE_ADMIN_EMAIL',
       ' BrotherInLaw@Gmail.com , hindustanscoutsandguidestg@gmail.com '
     );
-    expect(getConfiguredAdminEmails()).toEqual([
+    expect(supaMod.getConfiguredAdminEmails()).toEqual([
       'brotherinlaw@gmail.com',
       'hindustanscoutsandguidestg@gmail.com',
     ]);
   });
 
   it('ignores non-auth deep links and enforces OAuth error/Supabase checks on native callback URLs', async () => {
-    expect(NATIVE_OAUTH_REDIRECT_URL).toBe(
-      'in.hsgtelangana.attendance://auth/callback'
-    );
+    const { client, redirectUrl } = await loadClientsWithEnv('', '');
+    expect(redirectUrl).toBe('in.hsgtelangana.attendance://auth/callback');
     expect(
-      await dataClient.handleOAuthCallbackUrl(
+      await client.handleOAuthCallbackUrl(
         'in.hsgtelangana.attendance://other/path'
       )
     ).toBe(false);
     await expect(
-      dataClient.handleOAuthCallbackUrl(
+      client.handleOAuthCallbackUrl(
         'in.hsgtelangana.attendance://auth/callback?error_description=Access+denied'
       )
     ).rejects.toThrow(/Access denied/i);
     await expect(
-      dataClient.handleOAuthCallbackUrl(
+      client.handleOAuthCallbackUrl(
         'in.hsgtelangana.attendance://auth/callback?code=pkce_test_code'
       )
     ).rejects.toThrow(/Supabase client is not configured/i);
