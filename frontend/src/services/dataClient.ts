@@ -24,6 +24,7 @@ import {
 } from './supabaseClient';
 
 interface NativeGoogleAuthPlugin {
+  openAuthBox(options: { url: string }): Promise<void>;
   signIn(options: {
     serverClientId: string;
     nonce?: string;
@@ -257,10 +258,14 @@ export const dataClient = {
       if (!data?.url) {
         throw new Error('Could not obtain Google OAuth URL for mobile sign-in.');
       }
-      await Browser.open({
-        url: data.url,
-        presentationStyle: 'popover',
-      });
+      try {
+        await getNativeGoogleAuth().openAuthBox({ url: data.url });
+      } catch {
+        await Browser.open({
+          url: data.url,
+          presentationStyle: 'popover',
+        });
+      }
     }
   },
 
