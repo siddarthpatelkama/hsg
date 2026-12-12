@@ -142,4 +142,79 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       )
     ).rejects.toThrow(/Supabase client is not configured/i);
   });
+
+  it('throws clear errors on deleteSchool for FK 23503 or RLS zero-row rejection and unlinks dependencies when forced', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+
+    // 1. Foreign key violation (23503) surfaces SCHOOL_HAS_ATTENDANCE
+    vi.spyOn(supa, 'from').mockImplementation(() => ({
+      delete: () => ({
+        eq: () => ({
+          select: async () => ({
+            data: null,
+            error: {
+              code: '23503',
+              message: 'violates foreign key constraint "attendance_records_school_id_fkey"',
+            },
+          }),
+        }),
+      }),
+    }) as never);
+    await expect(client.deleteSchool('sch-1')).rejects.toThrow(
+      /SCHOOL_HAS_ATTENDANCE/i
+    );
+
+    // 2. RLS 0-row delete throws an explicit error instead of succeeding silently
+    vi.spyOn(supa, 'from').mockImplementation(() => ({
+      delete: () => ({
+        eq: () => ({
+          select: async () => ({ data: [], error: null }),
+        }),
+      }),
+    }) as never);
+    await expect(client.deleteSchool('sch-1')).rejects.toThrow(
+      /School could not be deleted/i
+    );
+
+    // 3. Force delete unlinks employees & cheat_alerts, removes attendance_records, and deletes school
+    const calls: string[] = [];
+    vi.spyOn(supa, 'from').mockImplementation(((table: string) => {
+      calls.push(table);
+      if (table === 'employees' || table === 'cheat_alerts') {
+        return {
+          update: () => ({
+            eq: async () => ({ error: null }),
+          }),
+        };
+      }
+      if (table === 'attendance_records') {
+        return {
+          delete: () => ({
+            eq: async () => ({ error: null }),
+          }),
+        };
+      }
+      return {
+        delete: () => ({
+          eq: () => ({
+            select: async () => ({ data: [{ id: 'sch-1' }], error: null }),
+          }),
+        }),
+      };
+    }) as never);
+
+    await expect(
+      client.deleteSchool('sch-1', { force: true })
+    ).resolves.toBeUndefined();
+    expect(calls).toEqual([
+      'employees',
+      'cheat_alerts',
+      'attendance_records',
+      'schools',
+    ]);
+  });
 });

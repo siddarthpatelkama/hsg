@@ -159,8 +159,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     await loadAllAdminData();
   };
 
-  const handleDeleteSchool = async (id: string) => {
-    await dataClient.deleteSchool(id);
+  const handleDeleteSchool = async (
+    id: string,
+    options?: { force?: boolean }
+  ) => {
+    await dataClient.deleteSchool(id, options);
     await loadAllAdminData();
   };
 

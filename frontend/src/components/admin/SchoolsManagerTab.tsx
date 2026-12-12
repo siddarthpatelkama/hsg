@@ -32,7 +32,10 @@ export interface SchoolsManagerTabProps {
     id: string,
     patch: Partial<Omit<School, 'id' | 'created_at'>>
   ) => Promise<void>;
-  onDeleteSchool: (id: string) => Promise<void>;
+  onDeleteSchool: (
+    id: string,
+    options?: { force?: boolean }
+  ) => Promise<void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -155,6 +158,13 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [forceDeletePromptId, setForceDeletePromptId] = useState<string | null>(
+    null
+  );
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [directorySuccess, setDirectorySuccess] = useState<string | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -626,7 +636,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
     }
   };
 
-  const resetForm = () => {
+  const resetForm = useCallback(() => {
     setEditingSchoolId(null);
     setName('');
     setDistrict('Hyderabad');
@@ -640,6 +650,61 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
     setIsActive(true);
     setFormError(null);
     setFormSuccess(null);
+  }, [defaultRadiusMeters]);
+
+  const handleToggleSchoolPatch = async (
+    schoolId: string,
+    patch: Partial<Omit<School, 'id' | 'created_at'>>
+  ) => {
+    setDirectoryError(null);
+    setDirectorySuccess(null);
+    try {
+      await onUpdateSchool(schoolId, patch);
+    } catch (err) {
+      setDirectoryError(
+        err instanceof Error ? err.message : 'Failed to update school.'
+      );
+    }
+  };
+
+  const handleExecuteDeleteSchool = async (
+    school: School,
+    force = false
+  ) => {
+    setDeletingId(school.id);
+    setDirectoryError(null);
+    setDirectorySuccess(null);
+    try {
+      await onDeleteSchool(school.id, force ? { force: true } : undefined);
+      setConfirmDeleteId(null);
+      setForceDeletePromptId(null);
+      if (editingSchoolId === school.id) {
+        resetForm();
+      }
+      setDirectorySuccess(
+        force
+          ? `Deleted "${school.name}" and its linked attendance logs.`
+          : `Deleted "${school.name}".`
+      );
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      const msg =
+        err instanceof Error ? err.message : 'Failed to delete school.';
+      if (!force && (code === 'SCHOOL_HAS_ATTENDANCE' || msg.includes('SCHOOL_HAS_ATTENDANCE'))) {
+        setConfirmDeleteId(null);
+        setForceDeletePromptId(school.id);
+        setDirectoryError(
+          `"${school.name}" has recorded attendance history. Use "Deactivate" on its row to keep history, or "Delete + Logs" to permanently remove it.`
+        );
+      } else {
+        setDirectoryError(msg);
+      }
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const handleSubmitSchool = async (e: React.FormEvent) => {
@@ -1105,7 +1170,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
 
       {/* Schools Directory Table */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
           <h3 className="text-sm font-bold text-hsg-navy">
             Registered Telangana Schools ({schools.length})
           </h3>
@@ -1113,6 +1178,20 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             Click &ldquo;Locate &amp; Edit&rdquo; to inspect or drag perimeter on map
           </span>
         </div>
+
+        {directoryError && (
+          <div
+            role="alert"
+            className="border-b border-red-200 bg-red-50 px-5 py-2.5 text-xs font-medium text-red-800"
+          >
+            {directoryError}
+          </div>
+        )}
+        {directorySuccess && (
+          <div className="border-b border-green-200 bg-green-50 px-5 py-2.5 text-xs font-medium text-green-800">
+            {directorySuccess}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
@@ -1152,7 +1231,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        void onUpdateSchool(sch.id, {
+                        void handleToggleSchoolPatch(sch.id, {
                           geofence_mode:
                             sch.geofence_mode === 'strict'
                               ? 'exception_flagged'
@@ -1178,7 +1257,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        void onUpdateSchool(sch.id, {
+                        void handleToggleSchoolPatch(sch.id, {
                           is_active: !sch.is_active,
                         })
                       }
@@ -1192,7 +1271,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                   </td>
 
                   <td className="whitespace-nowrap px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-2">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => handleLoadSchoolForEdit(sch)}
@@ -1200,21 +1279,90 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                       >
                         Locate &amp; Edit
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (
-                            typeof window === 'undefined' ||
-                            window.confirm(`Delete school "${sch.name}"?`)
-                          ) {
-                            void onDeleteSchool(sch.id);
-                          }
-                        }}
-                        aria-label={`Delete ${sch.name}`}
-                        className="rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-700 hover:bg-red-100"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+
+                      {forceDeletePromptId === sch.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingId === sch.id}
+                            onClick={() => {
+                              setForceDeletePromptId(null);
+                              void handleToggleSchoolPatch(sch.id, {
+                                is_active: false,
+                              }).then(() =>
+                                setDirectorySuccess(
+                                  `Deactivated "${sch.name}" (attendance logs preserved).`
+                                )
+                              );
+                            }}
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                          >
+                            Deactivate
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === sch.id}
+                            onClick={() =>
+                              void handleExecuteDeleteSchool(sch, true)
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                          >
+                            {deletingId === sch.id && (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            )}
+                            Delete + Logs
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === sch.id}
+                            onClick={() => {
+                              setForceDeletePromptId(null);
+                              setDirectoryError(null);
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : confirmDeleteId === sch.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingId === sch.id}
+                            onClick={() =>
+                              void handleExecuteDeleteSchool(sch, false)
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                          >
+                            {deletingId === sch.id && (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            )}
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === sch.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForceDeletePromptId(null);
+                            setDirectoryError(null);
+                            setDirectorySuccess(null);
+                            setConfirmDeleteId(sch.id);
+                          }}
+                          aria-label={`Delete ${sch.name}`}
+                          className="rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-700 hover:bg-red-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

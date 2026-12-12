@@ -551,11 +551,67 @@ export const dataClient = {
     return data as School;
   },
 
-  async deleteSchool(id: string): Promise<void> {
+  async deleteSchool(
+    id: string,
+    options?: { force?: boolean }
+  ): Promise<void> {
     const client = requireSupabase();
-    const { error } = await client.from('schools').delete().eq('id', id);
+
+    if (options?.force) {
+      const { error: empErr } = await client
+        .from('employees')
+        .update({ assigned_school_id: null })
+        .eq('assigned_school_id', id);
+      if (empErr) {
+        throw toError(empErr, 'Failed to unlink staff assigned to this school.');
+      }
+
+      const { error: alertErr } = await client
+        .from('cheat_alerts')
+        .update({ school_id: null })
+        .eq('school_id', id);
+      if (alertErr) {
+        throw toError(alertErr, 'Failed to unlink security alerts for this school.');
+      }
+
+      const { error: attErr } = await client
+        .from('attendance_records')
+        .delete()
+        .eq('school_id', id);
+      if (attErr) {
+        throw toError(
+          attErr,
+          'Failed to remove attendance records linked to this school.'
+        );
+      }
+    }
+
+    const { data, error } = await client
+      .from('schools')
+      .delete()
+      .eq('id', id)
+      .select('id');
+
     if (error) {
-      throw toError(error);
+      if (
+        error.code === '23503' ||
+        /foreign key|attendance_records_school_id_fkey/i.test(
+          `${error.message ?? ''} ${error.details ?? ''}`
+        )
+      ) {
+        const fkErr = new Error(
+          'SCHOOL_HAS_ATTENDANCE: This school already has attendance records linked to it. Deactivate it to preserve history, or choose Force Delete to remove the school and its linked logs.'
+        ) as Error & { code?: string };
+        fkErr.code = 'SCHOOL_HAS_ATTENDANCE';
+        throw fkErr;
+      }
+      throw toError(error, 'Failed to delete school.');
+    }
+
+    if (!data || data.length === 0) {
+      throw new Error(
+        'School could not be deleted. Ensure your Gmail is authorized as State HQ Admin (RLS) or refresh the directory.'
+      );
     }
   },
 
