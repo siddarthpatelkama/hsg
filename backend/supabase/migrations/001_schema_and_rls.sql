@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS employees (
 CREATE TABLE IF NOT EXISTS attendance_records (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
+  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
   attendance_date date NOT NULL,
   attendance_type text NOT NULL DEFAULT 'full_day' CHECK (attendance_type IN ('full_day', 'half_day')),
   checkin_at timestamptz,
