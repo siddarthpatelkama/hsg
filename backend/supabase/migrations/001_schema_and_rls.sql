@@ -150,12 +150,16 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, auth
 AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.admin_emails ae
-    WHERE lower(ae.email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    WHERE lower(trim(ae.email)) = lower(trim(coalesce(
+      nullif(auth.jwt() ->> 'email', ''),
+      (SELECT u.email FROM auth.users u WHERE u.id = auth.uid()),
+      ''
+    )))
   );
 $$;
 

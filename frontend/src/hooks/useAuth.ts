@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { dataClient } from '../services/dataClient';
 import type { AppConfig, AuthSession, Employee } from '../types/domain';
 
@@ -32,9 +32,10 @@ export function useAuth(): UseAuthResult {
   const [appConfig, setAppConfig] = useState<AppConfig | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const authSeqRef = useRef<number>(0);
 
   const loadSessionContext = useCallback(
-    async (activeSession: AuthSession | null) => {
+    async (activeSession: AuthSession | null, seqId?: number) => {
       if (!activeSession) {
         setEmployee(null);
         setAppConfig(null);
@@ -42,12 +43,14 @@ export function useAuth(): UseAuthResult {
       }
 
       const config = await dataClient.getAppConfig();
+      if (seqId !== undefined && seqId !== authSeqRef.current) return;
       setAppConfig(config);
 
       if (activeSession.isAdmin) {
         setEmployee(null);
       } else {
         const profile = await dataClient.getMyEmployeeProfile();
+        if (seqId !== undefined && seqId !== authSeqRef.current) return;
         setEmployee(profile);
       }
     },
@@ -63,19 +66,20 @@ export function useAuth(): UseAuthResult {
         return;
       }
 
+      const seq = ++authSeqRef.current;
       setLoading(true);
       setError(null);
       try {
         const initialSession = await dataClient.getSession();
-        if (cancelled) return;
+        if (cancelled || seq !== authSeqRef.current) return;
         setSession(initialSession);
-        await loadSessionContext(initialSession);
+        await loadSessionContext(initialSession, seq);
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && seq === authSeqRef.current) {
           setError(getErrorMessage(err, 'Failed to restore session.'));
         }
       } finally {
-        if (!cancelled) {
+        if (!cancelled && seq === authSeqRef.current) {
           setLoading(false);
         }
       }
@@ -85,17 +89,18 @@ export function useAuth(): UseAuthResult {
 
     const unsubscribe = dataClient.onAuthStateChange((nextSession) => {
       if (cancelled) return;
+      const seq = ++authSeqRef.current;
       setSession(nextSession);
       setError(null);
       setLoading(true);
-      void loadSessionContext(nextSession)
+      void loadSessionContext(nextSession, seq)
         .catch((err) => {
-          if (!cancelled) {
+          if (!cancelled && seq === authSeqRef.current) {
             setError(getErrorMessage(err, 'Failed to load account profile.'));
           }
         })
         .finally(() => {
-          if (!cancelled) {
+          if (!cancelled && seq === authSeqRef.current) {
             setLoading(false);
           }
         });
@@ -108,13 +113,22 @@ export function useAuth(): UseAuthResult {
   }, [loadSessionContext, runtimeMode]);
 
   const refreshProfile = useCallback(async () => {
+    const seq = ++authSeqRef.current;
     setError(null);
+    setLoading(true);
     try {
       const currentSession = await dataClient.getSession();
+      if (seq !== authSeqRef.current) return;
       setSession(currentSession);
-      await loadSessionContext(currentSession);
+      await loadSessionContext(currentSession, seq);
     } catch (err) {
-      setError(getErrorMessage(err, 'Failed to refresh profile.'));
+      if (seq === authSeqRef.current) {
+        setError(getErrorMessage(err, 'Failed to refresh profile.'));
+      }
+    } finally {
+      if (seq === authSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [loadSessionContext]);
 
@@ -130,6 +144,7 @@ export function useAuth(): UseAuthResult {
   }, []);
 
   const signOut = useCallback(async () => {
+    authSeqRef.current += 1;
     setError(null);
     try {
       await dataClient.signOut();

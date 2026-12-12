@@ -4,6 +4,28 @@
 -- Safe & idempotent: can be run directly in Supabase SQL Editor.
 -- ============================================================================
 
+-- 0. Ensure is_admin() matches JWT email or auth.users email cleanly
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.admin_emails ae
+    WHERE lower(trim(ae.email)) = lower(trim(coalesce(
+      nullif(auth.jwt() ->> 'email', ''),
+      (SELECT u.email FROM auth.users u WHERE u.id = auth.uid()),
+      ''
+    )))
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
+
 -- 1. Authorize additional State HQ Admin Gmail ID
 INSERT INTO public.admin_emails (email)
 VALUES ('hindustanscoutsandguidestg@gmail.com')

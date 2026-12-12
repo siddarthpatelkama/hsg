@@ -1,3 +1,4 @@
+import type { Session } from '@supabase/supabase-js';
 import { Capacitor } from '@capacitor/core';
 import type {
   AppConfig,
@@ -67,6 +68,47 @@ function getMonthDateRange(monthPrefix: string): { start: string; end: string } 
   };
 }
 
+async function resolveAuthSession(
+  rawSession: Session | null
+): Promise<AuthSession | null> {
+  if (!supabase || !rawSession?.user) {
+    return null;
+  }
+
+  const user = rawSession.user;
+  const email = (user.email ?? '').trim().toLowerCase();
+
+  const { data: rpcIsAdmin, error: adminErr } = await supabase.rpc('is_admin');
+  let isAdmin = !adminErr && rpcIsAdmin === true;
+
+  // Fallback RLS-protected direct check against admin_emails (allowed for self email)
+  if (!isAdmin && email) {
+    const { data: selfAdminRow } = await supabase
+      .from('admin_emails')
+      .select('email')
+      .ilike('email', email)
+      .maybeSingle();
+    if (selfAdminRow?.email) {
+      isAdmin = true;
+    }
+  }
+
+  const metadata = user.user_metadata as Record<string, unknown> | undefined;
+  const displayName =
+    (typeof metadata?.full_name === 'string' && metadata.full_name) ||
+    (typeof metadata?.name === 'string' && metadata.name) ||
+    email.split('@')[0] ||
+    'HSG Staff';
+
+  return {
+    userId: user.id,
+    email,
+    displayName,
+    isAdmin,
+    mode: 'supabase',
+  };
+}
+
 export const dataClient = {
   getRuntimeMode(): 'supabase' | 'misconfigured' {
     return isSupabaseConfigured() && supabase ? 'supabase' : 'misconfigured';
@@ -82,28 +124,7 @@ export const dataClient = {
       return null;
     }
 
-    const user = data.session.user;
-    const email = (user.email ?? '').trim().toLowerCase();
-    const { data: rpcIsAdmin, error: adminErr } = await supabase.rpc('is_admin');
-
-    // Database public.is_admin() enforced by RLS against public.admin_emails is authoritative
-    // (supports multiple authorized admin emails without rebuilding the frontend bundle).
-    const isAdmin = !adminErr && rpcIsAdmin === true;
-
-    const metadata = user.user_metadata as Record<string, unknown> | undefined;
-    const displayName =
-      (typeof metadata?.full_name === 'string' && metadata.full_name) ||
-      (typeof metadata?.name === 'string' && metadata.name) ||
-      email.split('@')[0] ||
-      'HSG Staff';
-
-    return {
-      userId: user.id,
-      email,
-      displayName,
-      isAdmin,
-      mode: 'supabase',
-    };
+    return resolveAuthSession(data.session);
   },
 
   async signInWithGoogle(): Promise<void> {
@@ -142,8 +163,13 @@ export const dataClient = {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
-      void dataClient.getSession().then(listener).catch(() => listener(null));
+    } = supabase.auth.onAuthStateChange((_event, nextRawSession) => {
+      // Defer async PostgREST RPC outside Supabase's auth lock callback
+      setTimeout(() => {
+        void resolveAuthSession(nextRawSession)
+          .then(listener)
+          .catch(() => listener(null));
+      }, 0);
     });
 
     return () => {
