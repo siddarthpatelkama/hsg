@@ -182,8 +182,9 @@ export const ConnectorsSetupTab: React.FC<ConnectorsSetupTabProps> = ({
             <div>Relay: POST /api/webhooks/sheets-sync</div>
             <div>Relay: POST /api/webhooks/alert-notifier</div>
             <div className="pt-1 text-slate-500">
-              Secrets: GOOGLE_SHEETS_WEBHOOK_URL, RESEND_API_KEY /
-              GMAIL_ALERT_WEBHOOK_URL, ADMIN_ALERT_EMAIL, WEBHOOK_SHARED_SECRET
+              Backend SMTP Secrets: SMTP_HOST, SMTP_PORT, SMTP_SECURE,
+              SMTP_USER, SMTP_PASS, ADMIN_ALERT_EMAIL, WEBHOOK_SHARED_SECRET,
+              optional GOOGLE_SHEETS_WEBHOOK_URL
             </div>
           </div>
         </div>

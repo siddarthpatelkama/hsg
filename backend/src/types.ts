@@ -49,8 +49,12 @@ export interface WebhookRelayResult {
 }
 
 export interface AlertNotifierConfig {
-  resendApiKey?: string;
-  resendFromEmail?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  smtpUser?: string;
+  smtpPass?: string;
+  alertFromEmail?: string;
   gmailAlertWebhookUrl?: string;
   adminAlertEmail?: string;
 }

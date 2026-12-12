@@ -31,11 +31,11 @@ The backend directory (`p:\hsg\backend\`) contains two independently deployable 
    ```bash
    npx supabase functions deploy sheets-sync
    npx supabase functions deploy alert-notifier
-   npx supabase secrets set GOOGLE_SHEETS_WEBHOOK_URL="https://script.google.com/..."
-   npx supabase secrets set RESEND_API_KEY="re_..."
+   npx supabase secrets set BACKEND_ALERT_WEBHOOK_URL="https://your-backend.onrender.com/api/webhooks/alert-notifier"
+   npx supabase secrets set WEBHOOK_SHARED_SECRET="your-shared-secret"
    npx supabase secrets set ALERT_ADMIN_EMAIL="your-admin@gmail.com"
    ```
-6. Create a Supabase Database Webhook on `public.cheat_alerts` (`INSERT`) pointing to your `alert-notifier` Edge Function (or Node relay `/api/webhooks/alert-notifier`).
+6. Create a Supabase Database Webhook on `public.cheat_alerts` (`INSERT`) pointing directly to your Render backend (`https://your-backend.onrender.com/api/webhooks/alert-notifier` with header `x-webhook-secret`) or to your `alert-notifier` Edge Function.
 
 ---
 
@@ -57,4 +57,4 @@ npm start
 2. Build Command: `npm install --include=dev && npm run build` *(ensures TypeScript compiles even when `NODE_ENV=production` is set)*
 3. Start Command: `npm start`
 4. Health Check Path: `/health`
-5. Configure environment variables (`CORS_ORIGIN`, `WEBHOOK_SHARED_SECRET`, `GOOGLE_SHEETS_WEBHOOK_URL`, `RESEND_API_KEY`, `GMAIL_ALERT_WEBHOOK_URL`, `ADMIN_ALERT_EMAIL`) in the Render Dashboard.
+5. Configure environment variables (`CORS_ORIGIN`, `WEBHOOK_SHARED_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `ALERT_FROM_EMAIL`, `ADMIN_ALERT_EMAIL`, plus optional `GOOGLE_SHEETS_WEBHOOK_URL` / `GMAIL_ALERT_WEBHOOK_URL`) in the Render Dashboard.

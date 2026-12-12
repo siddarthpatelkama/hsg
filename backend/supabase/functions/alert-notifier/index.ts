@@ -1,11 +1,13 @@
 // Supabase Edge Function: alert-notifier
 // Triggered by Supabase Database Webhook on `cheat_alerts` INSERT (or Admin test POST).
-// Sends critical/high security alerts to the configured Admin Gmail via Resend or Gmail Webhook.
+// Relays critical/high security alerts to the Render Node backend SMTP mailer
+// (`BACKEND_ALERT_WEBHOOK_URL`) and/or a Gmail Apps Script webhook (`GMAIL_ALERT_WEBHOOK_URL`).
 // Supported Supabase Secrets:
-//   - RESEND_API_KEY (+ optional ALERT_FROM_EMAIL)
-//   - GMAIL_ALERT_WEBHOOK_URL (Apps Script / Gmail bridge endpoint)
-//   - ALERT_WEBHOOK_SECRET (shared secret for DB webhook verification)
-//   - ALERT_ADMIN_EMAIL (fallback recipient if app_config lookup is unavailable)
+//   - BACKEND_ALERT_WEBHOOK_URL (e.g. https://your-backend.onrender.com/api/webhooks/alert-notifier)
+//   - WEBHOOK_SHARED_SECRET (must match backend WEBHOOK_SHARED_SECRET header `x-webhook-secret`)
+//   - GMAIL_ALERT_WEBHOOK_URL (optional Apps Script / Gmail bridge endpoint)
+//   - ALERT_WEBHOOK_SECRET (optional secret for incoming webhook verification)
+//   - ALERT_ADMIN_EMAIL (fallback recipient if admin_emails lookup is unavailable)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -50,8 +52,8 @@ Deno.serve(async (req: Request) => {
     const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
     const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     const expectedWebhookSecret = Deno.env.get('ALERT_WEBHOOK_SECRET') ?? '';
-    const resendApiKey = Deno.env.get('RESEND_API_KEY') ?? '';
-    const resendFrom = Deno.env.get('ALERT_FROM_EMAIL') ?? 'HSG Security Alerts <alerts@hsgtelangana.in>';
+    const backendAlertUrl = Deno.env.get('BACKEND_ALERT_WEBHOOK_URL') ?? '';
+    const backendSharedSecret = Deno.env.get('WEBHOOK_SHARED_SECRET') ?? '';
     const gmailWebhookUrl = Deno.env.get('GMAIL_ALERT_WEBHOOK_URL') ?? '';
 
     const providedSecret = req.headers.get('x-webhook-secret') ?? '';
@@ -123,25 +125,26 @@ Deno.serve(async (req: Request) => {
 
     const deliveries: string[] = [];
 
-    if (resendApiKey && adminEmail) {
-      const resendResp = await fetch('https://api.resend.com/emails', {
+    if (backendAlertUrl) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (backendSharedSecret) {
+        headers['x-webhook-secret'] = backendSharedSecret;
+      }
+      const smtpResp = await fetch(backendAlertUrl, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({
-          from: resendFrom,
-          to: [adminEmail],
-          subject,
-          text: textBody,
+          type: payload.type ?? 'INSERT',
+          table: payload.table ?? 'cheat_alerts',
+          test: payload.test ?? false,
+          record: alert,
         }),
       });
-      if (!resendResp.ok) {
-        const errBody = await resendResp.text();
-        throw new Error(`Resend API error (${resendResp.status}): ${errBody}`);
+      if (!smtpResp.ok) {
+        const errBody = await smtpResp.text();
+        throw new Error(`Backend SMTP relay error (${smtpResp.status}): ${errBody}`);
       }
-      deliveries.push('resend');
+      deliveries.push('backend_smtp');
     }
 
     if (gmailWebhookUrl) {
@@ -167,7 +170,7 @@ Deno.serve(async (req: Request) => {
         JSON.stringify({
           ok: true,
           configured: false,
-          message: 'No notification channel configured (set RESEND_API_KEY or GMAIL_ALERT_WEBHOOK_URL).',
+          message: 'No notification channel configured (set BACKEND_ALERT_WEBHOOK_URL for SMTP or GMAIL_ALERT_WEBHOOK_URL).',
           recipient: adminEmail || null,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

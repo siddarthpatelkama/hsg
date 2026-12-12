@@ -155,7 +155,7 @@ describe('webhookHandlers', () => {
     expect(failed.reason).toBe('Upstream error');
   });
 
-  it('handleAlertNotifierWebhook handles unconfigured skip, severity filter, and Resend/Gmail mocked fetch', async () => {
+  it('handleAlertNotifierWebhook handles unconfigured skip, severity filter, and SMTP mail server + Gmail webhook delivery', async () => {
     const skippedUnconfigured = await handleAlertNotifierWebhook(
       {
         record: {
@@ -165,7 +165,9 @@ describe('webhookHandlers', () => {
         },
       },
       {
-        resendApiKey: '',
+        smtpHost: '',
+        smtpUser: '',
+        smtpPass: '',
         gmailAlertWebhookUrl: '',
         adminAlertEmail: '',
       }
@@ -181,14 +183,16 @@ describe('webhookHandlers', () => {
         },
       },
       {
-        resendApiKey: 're_test',
+        smtpUser: 'alerts@gmail.com',
+        smtpPass: 'app-password-16ch',
         adminAlertEmail: 'admin@hsgtelangana.in',
       }
     );
     expect(skippedLowSeverity.ok).toBe(true);
     expect(skippedLowSeverity.skipped).toBe(true);
 
-    const fetchSuccess = vi.fn(async () => new Response('{"id":"email_1"}', { status: 200 }));
+    const smtpSenderOk = vi.fn(async () => undefined);
+    const fetchSuccess = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
     const delivered = await handleAlertNotifierWebhook(
       {
         record: {
@@ -201,29 +205,49 @@ describe('webhookHandlers', () => {
         },
       },
       {
-        resendApiKey: 're_test_key',
+        smtpUser: 'sender@gmail.com',
+        smtpPass: 'abcdefghijklmnop',
         adminAlertEmail: 'admin@hsgtelangana.in',
         gmailAlertWebhookUrl: 'https://script.google.com/macros/s/test/exec',
       },
-      fetchSuccess as unknown as typeof fetch
+      fetchSuccess as unknown as typeof fetch,
+      smtpSenderOk
     );
     expect(delivered).toEqual({
       ok: true,
-      deliveries: ['resend', 'gmail_webhook'],
+      deliveries: ['smtp', 'gmail_webhook'],
     });
-    expect(fetchSuccess).toHaveBeenCalledTimes(2);
+    expect(smtpSenderOk).toHaveBeenCalledTimes(1);
+    expect(smtpSenderOk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: 'smtp.gmail.com',
+        port: 465,
+        secure: true,
+        user: 'sender@gmail.com',
+        to: 'admin@hsgtelangana.in',
+      })
+    );
+    expect(fetchSuccess).toHaveBeenCalledTimes(1);
 
-    const fetchFail = vi.fn(async () => new Response('Unauthorized', { status: 401 }));
-    const resendError = await handleAlertNotifierWebhook(
+    const smtpSenderFail = vi.fn(async () => {
+      throw new Error('535 5.7.8 Username and Password not accepted');
+    });
+    const smtpError = await handleAlertNotifierWebhook(
       { test: true },
       {
-        resendApiKey: 'bad_key',
+        smtpHost: 'mail.hsgtelangana.in',
+        smtpPort: 587,
+        smtpSecure: false,
+        smtpUser: 'alerts@hsgtelangana.in',
+        smtpPass: 'bad_pass',
         adminAlertEmail: 'admin@hsgtelangana.in',
       },
-      fetchFail as unknown as typeof fetch
+      fetchSuccess as unknown as typeof fetch,
+      smtpSenderFail
     );
-    expect(resendError.ok).toBe(false);
-    expect(resendError.statusCode).toBe(401);
+    expect(smtpError.ok).toBe(false);
+    expect(smtpError.statusCode).toBe(502);
+    expect(smtpError.reason).toMatch(/535 5\.7\.8/);
   });
 });
 

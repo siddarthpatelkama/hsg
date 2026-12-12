@@ -1,3 +1,4 @@
+import nodemailer from 'nodemailer';
 import type { AlertNotifierConfig, WebhookRelayResult } from './types.js';
 
 export interface SheetsSyncWebhookPayload {
@@ -21,6 +22,52 @@ export interface AlertNotifierWebhookPayload {
     distance_meters?: number | null;
     created_at?: string;
   };
+}
+
+export interface SmtpSendParams {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+}
+
+export type SmtpSender = (params: SmtpSendParams) => Promise<void>;
+
+export async function defaultSmtpSender(params: SmtpSendParams): Promise<void> {
+  const transporter = nodemailer.createTransport({
+    host: params.host,
+    port: params.port,
+    secure: params.secure,
+    auth: {
+      user: params.user,
+      pass: params.pass,
+    },
+  });
+
+  await transporter.sendMail({
+    from: params.from,
+    to: params.to,
+    subject: params.subject,
+    text: params.text,
+  });
+}
+
+function parsePort(raw: string | undefined, fallback: number): number {
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 && num <= 65535 ? num : fallback;
+}
+
+function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined) return fallback;
+  const val = raw.trim().toLowerCase();
+  if (val === 'true' || val === '1' || val === 'yes') return true;
+  if (val === 'false' || val === '0' || val === 'no') return false;
+  return fallback;
 }
 
 export async function handleSheetsSyncWebhook(
@@ -86,7 +133,8 @@ export async function handleSheetsSyncWebhook(
 export async function handleAlertNotifierWebhook(
   payload: AlertNotifierWebhookPayload,
   config: AlertNotifierConfig = {},
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  smtpSender: SmtpSender = defaultSmtpSender
 ): Promise<WebhookRelayResult> {
   const alert = payload.record ?? {
     alert_type: 'mock_gps_detected',
@@ -107,16 +155,26 @@ export async function handleAlertNotifierWebhook(
     };
   }
 
-  const resendApiKey = (
-    config.resendApiKey ??
-    process.env.RESEND_API_KEY ??
-    ''
+  const smtpUser = (config.smtpUser ?? process.env.SMTP_USER ?? '').trim();
+  const smtpPass = (config.smtpPass ?? process.env.SMTP_PASS ?? '').trim();
+  const smtpHost = (
+    config.smtpHost ??
+    process.env.SMTP_HOST ??
+    (smtpUser ? 'smtp.gmail.com' : '')
   ).trim();
-  const resendFromEmail = (
-    config.resendFromEmail ??
+  const smtpPort =
+    config.smtpPort ?? parsePort(process.env.SMTP_PORT, 465);
+  const smtpSecure =
+    config.smtpSecure ??
+    parseBoolean(process.env.SMTP_SECURE, smtpPort === 465);
+  const alertFromEmail = (
+    config.alertFromEmail ??
     process.env.ALERT_FROM_EMAIL ??
-    'HSG Security Alerts <alerts@hsgtelangana.in>'
+    (smtpUser
+      ? `HSG Security Alerts <${smtpUser}>`
+      : 'HSG Security Alerts <alerts@hsgtelangana.in>')
   ).trim();
+
   const gmailWebhookUrl = (
     config.gmailAlertWebhookUrl ??
     process.env.GMAIL_ALERT_WEBHOOK_URL ??
@@ -145,35 +203,25 @@ export async function handleAlertNotifierWebhook(
 
   const deliveries: string[] = [];
 
-  if (resendApiKey && adminAlertEmail) {
+  if (smtpHost && smtpUser && smtpPass && adminAlertEmail) {
     try {
-      const resp = await fetchImpl('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: resendFromEmail,
-          to: [adminAlertEmail],
-          subject,
-          text: textBody,
-        }),
+      await smtpSender({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        user: smtpUser,
+        pass: smtpPass,
+        from: alertFromEmail,
+        to: adminAlertEmail,
+        subject,
+        text: textBody,
       });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
-        return {
-          ok: false,
-          statusCode: resp.status,
-          reason: errText || `Resend returned HTTP ${resp.status}.`,
-          deliveries,
-        };
-      }
-      deliveries.push('resend');
+      deliveries.push('smtp');
     } catch (err) {
       return {
         ok: false,
-        reason: err instanceof Error ? err.message : 'Resend request failed.',
+        statusCode: 502,
+        reason: err instanceof Error ? err.message : 'SMTP delivery failed.',
         deliveries,
       };
     }
@@ -216,7 +264,7 @@ export async function handleAlertNotifierWebhook(
       ok: false,
       skipped: true,
       reason:
-        'No alert delivery channel configured (set RESEND_API_KEY + ADMIN_ALERT_EMAIL or GMAIL_ALERT_WEBHOOK_URL).',
+        'No alert delivery channel configured (set SMTP_HOST, SMTP_USER, SMTP_PASS, ADMIN_ALERT_EMAIL, or GMAIL_ALERT_WEBHOOK_URL).',
       deliveries: [],
     };
   }
