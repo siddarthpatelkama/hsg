@@ -30,6 +30,19 @@ function requireSupabase() {
   return supabase;
 }
 
+function toError(err: unknown, fallback = 'Database request failed.'): Error {
+  if (err instanceof Error) return err;
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    const parts = [rec.code, rec.message, rec.details, rec.hint]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    if (parts.length > 0) {
+      return new Error(parts.join(' — '));
+    }
+  }
+  return new Error(fallback);
+}
+
 function dataUrlToBlob(dataUrl: string): Blob {
   const parts = dataUrl.split(',');
   const mimeMatch = parts[0]?.match(/:(.*?);/);
@@ -111,7 +124,7 @@ export const dataClient = {
       },
     });
     if (error) {
-      throw error;
+      throw toError(error);
     }
   },
 
@@ -119,7 +132,7 @@ export const dataClient = {
     if (!supabase) return;
     const { error } = await supabase.auth.signOut();
     if (error) {
-      throw error;
+      throw toError(error);
     }
   },
 
@@ -148,10 +161,15 @@ export const dataClient = {
       .select('*')
       .order('updated_at', { ascending: false })
       .limit(1)
-      .single();
+      .maybeSingle();
 
     if (error) {
-      throw error;
+      throw toError(error, 'Failed to read app_config.');
+    }
+    if (!data) {
+      throw new Error(
+        'No configuration row found in public.app_config. Run backend/supabase/migrations/001_schema_and_rls.sql in Supabase SQL Editor.'
+      );
     }
     return data as AppConfig;
   },
@@ -185,7 +203,7 @@ export const dataClient = {
       .single();
 
     if (error) {
-      throw error;
+      throw toError(error, 'Failed to update portal configuration.');
     }
     return data as AppConfig;
   },
@@ -194,7 +212,7 @@ export const dataClient = {
     const client = requireSupabase();
     const { data, error } = await client.rpc('get_or_link_my_employee');
     if (error) {
-      throw error;
+      throw toError(error, 'Failed to call get_or_link_my_employee RPC.');
     }
     const emp = data as Employee | null;
     if (!emp || !emp.id) {
@@ -217,7 +235,7 @@ export const dataClient = {
       p_assigned_school_id: input.assigned_school_id,
     });
     if (error) {
-      throw error;
+      throw toError(error, 'Failed to save staff profile.');
     }
     return data as Employee;
   },
@@ -229,7 +247,7 @@ export const dataClient = {
       .select('*')
       .order('full_name', { ascending: true });
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data ?? []) as Employee[];
   },
@@ -257,7 +275,7 @@ export const dataClient = {
       .select('*')
       .single();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as Employee;
   },
@@ -287,7 +305,7 @@ export const dataClient = {
       .select('*')
       .single();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as Employee;
   },
@@ -303,7 +321,7 @@ export const dataClient = {
     }
     const { data, error } = await query;
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data ?? []) as School[];
   },
@@ -316,7 +334,7 @@ export const dataClient = {
       .select('*')
       .single();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as School;
   },
@@ -333,7 +351,7 @@ export const dataClient = {
       .select('*')
       .single();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as School;
   },
@@ -342,7 +360,7 @@ export const dataClient = {
     const client = requireSupabase();
     const { error } = await client.from('schools').delete().eq('id', id);
     if (error) {
-      throw error;
+      throw toError(error);
     }
   },
 
@@ -356,7 +374,7 @@ export const dataClient = {
       .eq('attendance_date', todayIst)
       .maybeSingle();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data as AttendanceRecord | null) ?? null;
   },
@@ -469,7 +487,7 @@ export const dataClient = {
 
     const { data, error } = await query;
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data ?? []) as AttendanceRecord[];
   },
@@ -484,7 +502,7 @@ export const dataClient = {
       .from('attendance-selfies')
       .createSignedUrl(photoPath, 300);
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data.signedUrl;
   },
@@ -554,7 +572,7 @@ export const dataClient = {
 
     const { data, error } = await query;
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data ?? []) as TelemetryEvent[];
   },
@@ -573,7 +591,7 @@ export const dataClient = {
       p_metadata: input.metadata,
     });
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as CheatAlert;
   },
@@ -597,7 +615,7 @@ export const dataClient = {
 
     const { data, error } = await query;
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data ?? []) as CheatAlert[];
   },
@@ -614,7 +632,7 @@ export const dataClient = {
       .select('*')
       .single();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as CheatAlert;
   },
@@ -626,7 +644,7 @@ export const dataClient = {
       .select('*')
       .order('holiday_date', { ascending: true });
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return (data ?? []) as Holiday[];
   },
@@ -645,7 +663,7 @@ export const dataClient = {
       .select('*')
       .single();
     if (error) {
-      throw error;
+      throw toError(error);
     }
     return data as Holiday;
   },
@@ -654,7 +672,7 @@ export const dataClient = {
     const client = requireSupabase();
     const { error } = await client.from('holidays').delete().eq('id', id);
     if (error) {
-      throw error;
+      throw toError(error);
     }
   },
 };

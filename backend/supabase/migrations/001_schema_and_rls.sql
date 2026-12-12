@@ -6,7 +6,7 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- 1. Global Application Configuration
-CREATE TABLE app_config (
+CREATE TABLE IF NOT EXISTS app_config (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   admin_email text NOT NULL,
   onboarding_mode text NOT NULL DEFAULT 'auto_lock' CHECK (onboarding_mode IN ('pre_registered_only', 'auto_lock', 'approval_required')),
@@ -16,14 +16,14 @@ CREATE TABLE app_config (
 );
 
 -- 2. Single-Admin / Authorized Admin Gmail Allowlist
-CREATE TABLE admin_emails (
+CREATE TABLE IF NOT EXISTS admin_emails (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email text NOT NULL UNIQUE,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- 3. Telangana Schools & Training Centers
-CREATE TABLE schools (
+CREATE TABLE IF NOT EXISTS schools (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   place_id text,
@@ -38,7 +38,7 @@ CREATE TABLE schools (
 );
 
 -- 4. Staff / Employees Directory
-CREATE TABLE employees (
+CREATE TABLE IF NOT EXISTS employees (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   auth_user_id uuid UNIQUE,
   email text NOT NULL UNIQUE,
@@ -53,7 +53,7 @@ CREATE TABLE employees (
 );
 
 -- 5. Daily Attendance Records (IST authoritative date, one row per employee per day)
-CREATE TABLE attendance_records (
+CREATE TABLE IF NOT EXISTS attendance_records (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
   school_id uuid NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
@@ -79,7 +79,7 @@ CREATE TABLE attendance_records (
 );
 
 -- 6. App Lifecycle, Camera & GPS Telemetry Events
-CREATE TABLE telemetry_events (
+CREATE TABLE IF NOT EXISTS telemetry_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id uuid REFERENCES employees(id) ON DELETE SET NULL,
   email text NOT NULL,
@@ -97,7 +97,7 @@ CREATE TABLE telemetry_events (
 );
 
 -- 7. Security & Anti-Cheat Alerts
-CREATE TABLE cheat_alerts (
+CREATE TABLE IF NOT EXISTS cheat_alerts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id uuid REFERENCES employees(id) ON DELETE SET NULL,
   email text NOT NULL,
@@ -114,7 +114,7 @@ CREATE TABLE cheat_alerts (
 );
 
 -- 8. Official Holidays Calendar
-CREATE TABLE holidays (
+CREATE TABLE IF NOT EXISTS holidays (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   holiday_date date NOT NULL UNIQUE,
   name text NOT NULL,
@@ -130,6 +130,19 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_events_emp_date ON public.telemetry_eve
 CREATE INDEX IF NOT EXISTS idx_telemetry_events_server_ts ON public.telemetry_events (server_timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_cheat_alerts_created_at ON public.cheat_alerts (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cheat_alerts_resolved ON public.cheat_alerts (resolved, created_at DESC);
+
+-- Explicit Grants for authenticated clients
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.app_config,
+  public.admin_emails,
+  public.schools,
+  public.employees,
+  public.attendance_records,
+  public.telemetry_events,
+  public.cheat_alerts,
+  public.holidays
+TO authenticated;
 
 -- Helper function for Admin authorization
 CREATE OR REPLACE FUNCTION public.is_admin()
@@ -160,6 +173,7 @@ ALTER TABLE public.cheat_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.holidays ENABLE ROW LEVEL SECURITY;
 
 -- RLS Policies: admin_emails
+DROP POLICY IF EXISTS admin_emails_select_self_or_admin ON public.admin_emails;
 CREATE POLICY admin_emails_select_self_or_admin
   ON public.admin_emails FOR SELECT
   TO authenticated
@@ -168,89 +182,105 @@ CREATE POLICY admin_emails_select_self_or_admin
     OR lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
   );
 
+DROP POLICY IF EXISTS admin_emails_insert_admin ON public.admin_emails;
 CREATE POLICY admin_emails_insert_admin
   ON public.admin_emails FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS admin_emails_update_admin ON public.admin_emails;
 CREATE POLICY admin_emails_update_admin
   ON public.admin_emails FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS admin_emails_delete_admin ON public.admin_emails;
 CREATE POLICY admin_emails_delete_admin
   ON public.admin_emails FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
 -- RLS Policies: app_config
+DROP POLICY IF EXISTS app_config_select_authenticated ON public.app_config;
 CREATE POLICY app_config_select_authenticated
   ON public.app_config FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS app_config_insert_admin ON public.app_config;
 CREATE POLICY app_config_insert_admin
   ON public.app_config FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS app_config_update_admin ON public.app_config;
 CREATE POLICY app_config_update_admin
   ON public.app_config FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS app_config_delete_admin ON public.app_config;
 CREATE POLICY app_config_delete_admin
   ON public.app_config FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
 -- RLS Policies: schools
+DROP POLICY IF EXISTS schools_select_authenticated ON public.schools;
 CREATE POLICY schools_select_authenticated
   ON public.schools FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS schools_insert_admin ON public.schools;
 CREATE POLICY schools_insert_admin
   ON public.schools FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS schools_update_admin ON public.schools;
 CREATE POLICY schools_update_admin
   ON public.schools FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS schools_delete_admin ON public.schools;
 CREATE POLICY schools_delete_admin
   ON public.schools FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
 -- RLS Policies: holidays
+DROP POLICY IF EXISTS holidays_select_authenticated ON public.holidays;
 CREATE POLICY holidays_select_authenticated
   ON public.holidays FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS holidays_insert_admin ON public.holidays;
 CREATE POLICY holidays_insert_admin
   ON public.holidays FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS holidays_update_admin ON public.holidays;
 CREATE POLICY holidays_update_admin
   ON public.holidays FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS holidays_delete_admin ON public.holidays;
 CREATE POLICY holidays_delete_admin
   ON public.holidays FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
 -- RLS Policies: employees (self writes must go through SECURITY DEFINER RPCs)
+DROP POLICY IF EXISTS employees_select_self_or_admin ON public.employees;
 CREATE POLICY employees_select_self_or_admin
   ON public.employees FOR SELECT
   TO authenticated
@@ -260,23 +290,27 @@ CREATE POLICY employees_select_self_or_admin
     OR lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
   );
 
+DROP POLICY IF EXISTS employees_insert_admin ON public.employees;
 CREATE POLICY employees_insert_admin
   ON public.employees FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS employees_update_admin ON public.employees;
 CREATE POLICY employees_update_admin
   ON public.employees FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS employees_delete_admin ON public.employees;
 CREATE POLICY employees_delete_admin
   ON public.employees FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
 -- RLS Policies: attendance_records (employee writes go through submit_attendance_action RPC)
+DROP POLICY IF EXISTS attendance_records_select_self_or_admin ON public.attendance_records;
 CREATE POLICY attendance_records_select_self_or_admin
   ON public.attendance_records FOR SELECT
   TO authenticated
@@ -287,23 +321,27 @@ CREATE POLICY attendance_records_select_self_or_admin
     )
   );
 
+DROP POLICY IF EXISTS attendance_records_insert_admin ON public.attendance_records;
 CREATE POLICY attendance_records_insert_admin
   ON public.attendance_records FOR INSERT
   TO authenticated
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS attendance_records_update_admin ON public.attendance_records;
 CREATE POLICY attendance_records_update_admin
   ON public.attendance_records FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS attendance_records_delete_admin ON public.attendance_records;
 CREATE POLICY attendance_records_delete_admin
   ON public.attendance_records FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
 -- RLS Policies: telemetry_events
+DROP POLICY IF EXISTS telemetry_events_select_self_or_admin ON public.telemetry_events;
 CREATE POLICY telemetry_events_select_self_or_admin
   ON public.telemetry_events FOR SELECT
   TO authenticated
@@ -315,6 +353,7 @@ CREATE POLICY telemetry_events_select_self_or_admin
     )
   );
 
+DROP POLICY IF EXISTS telemetry_events_insert_self ON public.telemetry_events;
 CREATE POLICY telemetry_events_insert_self
   ON public.telemetry_events FOR INSERT
   TO authenticated
@@ -331,56 +370,27 @@ CREATE POLICY telemetry_events_insert_self
   );
 
 -- RLS Policies: cheat_alerts (inserts go through SECURITY DEFINER RPCs)
+DROP POLICY IF EXISTS cheat_alerts_select_admin ON public.cheat_alerts;
 CREATE POLICY cheat_alerts_select_admin
   ON public.cheat_alerts FOR SELECT
   TO authenticated
   USING (public.is_admin());
 
+DROP POLICY IF EXISTS cheat_alerts_update_admin ON public.cheat_alerts;
 CREATE POLICY cheat_alerts_update_admin
   ON public.cheat_alerts FOR UPDATE
   TO authenticated
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+DROP POLICY IF EXISTS cheat_alerts_delete_admin ON public.cheat_alerts;
 CREATE POLICY cheat_alerts_delete_admin
   ON public.cheat_alerts FOR DELETE
   TO authenticated
   USING (public.is_admin());
 
--- Private Storage Bucket for Live Attendance Selfies
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('attendance-selfies', 'attendance-selfies', false)
-ON CONFLICT (id) DO NOTHING;
-
-CREATE POLICY attendance_selfies_insert_own_folder
-  ON storage.objects FOR INSERT
-  TO authenticated
-  WITH CHECK (
-    bucket_id = 'attendance-selfies'
-    AND (storage.foldername(name))[1] = auth.uid()::text
-  );
-
-CREATE POLICY attendance_selfies_select_own_or_admin
-  ON storage.objects FOR SELECT
-  TO authenticated
-  USING (
-    bucket_id = 'attendance-selfies'
-    AND (
-      public.is_admin()
-      OR (storage.foldername(name))[1] = auth.uid()::text
-    )
-  );
-
-CREATE POLICY attendance_selfies_delete_admin
-  ON storage.objects FOR DELETE
-  TO authenticated
-  USING (
-    bucket_id = 'attendance-selfies'
-    AND public.is_admin()
-  );
-
 -- ============================================================================
--- Initial Seeds
+-- Initial Seeds (Executed BEFORE Storage RLS so app_config always exists)
 -- ============================================================================
 
 -- IMPORTANT PRODUCTION STEP:
@@ -429,3 +439,46 @@ SELECT
 WHERE NOT EXISTS (
   SELECT 1 FROM public.schools WHERE name = 'HSG Telangana State Headquarters'
 );
+
+-- ============================================================================
+-- Private Storage Bucket & Policies for Live Attendance Selfies
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('attendance-selfies', 'attendance-selfies', false)
+ON CONFLICT (id) DO NOTHING;
+
+DO $$
+BEGIN
+  DROP POLICY IF EXISTS attendance_selfies_insert_own_folder ON storage.objects;
+  CREATE POLICY attendance_selfies_insert_own_folder
+    ON storage.objects FOR INSERT
+    TO authenticated
+    WITH CHECK (
+      bucket_id = 'attendance-selfies'
+      AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+  DROP POLICY IF EXISTS attendance_selfies_select_own_or_admin ON storage.objects;
+  CREATE POLICY attendance_selfies_select_own_or_admin
+    ON storage.objects FOR SELECT
+    TO authenticated
+    USING (
+      bucket_id = 'attendance-selfies'
+      AND (
+        public.is_admin()
+        OR (storage.foldername(name))[1] = auth.uid()::text
+      )
+    );
+
+  DROP POLICY IF EXISTS attendance_selfies_delete_admin ON storage.objects;
+  CREATE POLICY attendance_selfies_delete_admin
+    ON storage.objects FOR DELETE
+    TO authenticated
+    USING (
+      bucket_id = 'attendance-selfies'
+      AND public.is_admin()
+    );
+EXCEPTION
+  WHEN insufficient_privilege THEN
+    RAISE NOTICE 'Storage object policies require Supabase Storage Policy UI if SQL Editor role lacks ownership on storage.objects.';
+END $$;

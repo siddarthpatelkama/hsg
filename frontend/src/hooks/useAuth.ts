@@ -14,6 +14,17 @@ export interface UseAuthResult {
   signOut: () => Promise<void>;
 }
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    const parts = [rec.code, rec.message, rec.details, rec.hint]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    if (parts.length > 0) return parts.join(' — ');
+  }
+  return fallback;
+}
+
 export function useAuth(): UseAuthResult {
   const runtimeMode = dataClient.getRuntimeMode();
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -61,9 +72,7 @@ export function useAuth(): UseAuthResult {
         await loadSessionContext(initialSession);
       } catch (err) {
         if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : 'Failed to restore session.'
-          );
+          setError(getErrorMessage(err, 'Failed to restore session.'));
         }
       } finally {
         if (!cancelled) {
@@ -82,11 +91,7 @@ export function useAuth(): UseAuthResult {
       void loadSessionContext(nextSession)
         .catch((err) => {
           if (!cancelled) {
-            setError(
-              err instanceof Error
-                ? err.message
-                : 'Failed to load account profile.'
-            );
+            setError(getErrorMessage(err, 'Failed to load account profile.'));
           }
         })
         .finally(() => {
@@ -109,9 +114,7 @@ export function useAuth(): UseAuthResult {
       setSession(currentSession);
       await loadSessionContext(currentSession);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to refresh profile.'
-      );
+      setError(getErrorMessage(err, 'Failed to refresh profile.'));
     }
   }, [loadSessionContext]);
 
@@ -120,10 +123,9 @@ export function useAuth(): UseAuthResult {
     try {
       await dataClient.signInWithGoogle();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Google Sign-In failed.'
-      );
-      throw err;
+      const msg = getErrorMessage(err, 'Google Sign-In failed.');
+      setError(msg);
+      throw err instanceof Error ? err : new Error(msg);
     }
   }, []);
 
@@ -135,7 +137,7 @@ export function useAuth(): UseAuthResult {
       setEmployee(null);
       setAppConfig(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign out failed.');
+      setError(getErrorMessage(err, 'Sign out failed.'));
     }
   }, []);
 
