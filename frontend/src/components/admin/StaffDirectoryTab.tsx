@@ -662,7 +662,7 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 min-[400px]:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   HSG ID
@@ -723,7 +723,7 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 min-[400px]:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Approval Status

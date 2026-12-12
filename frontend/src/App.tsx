@@ -22,10 +22,10 @@ export const App: React.FC = () => {
   if (runtimeMode === 'misconfigured') {
     const diag = getEnvDiagnostics();
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
         <div
           data-testid="configuration-required-screen"
-          className="w-full max-w-lg rounded-xl border border-[#E2E8F0] bg-white p-7 shadow-sm"
+          className="w-full max-w-lg rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-7"
         >
           <div className="flex items-center gap-3.5 border-b border-[#E2E8F0] pb-4">
             <img
@@ -62,45 +62,51 @@ export const App: React.FC = () => {
               Build-Time Environment Variable Status:
             </p>
             <ul className="space-y-1.5 font-mono text-[11px] text-slate-800">
-              <li className="flex items-center justify-between">
+              <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span>VITE_SUPABASE_URL</span>
                 <span
                   className={
-                    diag.hasSupabaseUrl
-                      ? 'font-semibold text-[#15803D]'
-                      : 'font-semibold text-red-700'
+                    `max-w-full break-all text-right ${
+                      diag.hasSupabaseUrl
+                        ? 'font-semibold text-[#15803D]'
+                        : 'font-semibold text-red-700'
+                    }`
                   }
                 >
                   {diag.hasSupabaseUrl ? 'Configured' : 'Missing in build'}
                 </span>
               </li>
-              <li className="flex items-center justify-between">
+              <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span>VITE_SUPABASE_ANON_KEY</span>
                 <span
                   className={
-                    diag.hasSupabaseAnonKey
-                      ? 'font-semibold text-[#15803D]'
-                      : 'font-semibold text-red-700'
+                    `max-w-full break-all text-right ${
+                      diag.hasSupabaseAnonKey
+                        ? 'font-semibold text-[#15803D]'
+                        : 'font-semibold text-red-700'
+                    }`
                   }
                 >
                   {diag.hasSupabaseAnonKey ? 'Configured' : 'Missing in build'}
                 </span>
               </li>
-              <li className="flex items-center justify-between">
+              <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span>VITE_ADMIN_EMAIL</span>
                 <span
                   className={
-                    diag.hasAdminEmail
-                      ? 'font-semibold text-[#15803D]'
-                      : 'font-semibold text-amber-700'
+                    `max-w-full break-all text-right ${
+                      diag.hasAdminEmail
+                        ? 'font-semibold text-[#15803D]'
+                        : 'font-semibold text-amber-700'
+                    }`
                   }
                 >
                   {diag.hasAdminEmail ? 'Configured' : 'Not set (optional if SQL set)'}
                 </span>
               </li>
-              <li className="flex items-center justify-between">
+              <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span>VITE_GOOGLE_MAPS_API_KEY</span>
-                <span className="text-slate-500">
+                <span className="max-w-full break-all text-right text-slate-500">
                   {diag.hasGoogleMapsKey
                     ? 'Configured'
                     : 'Not set (OpenStreetMap active)'}
@@ -115,8 +121,8 @@ export const App: React.FC = () => {
 
   if (loading && !session) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
-        <div className="flex flex-col items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-8 py-6 shadow-sm">
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
+        <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-5 py-6 text-center shadow-sm sm:px-8">
           <img
             src="/logos/hsg-telangana-logo.png"
             alt="HSG Telangana Crest"
@@ -143,15 +149,15 @@ export const App: React.FC = () => {
 
   if (!appConfig) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
-        <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-6 text-center shadow-sm">
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
+        <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-4 text-center shadow-sm sm:p-6">
           <p className="text-sm font-bold text-[#0B2545]">
             {loading
               ? 'Loading State HQ Configuration...'
               : 'Unable to Load Portal Configuration'}
           </p>
           {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
-          <div className="mt-4 flex justify-center gap-2">
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
             <button
               type="button"
               onClick={() => void refreshProfile()}

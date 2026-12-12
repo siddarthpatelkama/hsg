@@ -154,7 +154,6 @@ public class NativeGoogleAuthPlugin extends Plugin {
                 initialHeightPx,
                 CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE
             )
-            .setToolbarCornerRadiusDp(20)
             .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
             .setUrlBarHidingEnabled(true)
             .setShowTitle(true)

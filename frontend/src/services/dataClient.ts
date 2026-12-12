@@ -18,7 +18,6 @@ import type {
 } from '../types/domain';
 import { getIstDateString } from './monthlyReport';
 import {
-  getGoogleWebClientId,
   isSupabaseConfigured,
   supabase,
 } from './supabaseClient';
@@ -50,32 +49,6 @@ function getNativeGoogleAuth(): NativeGoogleAuthPlugin {
     nativeGoogleAuthInstance = globalObj[cacheKey] as NativeGoogleAuthPlugin;
   }
   return nativeGoogleAuthInstance;
-}
-
-async function createOAuthNoncePair(): Promise<{
-  rawNonce: string;
-  hashedNonce?: string;
-}> {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(
-    ''
-  );
-  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
-    const encoded = new TextEncoder().encode(rawNonce);
-    const digest = await crypto.subtle.digest('SHA-256', encoded);
-    const hashedNonce = Array.from(new Uint8Array(digest), (b) =>
-      b.toString(16).padStart(2, '0')
-    ).join('');
-    return { rawNonce, hashedNonce };
-  }
-  return { rawNonce };
 }
 
 export const NATIVE_OAUTH_REDIRECT_URL =
@@ -204,35 +177,6 @@ export const dataClient = {
   async signInWithGoogle(): Promise<void> {
     const client = requireSupabase();
     const isNative = Capacitor.isNativePlatform();
-    const webClientId = getGoogleWebClientId();
-
-    if (isNative && webClientId) {
-      const { rawNonce, hashedNonce } = await createOAuthNoncePair();
-      try {
-        const nativeRes = await getNativeGoogleAuth().signIn({
-          serverClientId: webClientId,
-          nonce: hashedNonce,
-        });
-        const { error: idErr } = await client.auth.signInWithIdToken({
-          provider: 'google',
-          token: nativeRes.idToken,
-          nonce: rawNonce,
-        });
-        if (idErr) {
-          throw toError(idErr);
-        }
-        return;
-      } catch (err) {
-        const code =
-          err && typeof err === 'object' && 'code' in err
-            ? String((err as { code?: unknown }).code ?? '')
-            : '';
-        if (code === 'CANCELLED') {
-          return;
-        }
-        throw toError(err, 'In-app Google Sign-In failed.');
-      }
-    }
 
     const redirectTo = isNative
       ? NATIVE_OAUTH_REDIRECT_URL

@@ -31,27 +31,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       <div className="h-[2px] w-full bg-[#0B2545]" />
 
-      <main className="mx-auto flex min-h-[calc(100vh-2px)] max-w-2xl flex-col items-center justify-center px-4 py-10 sm:px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-2px)] w-full max-w-2xl flex-col items-center justify-center px-3 py-6 sm:px-6 sm:py-10">
         <div className="w-full max-w-md overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-sm">
-          <div className="border-b border-[#E2E8F0] bg-white px-6 py-6 text-center">
-            <div className="mx-auto mb-4 inline-flex items-center gap-3 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2">
+          <div className="border-b border-[#E2E8F0] bg-white px-4 py-5 text-center sm:px-6 sm:py-6">
+            <div className="mx-auto mb-4 inline-flex max-w-full items-center gap-3 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 sm:gap-3.5 sm:px-3.5 sm:py-2.5">
               <img
                 src="/logos/hsg-telangana-logo.png"
                 alt="Hindustan Scouts & Guides Telangana Crest"
-                className="h-12 w-12 object-contain"
+                className="h-14 w-14 object-contain sm:h-16 sm:w-16"
               />
-              <div className="h-8 w-px bg-[#E2E8F0]" />
+              <div className="h-10 w-px shrink-0 bg-[#E2E8F0] sm:h-12" />
               <img
                 src="/logos/wfis-emblem.png"
                 alt="WFIS World Emblem"
-                className="h-10 w-10 object-contain"
+                className="h-14 w-14 object-contain sm:h-16 sm:w-16"
               />
             </div>
 
-            <h1 className="text-base font-bold tracking-tight text-[#0B2545]">
+            <h1 className="text-sm font-bold tracking-tight text-[#0B2545] sm:text-base">
               HINDUSTAN SCOUTS &amp; GUIDES — TELANGANA
             </h1>
-            <p className="mt-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500">
+            <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500 sm:text-[11px]">
               STATE HEADQUARTERS
             </p>
             <p className="mt-2 text-xs text-slate-600">
@@ -59,7 +59,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </p>
           </div>
 
-          <div className="space-y-5 p-6">
+          <div className="space-y-4 p-4 sm:space-y-5 sm:p-6">
             {displayError && (
               <div
                 role="alert"
@@ -75,7 +75,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 type="button"
                 disabled={loading}
                 onClick={() => void handleGoogleClick()}
-                className="flex w-full items-center justify-center gap-3 rounded-lg border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-semibold text-[#0B2545] shadow-sm transition hover:border-[#0B2545] hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545] disabled:cursor-not-allowed disabled:opacity-60"
+                className="flex min-h-12 w-full items-center justify-center gap-3 rounded-lg border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-semibold text-[#0B2545] shadow-sm transition hover:border-[#0B2545] hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <svg
                   className="h-4 w-4"
@@ -102,7 +102,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 {loading ? 'Connecting...' : 'Sign in with Google'}
               </button>
               <p className="text-center text-xs text-slate-500">
-                Admin access is restricted to the designated State HQ Gmail ID.
+                Continue to the HSG Telangana Attendance Portal.
               </p>
             </div>
 

@@ -49,8 +49,8 @@ export const AccessPendingPage: React.FC<AccessPendingPageProps> = ({
         onSignOut={onSignOut}
       />
 
-      <main className="mx-auto max-w-xl px-4 py-10 sm:px-6">
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-6 shadow-sm">
+      <main className="mx-auto max-w-xl px-3 py-5 sm:px-6 sm:py-10">
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-4">
             <h2 className="text-base font-bold text-[#0B2545]">
               {isSuspended

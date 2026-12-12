@@ -1043,7 +1043,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 District
@@ -1083,7 +1083,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 Latitude *
@@ -1112,7 +1112,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 Geofence Radius (m)
