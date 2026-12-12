@@ -4,6 +4,7 @@ import { useAuth } from './hooks/useAuth';
 import { LoginPage } from './pages/LoginPage';
 import { AdminPortal } from './pages/admin/AdminPortal';
 import { EmployeePortal } from './pages/employee/EmployeePortal';
+import { getEnvDiagnostics } from './services/supabaseClient';
 
 export const App: React.FC = () => {
   const {
@@ -19,6 +20,7 @@ export const App: React.FC = () => {
   } = useAuth();
 
   if (runtimeMode === 'misconfigured') {
+    const diag = getEnvDiagnostics();
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
         <div
@@ -46,22 +48,64 @@ export const App: React.FC = () => {
             <div className="space-y-1.5 text-sm text-amber-950">
               <h2 className="font-bold">Supabase Connection Required</h2>
               <p className="text-xs leading-relaxed text-amber-900">
-                Connect your real Supabase project and Google OAuth credentials to
-                enable Google Sign-In, live attendance recording, and State HQ
-                admin verification.
+                Supabase environment variables were not baked into this frontend
+                build. On <strong>Voroa</strong>, add these variables in your
+                Service settings with <strong>Build-time</strong> checked, then
+                trigger a fresh <strong>Redeploy</strong> (or set them in{' '}
+                <code>frontend/.env.local</code> locally).
               </p>
             </div>
           </div>
 
           <div className="mt-4 space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-slate-700">
             <p className="font-semibold text-[#0B2545]">
-              Configure in <code>frontend/.env.local</code>:
+              Build-Time Environment Variable Status:
             </p>
-            <ul className="list-inside list-disc space-y-1 font-mono text-[11px] text-slate-800">
-              <li>VITE_SUPABASE_URL</li>
-              <li>VITE_SUPABASE_ANON_KEY</li>
-              <li>VITE_ADMIN_EMAIL</li>
-              <li>VITE_GOOGLE_MAPS_API_KEY (optional)</li>
+            <ul className="space-y-1.5 font-mono text-[11px] text-slate-800">
+              <li className="flex items-center justify-between">
+                <span>VITE_SUPABASE_URL</span>
+                <span
+                  className={
+                    diag.hasSupabaseUrl
+                      ? 'font-semibold text-[#15803D]'
+                      : 'font-semibold text-red-700'
+                  }
+                >
+                  {diag.hasSupabaseUrl ? 'Configured' : 'Missing in build'}
+                </span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>VITE_SUPABASE_ANON_KEY</span>
+                <span
+                  className={
+                    diag.hasSupabaseAnonKey
+                      ? 'font-semibold text-[#15803D]'
+                      : 'font-semibold text-red-700'
+                  }
+                >
+                  {diag.hasSupabaseAnonKey ? 'Configured' : 'Missing in build'}
+                </span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>VITE_ADMIN_EMAIL</span>
+                <span
+                  className={
+                    diag.hasAdminEmail
+                      ? 'font-semibold text-[#15803D]'
+                      : 'font-semibold text-amber-700'
+                  }
+                >
+                  {diag.hasAdminEmail ? 'Configured' : 'Not set (optional if SQL set)'}
+                </span>
+              </li>
+              <li className="flex items-center justify-between">
+                <span>VITE_GOOGLE_MAPS_API_KEY</span>
+                <span className="text-slate-500">
+                  {diag.hasGoogleMapsKey
+                    ? 'Configured'
+                    : 'Not set (OpenStreetMap active)'}
+                </span>
+              </li>
             </ul>
           </div>
         </div>

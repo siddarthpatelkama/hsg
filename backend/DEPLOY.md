@@ -54,7 +54,7 @@ npm start
 
 ### Render Deployment (`render.yaml`)
 1. Connect your GitHub repository to Render as a Blueprint or Web Service with `Root Directory: backend`.
-2. Build Command: `npm install && npm run build`
+2. Build Command: `npm install --include=dev && npm run build` *(ensures TypeScript compiles even when `NODE_ENV=production` is set)*
 3. Start Command: `npm start`
 4. Health Check Path: `/health`
 5. Configure environment variables (`CORS_ORIGIN`, `WEBHOOK_SHARED_SECRET`, `GOOGLE_SHEETS_WEBHOOK_URL`, `RESEND_API_KEY`, `GMAIL_ALERT_WEBHOOK_URL`, `ADMIN_ALERT_EMAIL`) in the Render Dashboard.

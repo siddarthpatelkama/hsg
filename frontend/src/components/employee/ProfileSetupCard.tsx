@@ -231,6 +231,12 @@ export const ProfileSetupCard: React.FC<ProfileSetupCardProps> = ({
               </option>
             ))}
           </select>
+          {schools.length === 0 && (
+            <p className="mt-1.5 text-xs text-amber-700">
+              No active schools are configured yet. Ask your State HQ Admin to
+              add at least one school in Schools Manager before submitting.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#E2E8F0] pt-4">
