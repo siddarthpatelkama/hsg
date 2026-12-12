@@ -1,15 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
+  Building2,
+  Loader2,
+  LocateFixed,
   MapPin,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { GeofenceMode, School } from '../../types/domain';
+import { acquireVerifiedLocation } from '../../services/antiCheatService';
+import {
+  parseCoordinatesOrMapsUrl,
+  reverseGeocodeCoords,
+  searchPlaces,
+  type PlaceSearchSuggestion,
+} from '../../services/placeSearch';
 import { getGoogleMapsApiKey } from '../../services/supabaseClient';
 import { StatusBadge } from '../common/StatusBadge';
 
@@ -26,22 +37,6 @@ export interface SchoolsManagerTabProps {
   loading?: boolean;
 }
 
-interface NominatimResult {
-  place_id: number | string;
-  display_name: string;
-  lat: string;
-  lon: string;
-  address?: {
-    school?: string;
-    amenity?: string;
-    county?: string;
-    state_district?: string;
-    city?: string;
-    town?: string;
-    suburb?: string;
-  };
-}
-
 interface GoogleMapsGlobal {
   maps?: {
     Map: new (
@@ -49,6 +44,7 @@ interface GoogleMapsGlobal {
       opts: Record<string, unknown>
     ) => {
       setCenter: (pos: { lat: number; lng: number }) => void;
+      setZoom?: (zoom: number) => void;
       addListener: (
         event: string,
         cb: (e: { latLng?: { lat: () => number; lng: () => number } }) => void
@@ -148,8 +144,12 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
   const [isActive, setIsActive] = useState(true);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [nominatimResults, setNominatimResults] = useState<NominatimResult[]>([]);
+  const [suggestions, setSuggestions] = useState<PlaceSearchSuggestion[]>([]);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [searching, setSearching] = useState(false);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [reverseLookupPending, setReverseLookupPending] = useState(false);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -158,6 +158,10 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const suppressNextDebounceRef = useRef(false);
+  const zoomRequestedRef = useRef(false);
 
   // Leaflet refs
   const leafletMapRef = useRef<L.Map | null>(null);
@@ -167,6 +171,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
   // Google Maps refs
   const googleMapRef = useRef<{
     setCenter: (pos: { lat: number; lng: number }) => void;
+    setZoom?: (zoom: number) => void;
   } | null>(null);
   const googleMarkerRef = useRef<{
     setPosition: (pos: { lat: number; lng: number }) => void;
@@ -231,6 +236,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
       leafletMapRef.current = map;
       leafletMarkerRef.current = marker;
       leafletCircleRef.current = circle;
+      setTimeout(() => map.invalidateSize(), 150);
     };
 
     if (googleApiKey && useGoogleMaps) {
@@ -299,6 +305,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             const place = ac.getPlace();
             const loc = place.geometry?.location;
             if (loc) {
+              zoomRequestedRef.current = true;
               setLatitude(Number(loc.lat().toFixed(6)));
               setLongitude(Number(loc.lng().toFixed(6)));
             }
@@ -347,7 +354,16 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
       leafletMarkerRef.current.setLatLng([latitude, longitude]);
       leafletCircleRef.current.setLatLng([latitude, longitude]);
       leafletCircleRef.current.setRadius(safeRadius);
-      leafletMapRef.current.panTo([latitude, longitude]);
+      if (zoomRequestedRef.current) {
+        leafletMapRef.current.setView(
+          [latitude, longitude],
+          Math.max(leafletMapRef.current.getZoom(), 16),
+          { animate: true }
+        );
+        zoomRequestedRef.current = false;
+      } else {
+        leafletMapRef.current.panTo([latitude, longitude]);
+      }
     }
 
     if (
@@ -360,70 +376,254 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
       googleCircleRef.current.setCenter(pos);
       googleCircleRef.current.setRadius(safeRadius);
       googleMapRef.current.setCenter(pos);
+      if (zoomRequestedRef.current) {
+        googleMapRef.current.setZoom?.(17);
+        zoomRequestedRef.current = false;
+      }
     }
   }, [latitude, longitude, radiusMeters]);
 
-  const handleNominatimSearch = async () => {
-    const q = searchQuery.trim();
-    if (!q) return;
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        searchBoxRef.current &&
+        !searchBoxRef.current.contains(event.target as Node)
+      ) {
+        setDropdownOpen(false);
+        setHighlightedIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+    };
+  }, []);
+
+  // Google-Maps-style live debounced type-ahead autocomplete
+  useEffect(() => {
+    if (useGoogleMaps) return undefined;
+    const trimmed = searchQuery.trim();
+
+    if (suppressNextDebounceRef.current) {
+      suppressNextDebounceRef.current = false;
+      return undefined;
+    }
+
+    if (trimmed.length < 2) {
+      searchAbortRef.current?.abort();
+      setSuggestions([]);
+      setDropdownOpen(false);
+      setHighlightedIndex(-1);
+      setSearching(false);
+      return undefined;
+    }
+
+    const timer = window.setTimeout(() => {
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      setSearching(true);
+      setSearchMessage(null);
+
+      void searchPlaces(trimmed, {
+        savedSchools: schools,
+        biasLat: latitude,
+        biasLng: longitude,
+        signal: controller.signal,
+      })
+        .then((hits) => {
+          if (controller.signal.aborted) return;
+          setSuggestions(hits);
+          setDropdownOpen(hits.length > 0);
+          setHighlightedIndex(-1);
+        })
+        .catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSearching(false);
+          }
+        });
+    }, 260);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, useGoogleMaps, schools, latitude, longitude]);
+
+  const handleLoadSchoolForEdit = useCallback((school: School) => {
+    setEditingSchoolId(school.id);
+    setName(school.name);
+    setDistrict(school.district);
+    setAddress(school.address);
+    setPlaceId(school.place_id ?? '');
+    zoomRequestedRef.current = true;
+    setLatitude(school.latitude);
+    setLongitude(school.longitude);
+    setRadiusMeters(school.radius_meters);
+    setGeofenceMode(school.geofence_mode);
+    setIsActive(school.is_active);
+    setFormError(null);
+    setFormSuccess(null);
+  }, []);
+
+  const handleSelectSuggestion = useCallback(
+    (item: PlaceSearchSuggestion) => {
+      suppressNextDebounceRef.current = true;
+      setSearchQuery(item.name);
+      setSuggestions([]);
+      setDropdownOpen(false);
+      setHighlightedIndex(-1);
+      setSearchMessage(null);
+
+      if (item.source === 'saved_school' && item.existingSchoolId) {
+        const existing = schools.find((s) => s.id === item.existingSchoolId);
+        if (existing) {
+          handleLoadSchoolForEdit(existing);
+          return;
+        }
+      }
+
+      zoomRequestedRef.current = true;
+      setLatitude(item.latitude);
+      setLongitude(item.longitude);
+
+      if (item.source === 'coordinates') {
+        setPlaceId(item.placeId);
+        setReverseLookupPending(true);
+        void reverseGeocodeCoords(item.latitude, item.longitude)
+          .then((geo) => {
+            if (geo) {
+              setAddress(geo.address);
+              setDistrict(geo.district);
+              if (geo.placeId) setPlaceId(geo.placeId);
+            }
+          })
+          .finally(() => setReverseLookupPending(false));
+        return;
+      }
+
+      setName(item.name);
+      setAddress(item.address);
+      setPlaceId(item.placeId);
+      setDistrict(item.district);
+    },
+    [handleLoadSchoolForEdit, schools]
+  );
+
+  const handleExplicitSearch = async () => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+
+    // Allow coordinate/Google Maps URL jump even when Google Maps mode is enabled
+    const parsedCoords = parseCoordinatesOrMapsUrl(trimmed);
+    if (useGoogleMaps && parsedCoords) {
+      handleSelectSuggestion({
+        id: `coords-${parsedCoords.latitude}-${parsedCoords.longitude}`,
+        source: 'coordinates',
+        name: `Pin at ${parsedCoords.latitude.toFixed(6)}, ${parsedCoords.longitude.toFixed(6)}`,
+        address: 'Coordinates',
+        district: 'Telangana',
+        latitude: parsedCoords.latitude,
+        longitude: parsedCoords.longitude,
+        placeId: `coords-${parsedCoords.latitude.toFixed(5)}-${parsedCoords.longitude.toFixed(5)}`,
+      });
+      return;
+    }
+
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setSearching(true);
     setSearchMessage(null);
-    setNominatimResults([]);
 
     try {
-      const resp = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&countrycodes=in&q=${encodeURIComponent(
-          q
-        )}`,
-        {
-          headers: {
-            Accept: 'application/json',
-          },
-        }
-      );
-      if (!resp.ok) {
-        throw new Error(`Lookup returned HTTP ${resp.status}`);
-      }
-      const data = (await resp.json()) as NominatimResult[];
-      setNominatimResults(data);
-      if (data.length === 0) {
+      const hits = await searchPlaces(trimmed, {
+        savedSchools: schools,
+        biasLat: latitude,
+        biasLng: longitude,
+        includeNominatimFallback: true,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (hits.length === 0) {
+        setSuggestions([]);
+        setDropdownOpen(false);
         setSearchMessage(
-          'No matching OpenStreetMap places found. You can drag the pin on the map or enter coordinates manually below.'
+          'No matching places found. Try typing the locality name, pasting Google Maps coordinates (e.g. 17.4071, 78.6042), or dragging the HSG pin on the map.'
         );
+      } else if (hits.length === 1) {
+        handleSelectSuggestion(hits[0]);
+      } else {
+        setSuggestions(hits);
+        setDropdownOpen(true);
+        setHighlightedIndex(0);
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setSearchMessage(
-        'OpenStreetMap lookup is unavailable offline or rate-limited. Drag the map pin or enter latitude/longitude manually.'
+        'Place lookup unavailable offline or rate-limited. Drag the map pin or enter latitude/longitude manually.'
       );
     } finally {
-      setSearching(false);
+      if (!controller.signal.aborted) {
+        setSearching(false);
+      }
     }
   };
 
-  const handleSelectNominatim = (item: NominatimResult) => {
-    const latNum = Number(item.lat);
-    const lngNum = Number(item.lon);
-    if (!Number.isNaN(latNum) && !Number.isNaN(lngNum)) {
-      setLatitude(Number(latNum.toFixed(6)));
-      setLongitude(Number(lngNum.toFixed(6)));
-    }
-    const inferredName =
-      item.address?.school ||
-      item.address?.amenity ||
-      item.display_name.split(',')[0] ||
-      '';
-    setName(inferredName.trim());
-    setAddress(item.display_name);
-    setPlaceId(`osm-${item.place_id}`);
-    setDistrict(
-      item.address?.state_district ||
-        item.address?.county ||
-        item.address?.city ||
-        item.address?.town ||
-        'Telangana'
-    );
-    setNominatimResults([]);
+  const handleCenterOnMyGps = async () => {
+    setLocatingGps(true);
     setSearchMessage(null);
+    try {
+      const gps = await acquireVerifiedLocation({ timeoutMs: 8000 });
+      if (gps.lat === null || gps.lng === null) {
+        setSearchMessage(
+          gps.reason ?? 'Could not acquire GPS fix. Enable device location permission.'
+        );
+        return;
+      }
+      const lat = Number(gps.lat.toFixed(6));
+      const lng = Number(gps.lng.toFixed(6));
+      zoomRequestedRef.current = true;
+      setLatitude(lat);
+      setLongitude(lng);
+
+      setReverseLookupPending(true);
+      const geo = await reverseGeocodeCoords(lat, lng).finally(() =>
+        setReverseLookupPending(false)
+      );
+      if (geo) {
+        setAddress(geo.address);
+        setDistrict(geo.district);
+        if (geo.placeId) setPlaceId(geo.placeId);
+      }
+    } catch {
+      setSearchMessage('Unable to fetch GPS location from this device.');
+    } finally {
+      setLocatingGps(false);
+    }
+  };
+
+  const handleReverseLookupPin = async () => {
+    setReverseLookupPending(true);
+    setSearchMessage(null);
+    try {
+      const geo = await reverseGeocodeCoords(latitude, longitude);
+      if (!geo) {
+        setSearchMessage('Could not resolve address for current pin coordinates.');
+        return;
+      }
+      setAddress(geo.address);
+      setDistrict(geo.district);
+      if (geo.placeId) setPlaceId(geo.placeId);
+    } catch {
+      setSearchMessage('Address lookup timed out or unavailable offline.');
+    } finally {
+      setReverseLookupPending(false);
+    }
   };
 
   const resetForm = () => {
@@ -432,26 +632,12 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
     setDistrict('Hyderabad');
     setAddress('');
     setPlaceId('');
+    zoomRequestedRef.current = true;
     setLatitude(17.4036);
     setLongitude(78.5144);
     setRadiusMeters(defaultRadiusMeters || 200);
     setGeofenceMode('strict');
     setIsActive(true);
-    setFormError(null);
-    setFormSuccess(null);
-  };
-
-  const handleLoadSchoolForEdit = (school: School) => {
-    setEditingSchoolId(school.id);
-    setName(school.name);
-    setDistrict(school.district);
-    setAddress(school.address);
-    setPlaceId(school.place_id ?? '');
-    setLatitude(school.latitude);
-    setLongitude(school.longitude);
-    setRadiusMeters(school.radius_meters);
-    setGeofenceMode(school.geofence_mode);
-    setIsActive(school.is_active);
     setFormError(null);
     setFormSuccess(null);
   };
@@ -518,12 +704,12 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             Schools &amp; Geofence Perimeter Manager
           </h2>
           <p className="text-sm text-slate-600">
-            Search schools via{' '}
+            Search schools actively via{' '}
             {useGoogleMaps
               ? 'Google Places Autocomplete'
-              : 'OpenStreetMap Nominatim + Interactive Leaflet Map'}
-            , adjust the 200 m geofence circle, and manage strict vs flagged
-            enforcement
+              : 'Live Place Autocomplete + Interactive Leaflet Map'}
+            , paste Google Maps links or coordinates, adjust the geofence ring,
+            and manage strict vs flagged enforcement
           </p>
         </div>
 
@@ -544,39 +730,172 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Interactive Map Column */}
         <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-7">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !useGoogleMaps) {
-                    e.preventDefault();
-                    void handleNominatimSearch();
+          <div ref={searchBoxRef} className="relative z-[1000]">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  role="combobox"
+                  aria-expanded={dropdownOpen}
+                  aria-autocomplete="list"
+                  aria-controls="school-map-suggestions"
+                  value={searchQuery}
+                  onFocus={() => {
+                    if (!useGoogleMaps && suggestions.length > 0) {
+                      setDropdownOpen(true);
+                    }
+                  }}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (useGoogleMaps) {
+                      if (e.key === 'Enter' && parseCoordinatesOrMapsUrl(searchQuery)) {
+                        e.preventDefault();
+                        void handleExplicitSearch();
+                      }
+                      return;
+                    }
+
+                    if (e.key === 'ArrowDown' && suggestions.length > 0) {
+                      e.preventDefault();
+                      setDropdownOpen(true);
+                      setHighlightedIndex((prev) =>
+                        prev < suggestions.length - 1 ? prev + 1 : 0
+                      );
+                    } else if (e.key === 'ArrowUp' && suggestions.length > 0) {
+                      e.preventDefault();
+                      setDropdownOpen(true);
+                      setHighlightedIndex((prev) =>
+                        prev > 0 ? prev - 1 : suggestions.length - 1
+                      );
+                    } else if (e.key === 'Escape') {
+                      setDropdownOpen(false);
+                      setHighlightedIndex(-1);
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (
+                        dropdownOpen &&
+                        highlightedIndex >= 0 &&
+                        suggestions[highlightedIndex]
+                      ) {
+                        handleSelectSuggestion(suggestions[highlightedIndex]);
+                      } else {
+                        void handleExplicitSearch();
+                      }
+                    }
+                  }}
+                  placeholder={
+                    useGoogleMaps
+                      ? 'Search school via Google Places or paste coordinates...'
+                      : 'Search school, locality, or paste Google Maps link / lat, lng...'
                   }
-                }}
-                placeholder={
-                  useGoogleMaps
-                    ? 'Search school via Google Places Autocomplete...'
-                    : 'Search Telangana school / campus via OpenStreetMap...'
-                }
-                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-hsg-navy focus:outline-none"
-              />
+                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-hsg-navy focus:outline-none focus:ring-1 focus:ring-hsg-navy"
+                />
+                {searching ? (
+                  <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-hsg-navy" />
+                ) : (
+                  searchQuery.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => {
+                        searchAbortRef.current?.abort();
+                        setSearchQuery('');
+                        setSuggestions([]);
+                        setDropdownOpen(false);
+                        setHighlightedIndex(-1);
+                        setSearchMessage(null);
+                        searchInputRef.current?.focus();
+                      }}
+                      className="absolute right-2 top-2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )
+                )}
+              </div>
+
+              <div className="flex shrink-0 gap-2">
+                {!useGoogleMaps && (
+                  <button
+                    type="button"
+                    onClick={() => void handleExplicitSearch()}
+                    disabled={searching || !searchQuery.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-hsg-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-hsg-navy/90 disabled:opacity-60"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    Search
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleCenterOnMyGps()}
+                  disabled={locatingGps}
+                  title="Center map pin on my current GPS coordinates"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {locatingGps ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-hsg-navy" />
+                  ) : (
+                    <LocateFixed className="h-3.5 w-3.5 text-hsg-saffron" />
+                  )}
+                  My GPS
+                </button>
+              </div>
             </div>
 
-            {!useGoogleMaps && (
-              <button
-                type="button"
-                onClick={() => void handleNominatimSearch()}
-                disabled={searching}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-hsg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-hsg-navy/90 disabled:opacity-60"
+            {!useGoogleMaps && dropdownOpen && suggestions.length > 0 && (
+              <div
+                id="school-map-suggestions"
+                role="listbox"
+                className="absolute left-0 right-0 top-full z-[1000] mt-1.5 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg"
               >
-                <Search className="h-3.5 w-3.5" />
-                {searching ? 'Searching...' : 'Find Place'}
-              </button>
+                {suggestions.map((item, idx) => {
+                  const isHighlighted = idx === highlightedIndex;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => handleSelectSuggestion(item)}
+                      className={`flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left text-xs transition ${
+                        isHighlighted ? 'bg-slate-100' : 'bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      {item.source === 'saved_school' ? (
+                        <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-hsg-navy" />
+                      ) : item.source === 'coordinates' ? (
+                        <LocateFixed className="mt-0.5 h-4 w-4 shrink-0 text-hsg-green" />
+                      ) : (
+                        <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-hsg-saffron" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">
+                            {item.name}
+                          </span>
+                          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            {item.source === 'saved_school'
+                              ? 'Saved School'
+                              : item.source === 'coordinates'
+                                ? 'GPS Coordinates'
+                                : 'Map Match'}
+                          </span>
+                        </div>
+                        <p className="truncate text-[11px] text-slate-500">
+                          {item.address}
+                        </p>
+                      </div>
+                      <span className="hidden shrink-0 font-mono text-[10px] text-slate-400 tabular-nums sm:inline">
+                        {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
 
@@ -586,46 +905,31 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
             </div>
           )}
 
-          {nominatimResults.length > 0 && (
-            <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50">
-              {nominatimResults.map((item) => (
-                <button
-                  key={String(item.place_id)}
-                  type="button"
-                  onClick={() => handleSelectNominatim(item)}
-                  className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs hover:bg-white"
-                >
-                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-hsg-saffron" />
-                  <div>
-                    <div className="font-semibold text-slate-900">
-                      {item.address?.school ||
-                        item.address?.amenity ||
-                        item.display_name.split(',')[0]}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {item.display_name}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-
           <div
             ref={mapContainerRef}
             data-testid="school-geofence-map"
-            className="h-[340px] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+            className="relative z-0 h-[340px] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
             <span>
-              Drag the <strong>HSG</strong> pin or click anywhere on the map to
-              refine center coordinates.
+              Drag the <strong>HSG</strong> pin or tap anywhere on the map to
+              fine-tune the geofence center.
             </span>
-            <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-hsg-navy">
-              {latitude.toFixed(6)}, {longitude.toFixed(6)} • {radiusMeters} m
-              ring
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleReverseLookupPin()}
+                disabled={reverseLookupPending}
+                className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-hsg-navy hover:bg-slate-50 disabled:opacity-60"
+              >
+                {reverseLookupPending ? 'Looking up address...' : 'Fill address from pin'}
+              </button>
+              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-hsg-navy">
+                {latitude.toFixed(6)}, {longitude.toFixed(6)} • {radiusMeters} m
+                ring
+              </span>
+            </div>
           </div>
         </div>
 
