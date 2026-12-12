@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dataClient } from '../dataClient';
-import { supabase } from '../supabaseClient';
+import { getConfiguredAdminEmails, supabase } from '../supabaseClient';
 
 describe('dataClient real Supabase configuration & white-box/black-box guards', () => {
   afterEach(() => {
@@ -61,5 +61,16 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
         session_id: 'sess-test',
       })
     ).resolves.toBeUndefined();
+  });
+
+  it('parses single or comma-separated VITE_ADMIN_EMAIL values cleanly', () => {
+    vi.stubEnv(
+      'VITE_ADMIN_EMAIL',
+      ' BrotherInLaw@Gmail.com , hindustanscoutsandguidestg@gmail.com '
+    );
+    expect(getConfiguredAdminEmails()).toEqual([
+      'brotherinlaw@gmail.com',
+      'hindustanscoutsandguidestg@gmail.com',
+    ]);
   });
 });

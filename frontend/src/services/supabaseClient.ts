@@ -11,8 +11,17 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(rawUrl && rawAnonKey);
 }
 
+export function getConfiguredAdminEmails(): string[] {
+  const raw = import.meta.env.VITE_ADMIN_EMAIL?.trim() || '';
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((e: string) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 export function getConfiguredAdminEmail(): string {
-  return import.meta.env.VITE_ADMIN_EMAIL?.trim().toLowerCase() || '';
+  return getConfiguredAdminEmails().join(', ');
 }
 
 export function getGoogleMapsApiKey(): string {
@@ -28,7 +37,7 @@ export function getEnvDiagnostics(): {
   return {
     hasSupabaseUrl: Boolean(rawUrl),
     hasSupabaseAnonKey: Boolean(rawAnonKey),
-    hasAdminEmail: Boolean(getConfiguredAdminEmail()),
+    hasAdminEmail: getConfiguredAdminEmails().length > 0,
     hasGoogleMapsKey: Boolean(getGoogleMapsApiKey()),
   };
 }

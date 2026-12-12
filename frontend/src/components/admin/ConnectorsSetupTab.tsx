@@ -43,8 +43,8 @@ export const ConnectorsSetupTab: React.FC<ConnectorsSetupTabProps> = ({
       done: supabaseReady,
     },
     {
-      label: 'Single Admin Gmail configured (`VITE_ADMIN_EMAIL`) & active in `admin_emails`',
-      done: Boolean(configuredAdminEmail),
+      label: 'Authorized Admin Gmail(s) configured in `admin_emails` (and optional `VITE_ADMIN_EMAIL`)',
+      done: Boolean(configuredAdminEmail || appConfig.admin_email),
     },
     {
       label: 'Live authenticated session mode is `supabase`',

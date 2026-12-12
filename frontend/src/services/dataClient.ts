@@ -16,7 +16,6 @@ import type {
 } from '../types/domain';
 import { getIstDateString } from './monthlyReport';
 import {
-  getConfiguredAdminEmail,
   isSupabaseConfigured,
   supabase,
 } from './supabaseClient';
@@ -86,12 +85,10 @@ export const dataClient = {
     const user = data.session.user;
     const email = (user.email ?? '').trim().toLowerCase();
     const { data: rpcIsAdmin, error: adminErr } = await supabase.rpc('is_admin');
-    const configuredAdmin = getConfiguredAdminEmail();
 
-    const isAdmin =
-      !adminErr &&
-      rpcIsAdmin === true &&
-      (!configuredAdmin || email === configuredAdmin);
+    // Database public.is_admin() enforced by RLS against public.admin_emails is authoritative
+    // (supports multiple authorized admin emails without rebuilding the frontend bundle).
+    const isAdmin = !adminErr && rpcIsAdmin === true;
 
     const metadata = user.user_metadata as Record<string, unknown> | undefined;
     const displayName =
