@@ -5,7 +5,6 @@ import {
   CalendarDays,
   ClipboardList,
   LayoutDashboard,
-  PlugZap,
   Users,
 } from 'lucide-react';
 import type {
@@ -23,7 +22,6 @@ import type {
 import { dataClient } from '../../services/dataClient';
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
 import { AttendanceRegisterTab } from '../../components/admin/AttendanceRegisterTab';
-import { ConnectorsSetupTab } from '../../components/admin/ConnectorsSetupTab';
 import { MonthlyReportTab } from '../../components/admin/MonthlyReportTab';
 import { ProfileMetricsTab } from '../../components/admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
@@ -43,8 +41,7 @@ type AdminTabId =
   | 'monthly'
   | 'metrics'
   | 'schools'
-  | 'staff'
-  | 'setup';
+  | 'staff';
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({
   session,
@@ -251,11 +248,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       icon: <Users className="h-4 w-4" />,
       badge: pendingStaffCount > 0 ? pendingStaffCount : undefined,
     },
-    {
-      id: 'setup',
-      label: 'Setup & Connectors',
-      icon: <PlugZap className="h-4 w-4" />,
-    },
   ];
 
   return (
@@ -268,7 +260,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           onSignOut={onSignOut}
         />
 
-        {/* 7-Tab Institutional Navigation */}
+        {/* 6-Tab Institutional Navigation */}
         <nav
           aria-label="Admin portal sections"
           className="border-b border-slate-200 bg-white"
@@ -384,16 +376,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onUpdateAppConfig={handleUpdateAppConfig}
             onRefresh={loadAllAdminData}
             loading={loading}
-          />
-        )}
-
-        {activeTab === 'setup' && (
-          <ConnectorsSetupTab
-            session={session}
-            appConfig={appConfig}
-            runtimeMode={dataClient.getRuntimeMode()}
-            schoolsCount={schools.length}
-            employeesCount={employees.length}
           />
         )}
       </main>
