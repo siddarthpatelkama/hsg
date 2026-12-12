@@ -29,17 +29,23 @@ export function getGoogleMapsApiKey(): string {
   return import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
 }
 
+export function getGoogleWebClientId(): string {
+  return import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID?.trim() || '';
+}
+
 export function getEnvDiagnostics(): {
   hasSupabaseUrl: boolean;
   hasSupabaseAnonKey: boolean;
   hasAdminEmail: boolean;
   hasGoogleMapsKey: boolean;
+  hasGoogleWebClientId: boolean;
 } {
   return {
     hasSupabaseUrl: Boolean(rawUrl),
     hasSupabaseAnonKey: Boolean(rawAnonKey),
     hasAdminEmail: getConfiguredAdminEmails().length > 0,
     hasGoogleMapsKey: Boolean(getGoogleMapsApiKey()),
+    hasGoogleWebClientId: Boolean(getGoogleWebClientId()),
   };
 }
 

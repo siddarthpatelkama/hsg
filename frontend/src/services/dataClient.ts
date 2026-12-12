@@ -1,5 +1,5 @@
 import type { Session } from '@supabase/supabase-js';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import type {
   AppConfig,
@@ -18,9 +18,64 @@ import type {
 } from '../types/domain';
 import { getIstDateString } from './monthlyReport';
 import {
+  getGoogleWebClientId,
   isSupabaseConfigured,
   supabase,
 } from './supabaseClient';
+
+interface NativeGoogleAuthPlugin {
+  signIn(options: {
+    serverClientId: string;
+    nonce?: string;
+  }): Promise<{
+    idToken: string;
+    email?: string;
+    displayName?: string;
+  }>;
+  signOut(): Promise<void>;
+}
+
+let nativeGoogleAuthInstance: NativeGoogleAuthPlugin | null = null;
+
+function getNativeGoogleAuth(): NativeGoogleAuthPlugin {
+  if (!nativeGoogleAuthInstance) {
+    const cacheKey = '__hsgNativeGoogleAuthPlugin';
+    const globalObj = globalThis as Record<string, unknown>;
+    if (!globalObj[cacheKey]) {
+      globalObj[cacheKey] = registerPlugin<NativeGoogleAuthPlugin>(
+        'NativeGoogleAuth'
+      );
+    }
+    nativeGoogleAuthInstance = globalObj[cacheKey] as NativeGoogleAuthPlugin;
+  }
+  return nativeGoogleAuthInstance;
+}
+
+async function createOAuthNoncePair(): Promise<{
+  rawNonce: string;
+  hashedNonce?: string;
+}> {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(
+    ''
+  );
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    const encoded = new TextEncoder().encode(rawNonce);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    const hashedNonce = Array.from(new Uint8Array(digest), (b) =>
+      b.toString(16).padStart(2, '0')
+    ).join('');
+    return { rawNonce, hashedNonce };
+  }
+  return { rawNonce };
+}
 
 export const NATIVE_OAUTH_REDIRECT_URL =
   'in.hsgtelangana.attendance://auth/callback';
@@ -148,6 +203,36 @@ export const dataClient = {
   async signInWithGoogle(): Promise<void> {
     const client = requireSupabase();
     const isNative = Capacitor.isNativePlatform();
+    const webClientId = getGoogleWebClientId();
+
+    if (isNative && webClientId) {
+      const { rawNonce, hashedNonce } = await createOAuthNoncePair();
+      try {
+        const nativeRes = await getNativeGoogleAuth().signIn({
+          serverClientId: webClientId,
+          nonce: hashedNonce,
+        });
+        const { error: idErr } = await client.auth.signInWithIdToken({
+          provider: 'google',
+          token: nativeRes.idToken,
+          nonce: rawNonce,
+        });
+        if (idErr) {
+          throw toError(idErr);
+        }
+        return;
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : '';
+        if (code === 'CANCELLED') {
+          return;
+        }
+        throw toError(err, 'In-app Google Sign-In failed.');
+      }
+    }
+
     const redirectTo = isNative
       ? NATIVE_OAUTH_REDIRECT_URL
       : typeof window !== 'undefined'
@@ -180,7 +265,17 @@ export const dataClient = {
   },
 
   async handleOAuthCallbackUrl(callbackUrl: string): Promise<boolean> {
-    if (!callbackUrl || !callbackUrl.startsWith('in.hsgtelangana.attendance://auth')) {
+    if (!callbackUrl || !callbackUrl.startsWith('in.hsgtelangana.attendance://')) {
+      return false;
+    }
+
+    const params = extractAuthParams(callbackUrl);
+    const hasAuthPayload =
+      params.has('code') ||
+      params.has('access_token') ||
+      params.has('error') ||
+      params.has('error_description');
+    if (!hasAuthPayload) {
       return false;
     }
 
@@ -188,7 +283,6 @@ export const dataClient = {
       await Browser.close().catch(() => {});
     }
 
-    const params = extractAuthParams(callbackUrl);
     const errorDesc =
       params.get('error_description') || params.get('error');
     if (errorDesc) {
@@ -222,6 +316,9 @@ export const dataClient = {
   },
 
   async signOut(): Promise<void> {
+    if (Capacitor.isNativePlatform()) {
+      await getNativeGoogleAuth().signOut().catch(() => {});
+    }
     if (!supabase) return;
     const { error } = await supabase.auth.signOut();
     if (error) {

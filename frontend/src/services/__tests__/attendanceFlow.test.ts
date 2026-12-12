@@ -104,16 +104,18 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     ).resolves.toBeUndefined();
   });
 
-  it('parses single or comma-separated VITE_ADMIN_EMAIL values cleanly', async () => {
+  it('parses single or comma-separated VITE_ADMIN_EMAIL and VITE_GOOGLE_WEB_CLIENT_ID cleanly', async () => {
     const { supaMod } = await loadClientsWithEnv('', '');
     vi.stubEnv(
       'VITE_ADMIN_EMAIL',
       ' BrotherInLaw@Gmail.com , hindustanscoutsandguidestg@gmail.com '
     );
+    vi.stubEnv('VITE_GOOGLE_WEB_CLIENT_ID', ' 12345.apps.googleusercontent.com ');
     expect(supaMod.getConfiguredAdminEmails()).toEqual([
       'brotherinlaw@gmail.com',
       'hindustanscoutsandguidestg@gmail.com',
     ]);
+    expect(supaMod.getGoogleWebClientId()).toBe('12345.apps.googleusercontent.com');
   });
 
   it('ignores non-auth deep links and enforces OAuth error/Supabase checks on native callback URLs', async () => {
@@ -124,6 +126,11 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
         'in.hsgtelangana.attendance://other/path'
       )
     ).toBe(false);
+    await expect(
+      client.handleOAuthCallbackUrl(
+        'in.hsgtelangana.attendance://#error_description=Cancelled'
+      )
+    ).rejects.toThrow(/Cancelled/i);
     await expect(
       client.handleOAuthCallbackUrl(
         'in.hsgtelangana.attendance://auth/callback?error_description=Access+denied'
