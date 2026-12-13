@@ -136,6 +136,36 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
     }
   };
 
+  const fallbackHistoryPhoto = async (
+    slot: 'checkin' | 'checkout',
+    photoPath: string | null
+  ) => {
+    if (!photoPath) return;
+    try {
+      const blobUrl = await dataClient.downloadSelfieObjectUrl(photoPath);
+      setPhotoModal((prev) => {
+        if (!prev) {
+          revokeBlob(blobUrl);
+          return null;
+        }
+        if (slot === 'checkin') {
+          if (prev.checkinUrl?.startsWith('blob:')) {
+            revokeBlob(blobUrl);
+            return prev;
+          }
+          return { ...prev, checkinUrl: blobUrl };
+        }
+        if (prev.checkoutUrl?.startsWith('blob:')) {
+          revokeBlob(blobUrl);
+          return prev;
+        }
+        return { ...prev, checkoutUrl: blobUrl };
+      });
+    } catch {
+      // Keep UI safe if photo retrieval is denied
+    }
+  };
+
   return (
     <section
       data-testid={`staff-history-${mode}`}
@@ -332,6 +362,12 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
                         <img
                           src={photoModal.checkinUrl}
                           alt="Check-in selfie"
+                          onError={() =>
+                            void fallbackHistoryPhoto(
+                              'checkin',
+                              photoModal.record.checkin_photo_path
+                            )
+                          }
                           className="aspect-[4/3] w-full rounded border border-slate-200 bg-slate-900 object-contain"
                         />
                       ) : (
@@ -351,6 +387,12 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
                         <img
                           src={photoModal.checkoutUrl}
                           alt="Check-out selfie"
+                          onError={() =>
+                            void fallbackHistoryPhoto(
+                              'checkout',
+                              photoModal.record.checkout_photo_path
+                            )
+                          }
                           className="aspect-[4/3] w-full rounded border border-slate-200 bg-slate-900 object-contain"
                         />
                       ) : (

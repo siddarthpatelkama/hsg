@@ -1,8 +1,8 @@
 {
   "versionCode": 2,
   "versionName": "1.1",
-  "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/app-debug.apk",
-  "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest",
+  "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases",
+  "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
   "notes": "Updated Scoutmaster Check-In/Check-Out flow, 3 History views, Selfie Camera Flip/Retake, accurate Android GPS geofencing, Admin Settings, and Admin Selfie viewer fixes.",
   "forceUpdate": false
 }

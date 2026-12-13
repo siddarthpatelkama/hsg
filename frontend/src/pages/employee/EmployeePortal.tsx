@@ -60,6 +60,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     null
   );
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   const loadPortalData = useCallback(async () => {
     setLoadingData(true);
@@ -129,6 +130,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
   const handlePressCheckin = () => {
     setActionNotice(null);
+    setActionSuccess(null);
     setActiveHistory(null);
     if (hasCheckedInToday) {
       setActiveAction(null);
@@ -142,6 +144,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
   const handlePressCheckout = () => {
     setActionNotice(null);
+    setActionSuccess(null);
     setActiveHistory(null);
     if (!hasCheckedInToday) {
       setActiveAction(null);
@@ -162,6 +165,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
   const handlePressHistory = (mode: StaffHistoryMode) => {
     setActionNotice(null);
+    setActionSuccess(null);
     setActiveAction(null);
     setActiveHistory((prev) => (prev === mode ? null : mode));
     void refreshHistoryOnly();
@@ -389,6 +393,16 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       {actionNotice}
                     </div>
                   )}
+
+                  {actionSuccess && (
+                    <div
+                      role="status"
+                      className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-[#15803D]"
+                    >
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>{actionSuccess}</span>
+                    </div>
+                  )}
                 </section>
 
                 {/* Active Check-In / Check-Out Process or Completed Summary */}
@@ -407,8 +421,21 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                         : undefined
                     }
                     onAttendanceUpdated={async (record) => {
+                      const completedAction = activeAction;
                       setTodayRecord(record);
                       setActiveAction(null);
+                      if (completedAction === 'checkin' && record?.checkin_at) {
+                        setActionSuccess(
+                          `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST.`
+                        );
+                      } else if (
+                        completedAction === 'checkout' &&
+                        record?.checkout_at
+                      ) {
+                        setActionSuccess(
+                          `Check-Out recorded at ${formatIstDateTime(record.checkout_at)} IST.`
+                        );
+                      }
                       await loadPortalData();
                     }}
                     onTrackEvent={trackEvent}

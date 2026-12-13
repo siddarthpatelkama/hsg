@@ -274,4 +274,60 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       /Admin email could not be deleted/i
     );
   });
+
+  it('rejects empty or tiny selfie payloads before storage upload', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+    vi.spyOn(supa.auth, 'getUser').mockResolvedValue({
+      data: { user: { id: 'user-1', email: 'staff@example.com' } },
+      error: null,
+    } as never);
+    const storageSpy = vi.spyOn(supa.storage, 'from');
+
+    const result = await client.submitAttendanceAction({
+      action: 'checkin',
+      schoolId: 'sch-1',
+      attendanceType: 'full_day',
+      lat: 17.4036,
+      lng: 78.5144,
+      accuracy: 10,
+      isMockGps: false,
+      photoDataUrlOrBlob: new Blob(['tiny'], { type: 'image/jpeg' }),
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      geofenceStatus: 'blocked',
+      error: 'Captured selfie photo was empty or incomplete. Please retake the photo.',
+    });
+    expect(storageSpy).not.toHaveBeenCalled();
+  });
+
+  it('normalizes relative signed selfie URLs against VITE_SUPABASE_URL', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+    vi.spyOn(supa.storage, 'from').mockImplementation(
+      () =>
+        ({
+          createSignedUrl: async () => ({
+            data: {
+              signedUrl:
+                '/storage/v1/object/sign/attendance-selfies/u1/2026-12-13_checkin.jpg?token=tok',
+            },
+            error: null,
+          }),
+        }) as never
+    );
+
+    const signed = await client.getSelfieSignedUrl('u1/2026-12-13_checkin.jpg');
+    expect(signed).toBe(
+      'https://example-project.supabase.co/storage/v1/object/sign/attendance-selfies/u1/2026-12-13_checkin.jpg?token=tok'
+    );
+  });
 });

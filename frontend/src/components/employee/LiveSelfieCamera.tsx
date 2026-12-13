@@ -140,11 +140,13 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
   const [facingMode, setFacingMode] = useState<FacingMode>('user');
   const [cameraOpen, setCameraOpen] = useState(false);
   const [streamReadySeq, setStreamReadySeq] = useState(0);
+  const [videoReady, setVideoReady] = useState(false);
   const [starting, setStarting] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   const stopStream = useCallback(() => {
+    setVideoReady(false);
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -252,14 +254,31 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
 
         try {
           stopStream();
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: { ideal: requestedMode },
-              width: { ideal: 720 },
-              height: { ideal: 960 },
-            },
-            audio: false,
-          });
+          let stream: MediaStream;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { exact: requestedMode },
+                width: { ideal: 720 },
+                height: { ideal: 960 },
+              },
+              audio: false,
+            });
+          } catch (exactErr) {
+            const errName =
+              exactErr instanceof DOMException ? exactErr.name : '';
+            if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+              throw exactErr;
+            }
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: requestedMode },
+                width: { ideal: 720 },
+                height: { ideal: 960 },
+              },
+              audio: false,
+            });
+          }
           streamRef.current = stream;
           setStreamReadySeq((n) => n + 1);
           return;
@@ -315,7 +334,7 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
 
   const handleSnapFrame = async () => {
     const video = videoRef.current;
-    if (!video || capturing) return;
+    if (!video || capturing || video.videoWidth === 0) return;
 
     setCapturing(true);
     setCameraError(null);
@@ -433,11 +452,12 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
               autoPlay
               playsInline
               muted
+              onLoadedData={() => setVideoReady(true)}
               className={`mx-auto max-h-80 w-full object-cover ${
                 facingMode === 'user' ? '-scale-x-100' : ''
               }`}
             />
-            {starting && (
+            {(starting || !videoReady) && (
               <div className="absolute inset-0 flex items-center justify-center bg-black/60 text-xs font-semibold text-white">
                 Starting {facingMode === 'user' ? 'front selfie' : 'rear'} camera...
               </div>
@@ -469,7 +489,7 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
 
             <button
               type="button"
-              disabled={starting || capturing}
+              disabled={starting || capturing || !videoReady}
               onClick={() => void handleSnapFrame()}
               data-testid="capture-selfie-btn"
               className="inline-flex items-center gap-2 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#133560] disabled:opacity-60"

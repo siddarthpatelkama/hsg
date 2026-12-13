@@ -606,6 +606,17 @@ export const dataClient = {
         ? dataUrlToBlob(input.photoDataUrlOrBlob)
         : input.photoDataUrlOrBlob;
 
+    if (!blob || blob.size < 200) {
+      return {
+        success: false,
+        record: null,
+        distanceMeters: 0,
+        geofenceStatus: 'blocked',
+        error: 'Captured selfie photo was empty or incomplete. Please retake the photo.',
+        alertTriggered: false,
+      };
+    }
+
     const istDate = getIstDateString();
     const storagePath = `${user.id}/${istDate}/${input.action}-${Date.now()}.jpg`;
 

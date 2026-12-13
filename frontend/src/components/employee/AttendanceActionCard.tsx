@@ -641,7 +641,19 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         </div>
 
         {/* STRICT GEOFENCE DOM GATE */}
-        {!evaluation.allowedToRenderSubmit ? (
+        {acquiringGps && !gps ? (
+          <div
+            data-testid="geofence-loading-box"
+            className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-slate-700"
+          >
+            <div className="flex items-center gap-2.5">
+              <RefreshCw className="h-4 w-4 animate-spin text-[#0B2545]" />
+              <span className="text-xs font-semibold text-[#0B2545]">
+                Acquiring verified GPS coordinates and checking school geofence...
+              </span>
+            </div>
+          </div>
+        ) : !evaluation.allowedToRenderSubmit ? (
           <div
             data-testid="geofence-blocking-error"
             role="alert"

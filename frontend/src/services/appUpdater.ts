@@ -26,7 +26,7 @@ const VOROA_VERSION_URL =
 const GITHUB_RELEASES_API_URL =
   'https://api.github.com/repos/siddarthpatelkama/hsg/releases/latest';
 const DEFAULT_RELEASE_PAGE_URL =
-  'https://github.com/siddarthpatelkama/hsg/releases/latest';
+  'https://github.com/siddarthpatelkama/hsg/releases';
 
 export function parseVersionCodeFromTag(tag: string): number {
   const plusMatch = tag.match(/\+(\d+)/);
