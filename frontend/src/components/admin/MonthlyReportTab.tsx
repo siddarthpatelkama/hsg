@@ -15,6 +15,7 @@ import type {
   Holiday,
   MonthlyEmployeeSummary,
   TelemetryEvent,
+  WorkingDayOverride,
   WorkingDaysMode,
 } from '../../types/domain';
 import {
@@ -29,6 +30,7 @@ export interface MonthlyReportTabProps {
   employees: Employee[];
   records: AttendanceRecord[];
   holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
   telemetryEvents: TelemetryEvent[];
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
@@ -46,6 +48,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   employees,
   records,
   holidays,
+  workingDayOverrides = [],
   telemetryEvents,
   dailyTelemetrySummaries = [],
   monthlyEmployeeSummaries = [],
@@ -84,9 +87,10 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         month1To12,
         holidays,
         undefined,
-        workingDaysMode
+        workingDaysMode,
+        workingDayOverrides
       ),
-    [year, month1To12, holidays, workingDaysMode]
+    [year, month1To12, holidays, workingDaysMode, workingDayOverrides]
   );
 
   const summaries = useMemo(
@@ -97,6 +101,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         employees,
         records,
         holidays,
+        workingDayOverrides,
         telemetryEvents,
         dailyTelemetrySummaries,
         monthlyEmployeeSummaries,
@@ -108,6 +113,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       employees,
       records,
       holidays,
+      workingDayOverrides,
       telemetryEvents,
       dailyTelemetrySummaries,
       monthlyEmployeeSummaries,

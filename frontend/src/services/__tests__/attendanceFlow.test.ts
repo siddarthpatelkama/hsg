@@ -445,6 +445,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       resolve(migDir, '010_security_hardening_rpc_and_alerts.sql'),
       'utf8'
     );
+    const sql11 = readFileSync(
+      resolve(migDir, '011_holiday_lockdown_and_working_overrides.sql'),
+      'utf8'
+    );
 
     expect(sql1).toContain('public.is_admin()');
     for (const role of [
@@ -483,6 +487,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql10).toContain('storage.objects');
     expect(sql10).toContain('v_existing.school_id <> v_school.id');
     expect(sql10).toContain('v_recent_count >= 20');
+    expect(sql11).toContain('working_day_overrides');
+    expect(sql11).toContain('v_dow = 0');
+    expect(sql11).toContain('v_is_working_override');
+    expect(sql11).toContain('Complete Holiday');
   });
 
   it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {

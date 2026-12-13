@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
+  CalendarDays,
   ClipboardList,
   LayoutDashboard,
   Settings,
@@ -22,6 +23,7 @@ import type {
   School,
   TelemetryEvent,
   TelemetryRollupResult,
+  WorkingDayOverride,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
@@ -30,6 +32,7 @@ import { AttendanceRegisterTab } from '../../components/admin/AttendanceRegister
 import { ProfileMetricsTab } from '../../components/admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
 import { StaffDirectoryTab } from '../../components/admin/StaffDirectoryTab';
+import { AttendanceCalendar } from '../../components/common/AttendanceCalendar';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 
 export interface AdminPortalProps {
@@ -61,6 +64,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [alerts, setAlerts] = useState<CheatAlert[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [workingDayOverrides, setWorkingDayOverrides] = useState<
+    WorkingDayOverride[]
+  >([]);
   const [telemetryEvents, setTelemetryEvents] = useState<TelemetryEvent[]>([]);
   const [dailyTelemetrySummaries, setDailyTelemetrySummaries] = useState<
     DailyTelemetrySummary[]
@@ -70,6 +76,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   >([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmail[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [calendarDrawerOpen, setCalendarDrawerOpen] = useState(false);
+  const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
 
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
@@ -81,6 +89,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         recList,
         alertList,
         holList,
+        overrideList,
         telList,
         dailySumList,
         monthlySumList,
@@ -91,6 +100,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient.listAttendanceRecords(),
         dataClient.listCheatAlerts(),
         dataClient.listHolidays(),
+        dataClient
+          .listWorkingDayOverrides()
+          .catch(() => [] as WorkingDayOverride[]),
         dataClient.listTelemetryEvents(),
         dataClient.listDailyTelemetrySummaries().catch(() => []),
         dataClient.listMonthlyEmployeeSummaries().catch(() => []),
@@ -106,6 +118,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )
       );
       setHolidays(holList);
+      setWorkingDayOverrides(overrideList);
       setTelemetryEvents(telList);
       setDailyTelemetrySummaries(dailySumList);
       setMonthlyEmployeeSummaries(monthlySumList);
@@ -171,6 +184,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleRemoveHoliday = async (id: string) => {
     await dataClient.removeHoliday(id);
+    await loadAllAdminData();
+  };
+
+  const handleDeclareWorkingDay = async (input: {
+    override_date: string;
+    reason: string;
+  }) => {
+    await dataClient.setWorkingDayOverride(input);
+    await loadAllAdminData();
+  };
+
+  const handleRemoveWorkingOverride = async (id: string) => {
+    await dataClient.removeWorkingDayOverride(id);
     await loadAllAdminData();
   };
 
@@ -328,15 +354,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           badgeText="State HQ Admin"
           onSignOut={onSignOut}
           rightSlot={
-            <button
-              type="button"
-              data-testid="admin-settings-button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              Settings
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-calendar-btn"
+                onClick={() => setCalendarDrawerOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] ${
+                  calendarDrawerOpen
+                    ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                    : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                Calendar
+              </button>
+              <button
+                type="button"
+                data-testid="admin-settings-button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Settings
+              </button>
+            </div>
           }
         />
 
@@ -387,6 +428,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         )}
 
+        {calendarDrawerOpen && (
+          <div className="no-print mb-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-sm">
+              <label
+                htmlFor="admin-calendar-employee-select"
+                className="text-xs font-bold uppercase tracking-wide text-[#0B2545]"
+              >
+                Inspector Employee:
+              </label>
+              <select
+                id="admin-calendar-employee-select"
+                value={calendarEmployeeId || employees[0]?.id || ''}
+                onChange={(e) => setCalendarEmployeeId(e.target.value)}
+                className="w-full max-w-sm rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+              >
+                {employees.length === 0 ? (
+                  <option value="">No staff available</option>
+                ) : (
+                  employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name} ({emp.hsg_id})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            <AttendanceCalendar
+              employee={
+                employees.find(
+                  (e) => e.id === (calendarEmployeeId || employees[0]?.id)
+                ) ?? null
+              }
+              records={records}
+              schools={schools}
+              holidays={holidays}
+              workingDayOverrides={workingDayOverrides}
+              workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+              canManageCalendar
+              onDeclareHoliday={handleAddHoliday}
+              onRemoveHoliday={handleRemoveHoliday}
+              onDeclareWorkingDay={handleDeclareWorkingDay}
+              onRemoveWorkingOverride={handleRemoveWorkingOverride}
+              onClose={() => setCalendarDrawerOpen(false)}
+            />
+          </div>
+        )}
+
         {activeTab === 'overview' && (
           <AdminOverviewTab
             employees={employees}
@@ -421,9 +509,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             monthlyEmployeeSummaries={monthlyEmployeeSummaries}
             telemetryRetentionDays={appConfig.telemetry_retention_days ?? 30}
             holidays={holidays}
+            workingDayOverrides={workingDayOverrides}
             workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
             onAddHoliday={handleAddHoliday}
             onRemoveHoliday={handleRemoveHoliday}
+            onDeclareWorkingDay={handleDeclareWorkingDay}
+            onRemoveWorkingOverride={handleRemoveWorkingOverride}
             onRunTelemetryRollup={() => handleRunTelemetryRollup()}
             onRefresh={loadAllAdminData}
             loading={loading}

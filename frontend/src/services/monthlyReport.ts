@@ -7,6 +7,7 @@ import type {
   MonthlyStaffSummary,
   School,
   TelemetryEvent,
+  WorkingDayOverride,
   WorkingDaysMode,
 } from '../types/domain';
 
@@ -58,7 +59,8 @@ export function computeMonthlyWorkingDays(
   month1To12: number,
   holidays: Holiday[],
   upToIsoDate?: string,
-  workingDaysMode: WorkingDaysMode = 'mon_sat'
+  workingDaysMode: WorkingDaysMode = 'mon_sat',
+  workingDayOverrides: WorkingDayOverride[] = []
 ): string[] {
   if (month1To12 < 1 || month1To12 > 12 || !Number.isInteger(year)) {
     return [];
@@ -79,6 +81,7 @@ export function computeMonthlyWorkingDays(
   }
 
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
+  const overrideSet = new Set(workingDayOverrides.map((o) => o.override_date));
   const daysInMonth = new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
   const monthStr = String(month1To12).padStart(2, '0');
   const workingDays: string[] = [];
@@ -86,11 +89,17 @@ export function computeMonthlyWorkingDays(
   for (let day = 1; day <= daysInMonth; day += 1) {
     const dt = new Date(Date.UTC(year, month1To12 - 1, day));
     const dayOfWeek = dt.getUTCDay();
-    if (dayOfWeek === 0 || (workingDaysMode === 'mon_fri' && dayOfWeek === 6)) {
-      continue;
-    }
     const iso = `${year}-${monthStr}-${String(day).padStart(2, '0')}`;
     if (effectiveCap && iso > effectiveCap) {
+      continue;
+    }
+
+    if (overrideSet.has(iso)) {
+      workingDays.push(iso);
+      continue;
+    }
+
+    if (dayOfWeek === 0 || (workingDaysMode === 'mon_fri' && dayOfWeek === 6)) {
       continue;
     }
     if (holidaySet.has(iso)) {
@@ -108,6 +117,7 @@ export function computeMonthlyStaffReport(params: {
   employees: Employee[];
   records: AttendanceRecord[];
   holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
   telemetryEvents?: TelemetryEvent[];
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
@@ -120,6 +130,7 @@ export function computeMonthlyStaffReport(params: {
     employees,
     records,
     holidays,
+    workingDayOverrides = [],
     telemetryEvents = [],
     dailyTelemetrySummaries = [],
     monthlyEmployeeSummaries = [],
@@ -132,7 +143,8 @@ export function computeMonthlyStaffReport(params: {
     month1To12,
     holidays,
     upToIsoDate,
-    workingDaysMode
+    workingDaysMode,
+    workingDayOverrides
   );
   const monthKey = `${year}-${String(month1To12).padStart(2, '0')}`;
   const monthPrefix = `${monthKey}-`;
@@ -337,4 +349,161 @@ export function exportMonthlyReportCsv(
   );
 
   return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+export interface TodayHolidayLockStatus {
+  isHolidayClosed: boolean;
+  isSunday: boolean;
+  isWorkingOverride: boolean;
+  holidayName: string | null;
+  overrideReason: string | null;
+}
+
+export function getTodayHolidayLockStatus(
+  todayIso: string,
+  holidays: Holiday[],
+  workingDayOverrides: WorkingDayOverride[] = []
+): TodayHolidayLockStatus {
+  const override = workingDayOverrides.find((o) => o.override_date === todayIso);
+  const holiday = holidays.find((h) => h.holiday_date === todayIso);
+  const [y, m, d] = todayIso.split('-').map(Number);
+  const isSunday =
+    Number.isInteger(y) && Number.isInteger(m) && Number.isInteger(d)
+      ? new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0
+      : false;
+
+  if (override) {
+    return {
+      isHolidayClosed: false,
+      isSunday,
+      isWorkingOverride: true,
+      holidayName: null,
+      overrideReason: override.reason || 'State HQ Declared Working Day',
+    };
+  }
+
+  if (holiday) {
+    return {
+      isHolidayClosed: true,
+      isSunday,
+      isWorkingOverride: false,
+      holidayName: holiday.name,
+      overrideReason: null,
+    };
+  }
+
+  if (isSunday) {
+    return {
+      isHolidayClosed: true,
+      isSunday: true,
+      isWorkingOverride: false,
+      holidayName: 'Sunday Weekly Off',
+      overrideReason: null,
+    };
+  }
+
+  return {
+    isHolidayClosed: false,
+    isSunday: false,
+    isWorkingOverride: false,
+    holidayName: null,
+    overrideReason: null,
+  };
+}
+
+export type CalendarDayVisualStatus =
+  | 'present_full'
+  | 'present_half'
+  | 'absent'
+  | 'holiday'
+  | 'sunday'
+  | 'upcoming';
+
+export interface CalendarDayCellModel {
+  isoDate: string;
+  dayNumber: number;
+  dayOfWeek: number;
+  status: CalendarDayVisualStatus;
+  record: AttendanceRecord | null;
+  holiday: Holiday | null;
+  workingOverride: WorkingDayOverride | null;
+}
+
+export function buildMonthCalendarDays(params: {
+  year: number;
+  month1To12: number;
+  records: AttendanceRecord[];
+  holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
+  workingDaysMode?: WorkingDaysMode;
+  todayIso?: string;
+}): CalendarDayCellModel[] {
+  const {
+    year,
+    month1To12,
+    records,
+    holidays,
+    workingDayOverrides = [],
+    workingDaysMode = 'mon_sat',
+    todayIso = getIstDateString(),
+  } = params;
+
+  if (month1To12 < 1 || month1To12 > 12 || !Number.isInteger(year)) {
+    return [];
+  }
+
+  const recordByDate = new Map(
+    records.map((r) => [r.attendance_date, r])
+  );
+  const holidayByDate = new Map(
+    holidays.map((h) => [h.holiday_date, h])
+  );
+  const overrideByDate = new Map(
+    workingDayOverrides.map((o) => [o.override_date, o])
+  );
+
+  const daysInMonth = new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+  const monthStr = String(month1To12).padStart(2, '0');
+  const cells: CalendarDayCellModel[] = [];
+
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const dt = new Date(Date.UTC(year, month1To12 - 1, day));
+    const dayOfWeek = dt.getUTCDay();
+    const isoDate = `${year}-${monthStr}-${String(day).padStart(2, '0')}`;
+    const record = recordByDate.get(isoDate) ?? null;
+    const holiday = holidayByDate.get(isoDate) ?? null;
+    const workingOverride = overrideByDate.get(isoDate) ?? null;
+
+    let status: CalendarDayVisualStatus;
+    if (record && record.checkin_at !== null) {
+      status =
+        record.attendance_type === 'half_day'
+          ? 'present_half'
+          : 'present_full';
+    } else if (workingOverride) {
+      status = isoDate <= todayIso ? 'absent' : 'upcoming';
+    } else if (holiday) {
+      status = 'holiday';
+    } else if (dayOfWeek === 0) {
+      status = 'sunday';
+    } else if (workingDaysMode === 'mon_fri' && dayOfWeek === 6) {
+      status = 'holiday';
+    } else if (isoDate <= todayIso) {
+      status = 'absent';
+    } else {
+      status = 'upcoming';
+    }
+
+    cells.push({
+      isoDate,
+      dayNumber: day,
+      dayOfWeek,
+      status,
+      record,
+      holiday,
+      workingOverride,
+    });
+  }
+
+  return cells;
 }

@@ -19,6 +19,7 @@ import type {
   TelemetryEvent,
   TelemetryEventType,
   TelemetryRollupResult,
+  WorkingDayOverride,
 } from '../types/domain';
 import { getIstDateString } from './monthlyReport';
 import {
@@ -1155,12 +1156,21 @@ export const dataClient = {
     name: string;
   }): Promise<Holiday> {
     const client = requireSupabase();
+    // Clear any working-day override on the same date cleanly before adding holiday
+    await client
+      .from('working_day_overrides')
+      .delete()
+      .eq('override_date', input.holiday_date);
+
     const { data, error } = await client
       .from('holidays')
-      .insert({
-        holiday_date: input.holiday_date,
-        name: input.name.trim(),
-      })
+      .upsert(
+        {
+          holiday_date: input.holiday_date,
+          name: input.name.trim(),
+        },
+        { onConflict: 'holiday_date' }
+      )
       .select('*')
       .single();
     if (error) {
@@ -1172,6 +1182,70 @@ export const dataClient = {
   async removeHoliday(id: string): Promise<void> {
     const client = requireSupabase();
     const { error } = await client.from('holidays').delete().eq('id', id);
+    if (error) {
+      throw toError(error);
+    }
+  },
+
+  async listWorkingDayOverrides(): Promise<WorkingDayOverride[]> {
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('working_day_overrides')
+      .select('*')
+      .order('override_date', { ascending: true });
+    if (error) {
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /working_day_overrides/i.test(error.message ?? '')
+      ) {
+        return [];
+      }
+      throw toError(error);
+    }
+    return (data ?? []) as WorkingDayOverride[];
+  },
+
+  async setWorkingDayOverride(input: {
+    override_date: string;
+    reason: string;
+  }): Promise<WorkingDayOverride> {
+    const client = requireSupabase();
+    // Remove any holiday declared on that same date first so states stay exclusive
+    await client
+      .from('holidays')
+      .delete()
+      .eq('holiday_date', input.override_date);
+
+    const { data, error } = await client
+      .from('working_day_overrides')
+      .upsert(
+        {
+          override_date: input.override_date,
+          reason: input.reason.trim() || 'State HQ Declared Working Day',
+        },
+        { onConflict: 'override_date' }
+      )
+      .select('*')
+      .single();
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (/working_day_overrides|42P01|PGRST205/i.test(msg)) {
+        throw new Error(
+          'Working-day overrides table is not yet in Supabase. Run backend/supabase/migrations/011_holiday_lockdown_and_working_overrides.sql first.'
+        );
+      }
+      throw toError(error, 'Failed to declare working day.');
+    }
+    return data as WorkingDayOverride;
+  },
+
+  async removeWorkingDayOverride(id: string): Promise<void> {
+    const client = requireSupabase();
+    const { error } = await client
+      .from('working_day_overrides')
+      .delete()
+      .eq('id', id);
     if (error) {
       throw toError(error);
     }

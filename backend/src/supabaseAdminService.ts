@@ -79,6 +79,10 @@ interface RawHoliday {
   holiday_date: string;
 }
 
+interface RawWorkingOverride {
+  override_date: string;
+}
+
 interface RawDailySummary {
   employee_id: string;
   summary_date: string;
@@ -122,7 +126,8 @@ function computeWorkingDays(
   month1To12: number,
   holidays: RawHoliday[],
   todayIst: string,
-  workingDaysMode: 'mon_sat' | 'mon_fri'
+  workingDaysMode: 'mon_sat' | 'mon_fri',
+  overrides: RawWorkingOverride[] = []
 ): string[] {
   const [curY, curM] = todayIst.split('-').map(Number);
   if (year > curY || (year === curY && month1To12 > curM)) {
@@ -132,6 +137,7 @@ function computeWorkingDays(
     year === curY && month1To12 === curM ? todayIst : null;
 
   const holidaySet = new Set(holidays.map((h) => h.holiday_date));
+  const overrideSet = new Set(overrides.map((o) => o.override_date));
   const daysInMonth = new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
   const monthStr = String(month1To12).padStart(2, '0');
   const result: string[] = [];
@@ -139,11 +145,15 @@ function computeWorkingDays(
   for (let day = 1; day <= daysInMonth; day += 1) {
     const dt = new Date(Date.UTC(year, month1To12 - 1, day));
     const dow = dt.getUTCDay();
+    const iso = `${year}-${monthStr}-${String(day).padStart(2, '0')}`;
+    if (effectiveCap && iso > effectiveCap) continue;
+    if (overrideSet.has(iso)) {
+      result.push(iso);
+      continue;
+    }
     if (dow === 0 || (workingDaysMode === 'mon_fri' && dow === 6)) {
       continue;
     }
-    const iso = `${year}-${monthStr}-${String(day).padStart(2, '0')}`;
-    if (effectiveCap && iso > effectiveCap) continue;
     if (holidaySet.has(iso)) continue;
     result.push(iso);
   }
@@ -373,6 +383,7 @@ export function createSupabaseAdminClient(
       employees,
       records,
       holidays,
+      workingOverrides,
       dailySummaries,
       monthlySummaries,
       liveTelemetry,
@@ -389,6 +400,9 @@ export function createSupabaseAdminClient(
       restGet<RawHoliday[]>(
         `holidays?select=holiday_date&holiday_date=gte.${start}&holiday_date=lte.${end}`
       ),
+      restGet<RawWorkingOverride[]>(
+        `working_day_overrides?select=override_date&override_date=gte.${start}&override_date=lte.${end}`
+      ).catch(() => [] as RawWorkingOverride[]),
       restGet<RawDailySummary[]>(
         `daily_telemetry_summaries?select=employee_id,summary_date,app_opens,geofence_blocks&summary_date=gte.${start}&summary_date=lte.${end}`
       ).catch(() => [] as RawDailySummary[]),
@@ -407,7 +421,8 @@ export function createSupabaseAdminClient(
       month1To12,
       holidays,
       todayIst,
-      workingDaysMode
+      workingDaysMode,
+      workingOverrides
     );
 
     const rows: MonthlyAdminEmployeeRow[] = employees.map((emp) => {

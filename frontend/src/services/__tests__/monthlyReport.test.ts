@@ -7,12 +7,14 @@ import type {
   TelemetryEvent,
 } from '../../types/domain';
 import {
+  buildMonthCalendarDays,
   computeMonthlyStaffReport,
   computeMonthlyWorkingDays,
   escapeCsvCell,
   exportDailyRegisterCsv,
   exportMonthlyReportCsv,
   formatIstDateTime,
+  getTodayHolidayLockStatus,
   isCheckinAfterCutoff,
 } from '../monthlyReport';
 
@@ -473,5 +475,69 @@ describe('CSV escaping and exports', () => {
     });
     expect(fromMonthlySnap[0].total_app_opens).toBe(11);
     expect(fromMonthlySnap[0].geofence_violations_count).toBe(2);
+  });
+
+  it('evaluates holiday lock status, working-day overrides on Sundays, and color-coded calendar days accurately', () => {
+    const holidays: Holiday[] = [
+      {
+        id: 'hol-1',
+        holiday_date: '2026-12-10',
+        name: 'Telangana Special Holiday',
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    const overrides = [
+      {
+        id: 'ovr-1',
+        override_date: '2026-12-13', // Sunday overridden as working day
+        reason: 'State HQ Sunday Training Camp',
+        created_at: '2026-12-12T00:00:00.000Z',
+      },
+    ];
+
+    // Normal Sunday (no override) is locked holiday
+    expect(getTodayHolidayLockStatus('2026-12-06', holidays, overrides)).toMatchObject({
+      isHolidayClosed: true,
+      isSunday: true,
+      isWorkingOverride: false,
+    });
+    // Declared holiday is locked holiday
+    expect(getTodayHolidayLockStatus('2026-12-10', holidays, overrides)).toMatchObject({
+      isHolidayClosed: true,
+      holidayName: 'Telangana Special Holiday',
+    });
+    // Overridden Sunday unlocks as working day
+    expect(getTodayHolidayLockStatus('2026-12-13', holidays, overrides)).toMatchObject({
+      isHolidayClosed: false,
+      isSunday: true,
+      isWorkingOverride: true,
+      overrideReason: 'State HQ Sunday Training Camp',
+    });
+
+    const records: AttendanceRecord[] = [
+      makeRecord({ attendance_date: '2026-12-01', attendance_type: 'full_day' }),
+      makeRecord({ id: 'att-2', attendance_date: '2026-12-02', attendance_type: 'half_day' }),
+    ];
+
+    const cells = buildMonthCalendarDays({
+      year: 2026,
+      month1To12: 12,
+      records,
+      holidays,
+      workingDayOverrides: overrides,
+      todayIso: '2026-12-13',
+    });
+
+    const statusOf = (iso: string) =>
+      cells.find((c) => c.isoDate === iso)?.status;
+
+    expect(statusOf('2026-12-01')).toBe('present_full'); // green
+    expect(statusOf('2026-12-02')).toBe('present_half'); // green
+    expect(statusOf('2026-12-03')).toBe('absent');       // red
+    expect(statusOf('2026-12-06')).toBe('sunday');       // gray & blank
+    expect(statusOf('2026-12-10')).toBe('holiday');      // gray & blank
+    expect(statusOf('2026-12-13')).toBe('absent');       // overridden Sunday working day
+    expect(statusOf('2026-12-20')).toBe('sunday');       // future Sunday stays gray holiday
+    expect(statusOf('2026-12-21')).toBe('upcoming');     // future workday
   });
 });

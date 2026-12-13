@@ -206,6 +206,18 @@ function setupMockCanvasAndMedia() {
 
 describe('Black-Box UI & End-to-End Flow Verification', () => {
   beforeEach(() => {
+    const todayIst = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+    }).format(new Date());
+    vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listWorkingDayOverrides').mockResolvedValue([
+      {
+        id: 'ovr-default',
+        override_date: todayIst,
+        reason: 'Test Working Day',
+        created_at: new Date().toISOString(),
+      },
+    ]);
     vi.spyOn(dataClient, 'recordTelemetry').mockResolvedValue(undefined);
     vi.spyOn(dataClient, 'createCheatAlert').mockResolvedValue({
       id: 'alert-1',
@@ -1094,5 +1106,162 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     } finally {
       window.history.pushState({}, '', prevPath || '/');
     }
+  });
+
+  it('EmployeePortal & AdminPortal: locks attendance completely on declared holidays, renders color-coded Calendar on both pages, and declares holidays/working days', async () => {
+    const todayIst = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+    }).format(new Date());
+    const monthPrefix = todayIst.slice(0, 7);
+
+    // Pick a deterministic past date in the current month for Half-Day vs Declared Holiday assertions
+    const day01 = `${monthPrefix}-01`;
+    const day02 = `${monthPrefix}-02`;
+
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([
+      {
+        id: 'rec-01',
+        employee_id: EMPLOYEE_PROFILE.id,
+        school_id: 'sch-hq',
+        attendance_date: day01,
+        attendance_type: 'half_day',
+        checkin_at: `${day01}T04:00:00.000Z`,
+        checkin_lat: 17.4036,
+        checkin_lng: 78.5144,
+        checkin_accuracy: 10,
+        checkin_distance_m: 5,
+        checkin_photo_path: 'uid-staff-1/checkin.jpg',
+        checkin_geofence_status: 'inside',
+        checkout_at: `${day01}T08:00:00.000Z`,
+        checkout_lat: 17.4036,
+        checkout_lng: 78.5144,
+        checkout_accuracy: 10,
+        checkout_distance_m: 5,
+        checkout_photo_path: 'uid-staff-1/checkout.jpg',
+        checkout_geofence_status: 'inside',
+        risk_score: 0,
+        flags: {},
+      },
+    ]);
+    vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([
+      {
+        id: 'hol-today',
+        holiday_date: todayIst,
+        name: 'Telangana Formation Holiday Test',
+        created_at: new Date().toISOString(),
+      },
+      {
+        id: 'hol-02',
+        holiday_date: day02,
+        name: 'Regional Festival',
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    vi.spyOn(dataClient, 'listWorkingDayOverrides').mockResolvedValue([]);
+
+    render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    // 1. Declared holiday today completely disables Check-In & Check-Out
+    expect(await screen.findByTestId('holiday-lock-banner')).toBeTruthy();
+    expect(
+      screen.getByText(/Complete Holiday Today — Telangana Formation Holiday Test/i)
+    ).toBeTruthy();
+    expect((screen.getByTestId('staff-checkin-btn') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('staff-checkout-btn') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('open-camera-btn')).toBeNull();
+
+    // 2. Staff opens Calendar button and sees Green (Half Day), Gray Blank Holiday, and Day Details
+    fireEvent.click(screen.getByTestId('staff-calendar-btn'));
+    const staffCal = await screen.findByTestId('attendance-calendar-panel');
+    const tileDay01 = within(staffCal).getByTestId(`cal-day-${day01}`);
+    const tileToday = within(staffCal).getByTestId(`cal-day-${todayIst}`);
+    expect(tileDay01.getAttribute('data-status')).toBe('present_half');
+    expect(tileToday.getAttribute('data-status')).toBe('holiday');
+    // Gray holiday tile must remain blank (no status text inside tile)
+    expect(tileToday.textContent?.replace(/[^a-zA-Z]/g, '')).toBe('');
+
+    // Selecting Day 01 displays full Half-Day attendance & school details
+    fireEvent.click(tileDay01);
+    const dayDetail = within(staffCal).getByTestId('calendar-day-detail');
+    expect(within(dayDetail).getByText(/Present · Half Day/i)).toBeTruthy();
+    expect(
+      within(dayDetail).getByText(/HSG Telangana State Headquarters/i)
+    ).toBeTruthy();
+    expect(within(dayDetail).getByText(/09:30:00 am/i)).toBeTruthy();
+    cleanup();
+
+    // 3. Admin Portal Calendar button -> Declare Today Working Day + Declare Holiday on selected date
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([
+      {
+        id: 'adm-1',
+        email: ADMIN_SESSION.email,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+    const setWorkingSpy = vi
+      .spyOn(dataClient, 'setWorkingDayOverride')
+      .mockResolvedValue({
+        id: 'ovr-new',
+        override_date: todayIst,
+        reason: 'State HQ Declared Working Day',
+        created_at: new Date().toISOString(),
+      });
+    const addHolidaySpy = vi
+      .spyOn(dataClient, 'addHoliday')
+      .mockResolvedValue({
+        id: 'hol-new',
+        holiday_date: day02,
+        name: 'Admin Camp Off',
+        created_at: new Date().toISOString(),
+      });
+
+    render(
+      React.createElement(AdminPortal, {
+        session: ADMIN_SESSION,
+        appConfig: APP_CONFIG,
+        onRefreshConfig: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    fireEvent.click(await screen.findByTestId('admin-calendar-btn'));
+    const adminCal = await screen.findByTestId('attendance-calendar-panel');
+    fireEvent.click(within(adminCal).getByTestId('declare-today-working-btn'));
+
+    await waitFor(() => {
+      expect(setWorkingSpy).toHaveBeenCalledWith({
+        override_date: todayIst,
+        reason: 'State HQ Declared Working Day',
+      });
+    });
+
+    fireEvent.click(within(adminCal).getByTestId(`cal-day-${day02}`));
+    fireEvent.change(
+      within(adminCal).getByPlaceholderText(/Holiday name/i),
+      { target: { value: 'Admin Camp Off' } }
+    );
+    fireEvent.click(within(adminCal).getByTestId('cal-declare-holiday-btn'));
+
+    await waitFor(() => {
+      expect(addHolidaySpy).toHaveBeenCalledWith({
+        holiday_date: day02,
+        name: 'Admin Camp Off',
+      });
+    });
   });
 });

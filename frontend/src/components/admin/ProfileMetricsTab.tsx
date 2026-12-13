@@ -22,12 +22,14 @@ import type {
   TelemetryEvent,
   TelemetryEventType,
   TelemetryRollupResult,
+  WorkingDayOverride,
   WorkingDaysMode,
 } from '../../types/domain';
 import {
   formatIstDateTime,
   getIstDateString,
 } from '../../services/monthlyReport';
+import { AttendanceCalendar } from '../common/AttendanceCalendar';
 import { StatusBadge } from '../common/StatusBadge';
 import { MonthlyReportTab } from './MonthlyReportTab';
 
@@ -41,9 +43,15 @@ export interface ProfileMetricsTabProps {
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
   telemetryRetentionDays?: 15 | 30;
   holidays?: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
   workingDaysMode?: WorkingDaysMode;
   onAddHoliday?: (input: { holiday_date: string; name: string }) => Promise<void>;
   onRemoveHoliday?: (id: string) => Promise<void>;
+  onDeclareWorkingDay?: (input: {
+    override_date: string;
+    reason: string;
+  }) => Promise<void>;
+  onRemoveWorkingOverride?: (id: string) => Promise<void>;
   onRunTelemetryRollup?: () => Promise<TelemetryRollupResult | void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
@@ -88,9 +96,12 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   monthlyEmployeeSummaries = [],
   telemetryRetentionDays = 30,
   holidays = [],
+  workingDayOverrides = [],
   workingDaysMode = 'mon_sat',
   onAddHoliday = noopAddHoliday,
   onRemoveHoliday = noopRemoveHoliday,
+  onDeclareWorkingDay,
+  onRemoveWorkingOverride,
   onRunTelemetryRollup,
   onRefresh,
   loading = false,
@@ -842,17 +853,34 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         </div>
       </div>
 
-      {/* Consolidated Monthly Report (shown ONLY in Monthly View) */}
+      {/* Consolidated Monthly Report & Calendar (shown ONLY in Monthly View) */}
       {scopeMode === 'month' && (
         <div
           data-testid="profile-metrics-monthly-report"
-          className="border-t border-slate-200 pt-6"
+          className="space-y-6 border-t border-slate-200 pt-6"
         >
+          <AttendanceCalendar
+            employee={selectedEmployee}
+            records={records}
+            schools={schools}
+            holidays={holidays}
+            workingDayOverrides={workingDayOverrides}
+            workingDaysMode={workingDaysMode}
+            selectedMonth={selectedMonth}
+            onMonthChange={setSelectedMonth}
+            canManageCalendar
+            onDeclareHoliday={onAddHoliday}
+            onRemoveHoliday={onRemoveHoliday}
+            onDeclareWorkingDay={onDeclareWorkingDay}
+            onRemoveWorkingOverride={onRemoveWorkingOverride}
+          />
+
           <MonthlyReportTab
             embedded
             employees={employees}
             records={records}
             holidays={holidays}
+            workingDayOverrides={workingDayOverrides}
             telemetryEvents={telemetryEvents}
             dailyTelemetrySummaries={dailyTelemetrySummaries}
             monthlyEmployeeSummaries={monthlyEmployeeSummaries}

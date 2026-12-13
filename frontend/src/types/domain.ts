@@ -169,6 +169,13 @@ export interface Holiday {
   created_at: string;
 }
 
+export interface WorkingDayOverride {
+  id: string;
+  override_date: string; // YYYY-MM-DD
+  reason: string;
+  created_at: string;
+}
+
 export interface MonthlyStaffSummary {
   employee_id: string;
   full_name: string;

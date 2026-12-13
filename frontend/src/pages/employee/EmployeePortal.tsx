@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  CalendarDays,
   CheckCircle2,
   ClipboardList,
   Edit3,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 import { StatusBadge } from '../../components/common/StatusBadge';
+import { AttendanceCalendar } from '../../components/common/AttendanceCalendar';
 import {
   AttendanceActionCard,
   type AttendanceActionDraft,
@@ -24,6 +26,7 @@ import { dataClient } from '../../services/dataClient';
 import {
   formatIstDateTime,
   getIstDateString,
+  getTodayHolidayLockStatus,
 } from '../../services/monthlyReport';
 import type {
   AppConfig,
@@ -31,7 +34,9 @@ import type {
   AttendanceRecord,
   AuthSession,
   Employee,
+  Holiday,
   School,
+  WorkingDayOverride,
 } from '../../types/domain';
 import { AccessPendingPage } from '../AccessPendingPage';
 
@@ -100,6 +105,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     readEmployeeSessionDraft(draftStorageKey)
   );
   const [schools, setSchools] = useState<School[]>([]);
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [workingDayOverrides, setWorkingDayOverrides] = useState<
+    WorkingDayOverride[]
+  >([]);
   const [todayRecord, setTodayRecord] = useState<AttendanceRecord | null>(null);
   const [historyRecords, setHistoryRecords] = useState<AttendanceRecord[]>([]);
   const [loadingData, setLoadingData] = useState<boolean>(true);
@@ -116,6 +125,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [activeHistory, setActiveHistory] = useState<StaffHistoryMode | null>(
     null
   );
+  const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
@@ -154,18 +164,25 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setLoadingData(true);
     setLoadError(null);
     try {
-      const [activeSchools, today, allMine] = await Promise.all([
-        dataClient.listSchools(false),
-        employee
-          ? dataClient.getTodayAttendance(employee.id)
-          : Promise.resolve(null),
-        employee
-          ? dataClient.listAttendanceRecords({ employeeId: employee.id })
-          : Promise.resolve([]),
-      ]);
+      const [activeSchools, today, allMine, holidayList, overrideList] =
+        await Promise.all([
+          dataClient.listSchools(false),
+          employee
+            ? dataClient.getTodayAttendance(employee.id)
+            : Promise.resolve(null),
+          employee
+            ? dataClient.listAttendanceRecords({ employeeId: employee.id })
+            : Promise.resolve([]),
+          dataClient.listHolidays().catch(() => [] as Holiday[]),
+          dataClient
+            .listWorkingDayOverrides()
+            .catch(() => [] as WorkingDayOverride[]),
+        ]);
       setSchools(activeSchools);
       setTodayRecord(today);
       setHistoryRecords(allMine);
+      setHolidays(holidayList);
+      setWorkingDayOverrides(overrideList);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -215,11 +232,25 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   );
   const hasCheckedInToday = Boolean(todayRecord?.checkin_at);
   const hasCheckedOutToday = Boolean(todayRecord?.checkout_at);
+  const todayHolidayStatus = getTodayHolidayLockStatus(
+    getIstDateString(),
+    holidays,
+    workingDayOverrides
+  );
+  const isHolidayLocked = todayHolidayStatus.isHolidayClosed;
 
   const handlePressCheckin = () => {
     setActionNotice(null);
     setActionSuccess(null);
     setActiveHistory(null);
+    setCalendarOpen(false);
+    if (isHolidayLocked) {
+      setActiveAction(null);
+      setActionNotice(
+        `Complete Holiday (${todayHolidayStatus.holidayName ?? 'Holiday'}): Attendance is closed today.`
+      );
+      return;
+    }
     if (hasCheckedInToday) {
       setActiveAction(null);
       setActionNotice(
@@ -234,6 +265,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setActionNotice(null);
     setActionSuccess(null);
     setActiveHistory(null);
+    setCalendarOpen(false);
+    if (isHolidayLocked) {
+      setActiveAction(null);
+      setActionNotice(
+        `Complete Holiday (${todayHolidayStatus.holidayName ?? 'Holiday'}): Attendance is closed today.`
+      );
+      return;
+    }
     if (!hasCheckedInToday) {
       setActiveAction(null);
       setActionNotice(
@@ -255,8 +294,17 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setActionNotice(null);
     setActionSuccess(null);
     setActiveAction(null);
+    setCalendarOpen(false);
     setActiveHistory((prev) => (prev === mode ? null : mode));
     void refreshHistoryOnly();
+  };
+
+  const handlePressCalendar = () => {
+    setActionNotice(null);
+    setActionSuccess(null);
+    setActiveAction(null);
+    setActiveHistory(null);
+    setCalendarOpen((prev) => !prev);
   };
 
   return (
@@ -347,19 +395,45 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               />
             )}
 
-                {/* Primary Scoutmaster Actions + 3 History Buttons */}
+                {/* Primary Scoutmaster Actions + History & Calendar Buttons */}
                 <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
+                  {isHolidayLocked ? (
+                    <div
+                      data-testid="holiday-lock-banner"
+                      role="status"
+                      className="rounded-xl border border-slate-200 bg-slate-100 px-4 py-3.5 text-xs text-slate-700"
+                    >
+                      <p className="font-bold text-[#0B2545]">
+                        Complete Holiday Today —{' '}
+                        {todayHolidayStatus.holidayName ?? 'Holiday'}
+                      </p>
+                      <p className="mt-1 text-slate-600">
+                        Check-In, Check-Out, live camera, and GPS verification are closed today. Your Calendar and attendance history remain available below.
+                      </p>
+                    </div>
+                  ) : todayHolidayStatus.isWorkingOverride ? (
+                    <div
+                      role="status"
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-[#15803D]"
+                    >
+                      Declared Working Day: {todayHolidayStatus.overrideReason}
+                    </div>
+                  ) : null}
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <button
                       type="button"
                       data-testid="staff-checkin-btn"
+                      disabled={isHolidayLocked}
                       onClick={handlePressCheckin}
-                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition ${
-                        activeAction === 'checkin'
-                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                          : hasCheckedInToday
-                            ? 'border-emerald-200 bg-emerald-50 text-[#0F172A] hover:bg-emerald-100/70'
-                            : 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
+                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        isHolidayLocked
+                          ? 'border-slate-200 bg-slate-100 text-slate-500'
+                          : activeAction === 'checkin'
+                            ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                            : hasCheckedInToday
+                              ? 'border-emerald-200 bg-emerald-50 text-[#0F172A] hover:bg-emerald-100/70'
+                              : 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
@@ -368,16 +442,20 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           <div className="text-sm font-bold">Check-In</div>
                           <div
                             className={`text-[11px] ${
-                              activeAction === 'checkin' || !hasCheckedInToday
-                                ? 'text-slate-200'
-                                : 'text-[#15803D]'
+                              isHolidayLocked
+                                ? 'text-slate-500'
+                                : activeAction === 'checkin' || !hasCheckedInToday
+                                  ? 'text-slate-200'
+                                  : 'text-[#15803D]'
                             }`}
                           >
-                            {hasCheckedInToday
-                              ? `Recorded ${formatIstDateTime(todayRecord?.checkin_at)} IST`
-                              : drafts.checkin?.photoDataUrl
-                                ? 'Saved selfie draft ready · tap to resume'
-                                : 'Start camera + GPS check-in'}
+                            {isHolidayLocked
+                              ? 'Closed — Holiday'
+                              : hasCheckedInToday
+                                ? `Recorded ${formatIstDateTime(todayRecord?.checkin_at)} IST`
+                                : drafts.checkin?.photoDataUrl
+                                  ? 'Saved selfie draft ready · tap to resume'
+                                  : 'Start camera + GPS check-in'}
                           </div>
                         </div>
                       </div>
@@ -389,15 +467,18 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     <button
                       type="button"
                       data-testid="staff-checkout-btn"
+                      disabled={isHolidayLocked}
                       onClick={handlePressCheckout}
-                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition ${
-                        activeAction === 'checkout'
-                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                          : hasCheckedOutToday
-                            ? 'border-emerald-200 bg-emerald-50 text-[#0F172A] hover:bg-emerald-100/70'
-                            : hasCheckedInToday
-                              ? 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
-                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-slate-600 hover:bg-slate-100'
+                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        isHolidayLocked
+                          ? 'border-slate-200 bg-slate-100 text-slate-500'
+                          : activeAction === 'checkout'
+                            ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                            : hasCheckedOutToday
+                              ? 'border-emerald-200 bg-emerald-50 text-[#0F172A] hover:bg-emerald-100/70'
+                              : hasCheckedInToday
+                                ? 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
+                                : 'border-[#E2E8F0] bg-[#F8FAFC] text-slate-600 hover:bg-slate-100'
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
@@ -406,21 +487,25 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           <div className="text-sm font-bold">Check-Out</div>
                           <div
                             className={`text-[11px] ${
-                              activeAction === 'checkout' ||
-                              (hasCheckedInToday && !hasCheckedOutToday)
-                                ? 'text-slate-200'
-                                : hasCheckedOutToday
-                                  ? 'text-[#15803D]'
-                                  : 'text-slate-500'
+                              isHolidayLocked
+                                ? 'text-slate-500'
+                                : activeAction === 'checkout' ||
+                                    (hasCheckedInToday && !hasCheckedOutToday)
+                                  ? 'text-slate-200'
+                                  : hasCheckedOutToday
+                                    ? 'text-[#15803D]'
+                                    : 'text-slate-500'
                             }`}
                           >
-                            {hasCheckedOutToday
-                              ? `Recorded ${formatIstDateTime(todayRecord?.checkout_at)} IST`
-                              : hasCheckedInToday
-                                ? drafts.checkout?.photoDataUrl
-                                  ? 'Saved selfie draft ready · tap to resume'
-                                  : 'Start camera + GPS check-out'
-                                : 'Complete Check-In first'}
+                            {isHolidayLocked
+                              ? 'Closed — Holiday'
+                              : hasCheckedOutToday
+                                ? `Recorded ${formatIstDateTime(todayRecord?.checkout_at)} IST`
+                                : hasCheckedInToday
+                                  ? drafts.checkout?.photoDataUrl
+                                    ? 'Saved selfie draft ready · tap to resume'
+                                    : 'Start camera + GPS check-out'
+                                  : 'Complete Check-In first'}
                           </div>
                         </div>
                       </div>
@@ -430,8 +515,8 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     </button>
                   </div>
 
-                  {/* Three History Buttons Below Check-In / Check-Out */}
-                  <div className="grid grid-cols-1 gap-2 border-t border-[#E2E8F0] pt-3 sm:grid-cols-3">
+                  {/* Three History Buttons + Calendar Option */}
+                  <div className="grid grid-cols-1 gap-2 border-t border-[#E2E8F0] pt-3 sm:grid-cols-4">
                     <button
                       type="button"
                       data-testid="staff-checkin-history-btn"
@@ -473,6 +558,20 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       <ClipboardList className="h-3.5 w-3.5" />
                       Full History
                     </button>
+
+                    <button
+                      type="button"
+                      data-testid="staff-calendar-btn"
+                      onClick={handlePressCalendar}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                        calendarOpen
+                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <CalendarDays className="h-3.5 w-3.5" />
+                      Calendar
+                    </button>
                   </div>
 
                   {actionNotice && (
@@ -496,8 +595,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                 </section>
 
                 {/* Active Check-In / Check-Out Process or Completed Summary */}
-                {(activeAction !== null ||
-                  (hasCheckedInToday && hasCheckedOutToday && !activeHistory)) && (
+                {!isHolidayLocked &&
+                  (activeAction !== null ||
+                    (hasCheckedInToday &&
+                      hasCheckedOutToday &&
+                      !activeHistory &&
+                      !calendarOpen)) && (
                   <AttendanceActionCard
                     key={activeAction ?? 'completed-today'}
                     session={session}
@@ -557,6 +660,18 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     loading={loadingHistory}
                     onRefresh={refreshHistoryOnly}
                     onClose={() => setActiveHistory(null)}
+                  />
+                )}
+
+                {calendarOpen && (
+                  <AttendanceCalendar
+                    employee={employee}
+                    records={historyRecords}
+                    schools={schools}
+                    holidays={holidays}
+                    workingDayOverrides={workingDayOverrides}
+                    workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+                    onClose={() => setCalendarOpen(false)}
                   />
                 )}
           </>
