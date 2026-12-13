@@ -1,6 +1,7 @@
 -- ============================================================================
 -- HSG Telangana — Server-Authoritative Punch RPC SQL Verification Suite
--- Run against Supabase PostgreSQL inside a rollback-safe transaction:
+-- Prerequisite: Run migrations 001 through 015 first in Supabase SQL Editor.
+-- Run inside a rollback-safe transaction:
 --   psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f backend/supabase/tests/punch_rpc_test.sql
 -- Covers all 6 required cases:
 --   1. Pending employee blocked
@@ -40,14 +41,14 @@ BEGIN
     (v_uid, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', v_email, 'test-hash', now(), now(), now()),
     (v_pending_uid, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', v_pending_email, 'test-hash', now(), now(), now());
 
-  INSERT INTO public.schools (name, district, latitude, longitude, geofence_radius_meters, is_active)
+  INSERT INTO public.schools (name, district, latitude, longitude, radius_meters, geofence_mode, is_active)
   VALUES
-    ('SQL Test Assigned Campus', 'Medchal-Malkajgiri', 17.407100, 78.604200, 200, true)
+    ('SQL Test Assigned Campus', 'Medchal-Malkajgiri', 17.407100, 78.604200, 200, 'strict', true)
   RETURNING id INTO v_school_a;
 
-  INSERT INTO public.schools (name, district, latitude, longitude, geofence_radius_meters, is_active)
+  INSERT INTO public.schools (name, district, latitude, longitude, radius_meters, geofence_mode, is_active)
   VALUES
-    ('SQL Test Other Campus', 'Hyderabad', 17.410500, 78.510200, 200, true)
+    ('SQL Test Other Campus', 'Hyderabad', 17.410500, 78.510200, 200, 'strict', true)
   RETURNING id INTO v_school_b;
 
   INSERT INTO public.employees (

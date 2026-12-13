@@ -77,6 +77,20 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     });
   });
 
+  it('initializes Supabase client cleanly even when globalThis.WebSocket is undefined', async () => {
+    vi.stubGlobal('WebSocket', undefined);
+    try {
+      const { client, supaMod } = await loadClientsWithEnv(
+        'https://example-project.supabase.co',
+        'sb_publishable_test_key'
+      );
+      expect(client.getRuntimeMode()).toBe('supabase');
+      expect(supaMod.supabase).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('returns empty string for blank photo path and passes through http/data URLs without hitting storage', async () => {
     const { client } = await loadClientsWithEnv('', '');
     expect(await client.getSelfieSignedUrl('')).toBe('');

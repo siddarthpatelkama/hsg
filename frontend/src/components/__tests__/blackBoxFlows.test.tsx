@@ -2052,6 +2052,5 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     const auditPanel = await screen.findByTestId('immutable-audit-log-panel');
     expect(auditPanel.textContent).toContain('Approved R. Sai');
     expect(within(auditPanel).getByTestId('export-audit-csv-btn')).toBeTruthy();
-    expect(within(auditPanel).getByTestId('sync-audit-mirror-btn')).toBeTruthy();
   });
 });

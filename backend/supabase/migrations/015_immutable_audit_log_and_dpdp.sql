@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Hindustan Scouts & Guides (Telangana) Staff Attendance Portal
--- Migration 015: Immutable Governance Audit Log, Dual-DB Mirror Receipts,
---                Typed Force-Delete Cascade & DPDP Act 2023 Alignment
+-- Migration 015: Immutable Governance Audit Log, Typed Force-Delete Cascade
+--                & DPDP Act 2023 Alignment (Supabase-Only)
 -- Safe & idempotent: run once in Supabase SQL Editor.
 -- ============================================================================
 
@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS public.admin_audit_logs (
 );
 
 COMMENT ON TABLE public.admin_audit_logs IS
-  'Immutable append-only institutional governance audit trail; UPDATE/DELETE blocked by trigger and mirrored optionally to external Firestore sink.';
+  'Immutable append-only institutional governance audit trail stored in Supabase; UPDATE/DELETE blocked by trigger.';
 
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created_at
   ON public.admin_audit_logs (created_at DESC);
@@ -131,28 +131,6 @@ ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS admin_audit_logs_select_admin ON public.admin_audit_logs;
 CREATE POLICY admin_audit_logs_select_admin
   ON public.admin_audit_logs FOR SELECT
-  TO authenticated
-  USING (public.is_admin());
-
--- Separate watermark receipts table so admin_audit_logs never requires UPDATE/DELETE
-CREATE TABLE IF NOT EXISTS public.external_audit_mirror_receipts (
-  audit_log_id uuid PRIMARY KEY REFERENCES public.admin_audit_logs(id) ON DELETE CASCADE,
-  provider text NOT NULL DEFAULT 'firestore',
-  remote_ref text NULL,
-  status text NOT NULL DEFAULT 'mirrored' CHECK (status IN ('mirrored', 'failed', 'skipped')),
-  last_error text NULL,
-  mirrored_at timestamptz NOT NULL DEFAULT now()
-);
-
-REVOKE ALL ON public.external_audit_mirror_receipts FROM PUBLIC, anon;
-GRANT SELECT ON public.external_audit_mirror_receipts TO authenticated;
-GRANT ALL ON public.external_audit_mirror_receipts TO service_role;
-
-ALTER TABLE public.external_audit_mirror_receipts ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS external_audit_mirror_receipts_select_admin ON public.external_audit_mirror_receipts;
-CREATE POLICY external_audit_mirror_receipts_select_admin
-  ON public.external_audit_mirror_receipts FOR SELECT
   TO authenticated
   USING (public.is_admin());
 

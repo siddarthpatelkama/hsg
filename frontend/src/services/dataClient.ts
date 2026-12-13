@@ -7,7 +7,6 @@ import type {
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
-  AuditMirrorResult,
   AuthSession,
   CheatAlert,
   DailyTelemetrySummary,
@@ -1595,9 +1594,5 @@ export const dataClient = {
       throw toError(error, 'Failed to load immutable admin audit log.');
     }
     return (data ?? []) as AdminAuditLog[];
-  },
-
-  async triggerAuditMirror(): Promise<AuditMirrorResult> {
-    return postBackendAdminJob<AuditMirrorResult>('/api/jobs/audit-mirror', {});
   },
 };

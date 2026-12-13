@@ -201,15 +201,6 @@ export interface AdminAuditLog {
   metadata: Record<string, unknown>;
 }
 
-export interface AuditMirrorResult {
-  ok: boolean;
-  scanned: number;
-  mirrored: number;
-  failed: number;
-  skipped: number;
-  provider: 'firestore' | 'webhook' | 'none';
-}
-
 export interface Holiday {
   id: string;
   holiday_date: string; // YYYY-MM-DD

@@ -53,6 +53,11 @@ export function getEnvDiagnostics(): {
   };
 }
 
+class NoopWebSocket {
+  close(): void {}
+  send(): void {}
+}
+
 export const supabase: SupabaseClient | null = isSupabaseConfigured()
   ? createClient(rawUrl, rawAnonKey, {
       auth: {
@@ -61,5 +66,8 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured()
         detectSessionInUrl: !Capacitor.isNativePlatform(),
         flowType: 'pkce',
       },
+      ...(typeof globalThis.WebSocket === 'undefined'
+        ? { realtime: { transport: NoopWebSocket as unknown as typeof WebSocket } }
+        : {}),
     })
   : null;

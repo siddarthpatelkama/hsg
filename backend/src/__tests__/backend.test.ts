@@ -1,10 +1,5 @@
-import { generateKeyPairSync } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  buildFirestoreAuditFields,
-  mirrorRecordToExternalStore,
-} from '../externalAuditSink.js';
 import {
   computeHaversineMeters,
   getServerTimePayload,
@@ -1065,118 +1060,6 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
       }
     } finally {
       vi.unstubAllEnvs();
-    }
-  });
-
-  it('mirrors immutable audit logs to external Firestore cleanly and isolates quota/network failures without blocking primary flow', async () => {
-    const { privateKey } = generateKeyPairSync('rsa', {
-      modulusLength: 2048,
-    });
-    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-
-    const record = {
-      id: 'audit-uuid-1',
-      created_at: '2026-12-13T10:00:00.000Z',
-      actor_email: 'hindustanscoutsandguidestg@gmail.com',
-      action_type: 'school_pin_changed',
-      target_table: 'schools',
-      target_id: 'sch-1',
-      target_label: 'Sage School Medipalli',
-      summary: 'Updated geofence pin',
-    };
-
-    const fields = buildFirestoreAuditFields(record);
-    expect(fields.action_type.stringValue).toBe('school_pin_changed');
-    expect(fields.target_label.stringValue).toBe('Sage School Medipalli');
-
-    // 1. Success Firestore sync via Google Service Account JWT + Firestore REST API
-    const firestoreUrls: string[] = [];
-    const okResult = await mirrorRecordToExternalStore(record, {
-      firestoreProjectId: 'hsg-audit-proj',
-      firestoreClientEmail: 'audit-sa@hsg-audit-proj.iam.gserviceaccount.com',
-      firestorePrivateKey: pem,
-      fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
-        const u = String(input);
-        firestoreUrls.push(u);
-        if (u.includes('oauth2.googleapis.com/token')) {
-          return new Response(JSON.stringify({ access_token: 'goog-tok-1' }), {
-            status: 200,
-          });
-        }
-        return new Response(JSON.stringify({ name: 'ok' }), { status: 200 });
-      }) as unknown as typeof fetch,
-    });
-    expect(okResult).toMatchObject({
-      provider: 'firestore',
-      status: 'mirrored',
-      remoteRef: 'hsg_admin_audit_logs/audit-uuid-1',
-    });
-    expect(
-      firestoreUrls.some((u) =>
-        u.includes('firestore.googleapis.com/v1/projects/hsg-audit-proj')
-      )
-    ).toBe(true);
-
-    // 2. When Firestore returns HTTP 429 quota exceeded, sink isolates failure without throwing
-    const quotaFail = await mirrorRecordToExternalStore(record, {
-      firestoreProjectId: 'hsg-audit-proj',
-      firestoreClientEmail: 'audit-sa@hsg-audit-proj.iam.gserviceaccount.com',
-      firestorePrivateKey: pem,
-      fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
-        if (String(input).includes('oauth2.googleapis.com')) {
-          return new Response(JSON.stringify({ access_token: 'tok' }), {
-            status: 200,
-          });
-        }
-        return new Response('RESOURCE_EXHAUSTED: Quota exceeded', {
-          status: 429,
-        });
-      }) as unknown as typeof fetch,
-    });
-    expect(quotaFail.status).toBe('failed');
-    expect(quotaFail.provider).toBe('firestore');
-    expect(quotaFail.error).toContain('RESOURCE_EXHAUSTED');
-
-    // 3. Batch job /api/jobs/audit-mirror skips unconfigured sink gracefully
-    const adminSvc = createSupabaseAdminClient({
-      supabaseUrl: 'https://proj.supabase.co',
-      supabaseServiceRoleKey: 'service-key',
-      fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
-        const u = String(input);
-        if (u.includes('/rest/v1/admin_audit_logs')) {
-          return new Response(JSON.stringify([record]), { status: 200 });
-        }
-        return new Response('[]', { status: 200 });
-      }) as unknown as typeof fetch,
-    });
-
-    const appServer = createAppServer({
-      cronSecret: 'cron-123',
-      requireWebhookSecret: false,
-      requireAuthOnVerifyGeofence: false,
-      supabaseAdminClient: adminSvc,
-    });
-    await new Promise<void>((resolve) => {
-      appServer.listen(0, '127.0.0.1', () => resolve());
-    });
-    const base = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}`;
-
-    try {
-      const mirrorRes = await fetch(`${base}/api/jobs/audit-mirror`, {
-        method: 'POST',
-        headers: { 'x-cron-secret': 'cron-123' },
-      });
-      expect(mirrorRes.status).toBe(200);
-      const mirrorJson = (await mirrorRes.json()) as {
-        ok: boolean;
-        scanned: number;
-        skipped: number;
-      };
-      expect(mirrorJson).toMatchObject({ ok: true, scanned: 1, skipped: 1 });
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        appServer.close((err) => (err ? reject(err) : resolve()));
-      });
     }
   });
 });

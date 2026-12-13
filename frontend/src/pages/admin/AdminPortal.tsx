@@ -14,7 +14,6 @@ import type {
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
-  AuditMirrorResult,
   AuthSession,
   CalendarInspectMode,
   CheatAlert,
@@ -287,22 +286,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       toDate: opts.toDate,
       limit: 1000,
     });
-  };
-
-  const handleTriggerAuditMirror = async (): Promise<AuditMirrorResult> => {
-    const res = await dataClient.triggerAuditMirror();
-    showToast({
-      variant: res.provider === 'none' ? 'info' : 'success',
-      title:
-        res.provider === 'none'
-          ? 'Dual-DB Audit Mirror Notice'
-          : 'Dual-DB Audit Mirrored',
-      description:
-        res.provider === 'none'
-          ? 'External Firestore/Webhook audit sink is not configured yet.'
-          : `Mirrored ${res.mirrored} immutable log row(s) via ${res.provider} (${res.failed} queued for retry).`,
-    });
-    return res;
   };
 
   const handlePreRegister = async (input: {
@@ -632,7 +615,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onRemoveWorkingOverride={handleRemoveWorkingOverride}
             onRunTelemetryRollup={() => handleRunTelemetryRollup()}
             auditLogs={auditLogs}
-            onTriggerAuditMirror={handleTriggerAuditMirror}
             adminEmail={session.email}
             onRefresh={loadAllAdminData}
             loading={loading}
