@@ -48,6 +48,8 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
     schoolName: string;
     checkinUrl: string | null;
     checkoutUrl: string | null;
+    checkinError: string | null;
+    checkoutError: string | null;
     loading: boolean;
     error: string | null;
   } | null>(null);
@@ -96,6 +98,8 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
         schoolName: sch?.name ?? rec.school_id,
         checkinUrl: null,
         checkoutUrl: null,
+        checkinError: null,
+        checkoutError: null,
         loading: true,
         error: null,
       };
@@ -110,12 +114,26 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
           ? dataClient.resolveSelfieDisplayUrl(rec.checkout_photo_path)
           : Promise.resolve(null),
       ]);
+      const checkinError =
+        ciRes.status === 'rejected'
+          ? ciRes.reason instanceof Error
+            ? ciRes.reason.message
+            : 'Unable to load check-in photo.'
+          : null;
+      const checkoutError =
+        coRes.status === 'rejected'
+          ? coRes.reason instanceof Error
+            ? coRes.reason.message
+            : 'Unable to load check-out photo.'
+          : null;
       setPhotoModal((prev) =>
         prev
           ? {
               ...prev,
               checkinUrl: ciRes.status === 'fulfilled' ? ciRes.value : null,
               checkoutUrl: coRes.status === 'fulfilled' ? coRes.value : null,
+              checkinError,
+              checkoutError,
               loading: false,
             }
           : null
@@ -153,16 +171,24 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
             revokeBlob(blobUrl);
             return prev;
           }
-          return { ...prev, checkinUrl: blobUrl };
+          return { ...prev, checkinUrl: blobUrl, checkinError: null };
         }
         if (prev.checkoutUrl?.startsWith('blob:')) {
           revokeBlob(blobUrl);
           return prev;
         }
-        return { ...prev, checkoutUrl: blobUrl };
+        return { ...prev, checkoutUrl: blobUrl, checkoutError: null };
       });
-    } catch {
-      // Keep UI safe if photo retrieval is denied
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to load selfie image.';
+      setPhotoModal((prev) =>
+        prev
+          ? slot === 'checkin'
+            ? { ...prev, checkinUrl: null, checkinError: msg }
+            : { ...prev, checkoutUrl: null, checkoutError: msg }
+          : null
+      );
     }
   };
 
@@ -370,6 +396,17 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
                           }
                           className="aspect-[4/3] w-full rounded border border-slate-200 bg-slate-900 object-contain"
                         />
+                      ) : photoModal.checkinError ? (
+                        <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 rounded border border-red-200 bg-red-50 p-3 text-center text-[11px] text-red-700">
+                          <span>{photoModal.checkinError}</span>
+                          <button
+                            type="button"
+                            onClick={() => void openPhotoModal(photoModal.record)}
+                            className="rounded border border-red-300 bg-white px-2.5 py-1 font-semibold text-red-800 hover:bg-red-50"
+                          >
+                            Retry Photo
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex aspect-[4/3] items-center justify-center rounded border border-dashed border-slate-300 bg-white text-[11px] text-slate-400">
                           Not available
@@ -395,6 +432,17 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
                           }
                           className="aspect-[4/3] w-full rounded border border-slate-200 bg-slate-900 object-contain"
                         />
+                      ) : photoModal.checkoutError ? (
+                        <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 rounded border border-red-200 bg-red-50 p-3 text-center text-[11px] text-red-700">
+                          <span>{photoModal.checkoutError}</span>
+                          <button
+                            type="button"
+                            onClick={() => void openPhotoModal(photoModal.record)}
+                            className="rounded border border-red-300 bg-white px-2.5 py-1 font-semibold text-red-800 hover:bg-red-50"
+                          >
+                            Retry Photo
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex aspect-[4/3] items-center justify-center rounded border border-dashed border-slate-300 bg-white text-[11px] text-slate-400">
                           Not recorded yet

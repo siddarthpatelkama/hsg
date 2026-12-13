@@ -190,7 +190,11 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           </div>
         )}
 
-        {!employee ? (
+        {loadingData ? (
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-8 text-center text-xs font-medium text-slate-500 shadow-sm">
+            Loading assigned school and attendance status...
+          </div>
+        ) : !employee ? (
           <ProfileSetupCard
             session={session}
             employee={null}
@@ -255,12 +259,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               />
             )}
 
-            {loadingData ? (
-              <div className="rounded-xl border border-[#E2E8F0] bg-white p-8 text-center text-xs font-medium text-slate-500 shadow-sm">
-                Loading assigned school and attendance status...
-              </div>
-            ) : (
-              <>
                 {/* Primary Scoutmaster Actions + 3 History Buttons */}
                 <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -452,8 +450,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     onClose={() => setActiveHistory(null)}
                   />
                 )}
-              </>
-            )}
           </>
         )}
       </main>

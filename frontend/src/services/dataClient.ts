@@ -651,6 +651,10 @@ export const dataClient = {
     });
 
     if (error) {
+      await client.storage
+        .from('attendance-selfies')
+        .remove([storagePath])
+        .catch(() => {});
       return {
         success: false,
         record: null,
@@ -662,6 +666,12 @@ export const dataClient = {
     }
 
     const res = (data ?? {}) as Record<string, unknown>;
+    if (!res.success) {
+      await client.storage
+        .from('attendance-selfies')
+        .remove([storagePath])
+        .catch(() => {});
+    }
     return {
       success: Boolean(res.success),
       record: (res.record as AttendanceRecord | null) ?? null,
@@ -711,10 +721,15 @@ export const dataClient = {
     if (photoPath.startsWith('data:') || photoPath.startsWith('http')) {
       return photoPath;
     }
+    const cleanPath = photoPath
+      .trim()
+      .replace(/^\/+/, '')
+      .replace(/^attendance-selfies\//, '');
+    if (!cleanPath) return '';
     const client = requireSupabase();
     const { data, error } = await client.storage
       .from('attendance-selfies')
-      .createSignedUrl(photoPath, 600);
+      .createSignedUrl(cleanPath, 600);
     if (error) {
       throw toError(error);
     }
@@ -734,10 +749,15 @@ export const dataClient = {
     if (photoPath.startsWith('data:') || photoPath.startsWith('http')) {
       return photoPath;
     }
+    const cleanPath = photoPath
+      .trim()
+      .replace(/^\/+/, '')
+      .replace(/^attendance-selfies\//, '');
+    if (!cleanPath) return '';
     const client = requireSupabase();
     const { data, error } = await client.storage
       .from('attendance-selfies')
-      .download(photoPath);
+      .download(cleanPath);
     if (error || !data) {
       throw toError(error ?? new Error('Unable to download selfie photo.'));
     }

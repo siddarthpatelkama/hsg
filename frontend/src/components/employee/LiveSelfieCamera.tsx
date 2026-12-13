@@ -171,6 +171,9 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
     if (videoEl.srcObject !== stream) {
       videoEl.srcObject = stream;
     }
+    if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+      setVideoReady(true);
+    }
     void videoEl.play().catch(() => {
       // Autoplay handled by user gesture on button press
     });
@@ -194,6 +197,7 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
           direction:
             mode === 'user' ? CameraDirection.Front : CameraDirection.Rear,
           allowEditing: false,
+          saveToGallery: false,
         });
         if (!photo.dataUrl) {
           onTelemetry?.('camera_cancel', { reason: 'empty_native_result' });
@@ -253,7 +257,14 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
         });
 
         try {
+          const hadActiveStream = Boolean(streamRef.current);
           stopStream();
+          if (hadActiveStream) {
+            // Give Android Camera2 HAL a brief moment to release the previous lens
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 150);
+            });
+          }
           let stream: MediaStream;
           try {
             stream = await navigator.mediaDevices.getUserMedia({
@@ -452,7 +463,10 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
               autoPlay
               playsInline
               muted
+              onLoadedMetadata={() => setVideoReady(true)}
               onLoadedData={() => setVideoReady(true)}
+              onCanPlay={() => setVideoReady(true)}
+              onPlaying={() => setVideoReady(true)}
               className={`mx-auto max-h-80 w-full object-cover ${
                 facingMode === 'user' ? '-scale-x-100' : ''
               }`}

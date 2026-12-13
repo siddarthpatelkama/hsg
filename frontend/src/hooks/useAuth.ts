@@ -112,22 +112,22 @@ export function useAuth(): UseAuthResult {
     if (runtimeMode === 'supabase' && Capacitor.isNativePlatform()) {
       const handleNativeOAuthUrl = async (incomingUrl: string) => {
         if (cancelled) return;
+        const seq = ++authSeqRef.current;
         try {
-          const handled = await dataClient.handleOAuthCallbackUrl(incomingUrl);
-          if (!handled || cancelled) return;
-          const seq = ++authSeqRef.current;
           setLoading(true);
           setError(null);
+          const handled = await dataClient.handleOAuthCallbackUrl(incomingUrl);
+          if (!handled || cancelled || seq !== authSeqRef.current) return;
           const nextSession = await dataClient.getSession();
           if (cancelled || seq !== authSeqRef.current) return;
           setSession(nextSession);
           await loadSessionContext(nextSession, seq);
         } catch (err) {
-          if (!cancelled) {
+          if (!cancelled && seq === authSeqRef.current) {
             setError(getErrorMessage(err, 'Google Sign-In callback failed.'));
           }
         } finally {
-          if (!cancelled) {
+          if (!cancelled && seq === authSeqRef.current) {
             setLoading(false);
           }
         }

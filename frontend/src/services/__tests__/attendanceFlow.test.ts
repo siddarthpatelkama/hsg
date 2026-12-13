@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 async function loadClientsWithEnv(url: string, anonKey: string) {
@@ -329,5 +331,124 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(signed).toBe(
       'https://example-project.supabase.co/storage/v1/object/sign/attendance-selfies/u1/2026-12-13_checkin.jpg?token=tok'
     );
+  });
+
+  it('normalizes leading slashes and redundant bucket prefix before signedUrl and download', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+    const createSignedUrl = vi.fn(async (path: string) => ({
+      data: { signedUrl: `/storage/v1/object/sign/attendance-selfies/${path}?t=1` },
+      error: null,
+    }));
+    const download = vi.fn(async () => ({
+      data: new Blob(['ok'], { type: 'image/jpeg' }),
+      error: null,
+    }));
+    vi.spyOn(supa.storage, 'from').mockImplementation(
+      () => ({ createSignedUrl, download }) as never
+    );
+
+    await client.getSelfieSignedUrl('/attendance-selfies/u1/2026-12-13/ci.jpg');
+    expect(createSignedUrl).toHaveBeenCalledWith('u1/2026-12-13/ci.jpg', 600);
+
+    const createObjMock = vi.fn(() => 'blob:test');
+    const urlCtor = URL as unknown as {
+      createObjectURL?: (b: Blob) => string;
+    };
+    const prevCreateObj = urlCtor.createObjectURL;
+    urlCtor.createObjectURL = createObjMock;
+    try {
+      await client.downloadSelfieObjectUrl(
+        '/attendance-selfies/u1/2026-12-13/co.jpg'
+      );
+      expect(download).toHaveBeenCalledWith('u1/2026-12-13/co.jpg');
+      expect(createObjMock).toHaveBeenCalled();
+    } finally {
+      urlCtor.createObjectURL = prevCreateObj;
+    }
+  });
+
+  it('removes uploaded selfie object if submit_attendance_action RPC rejects attendance', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+    vi.spyOn(supa.auth, 'getUser').mockResolvedValue({
+      data: { user: { id: 'uid-99', email: 'staff@example.org' } },
+      error: null,
+    } as never);
+
+    const removeSpy = vi.fn(async (_paths: string[]) => ({
+      data: [],
+      error: null,
+    }));
+    vi.spyOn(supa.storage, 'from').mockImplementation(
+      () =>
+        ({
+          upload: async () => ({ data: { path: 'ok' }, error: null }),
+          remove: removeSpy,
+        }) as never
+    );
+    vi.spyOn(supa, 'rpc').mockResolvedValue({
+      data: {
+        success: false,
+        record: null,
+        distance_meters: 450,
+        geofence_status: 'blocked',
+        error: 'Outside 200 m strict geofence',
+        alert_triggered: true,
+      },
+      error: null,
+    } as never);
+
+    const res = await client.submitAttendanceAction({
+      action: 'checkin',
+      schoolId: 'sch-hq',
+      attendanceType: 'full_day',
+      lat: 17.408,
+      lng: 78.5144,
+      accuracy: 10,
+      isMockGps: false,
+      photoDataUrlOrBlob: new Blob([new Uint8Array(400)], { type: 'image/jpeg' }),
+    });
+
+    expect(res.success).toBe(false);
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    const removedPaths = removeSpy.mock.calls[0]?.[0];
+    expect(removedPaths?.[0]).toMatch(/^uid-99\/\d{4}-\d{2}-\d{2}\/checkin-/);
+  });
+
+  it('SQL migrations preserve required RPCs, designations, cascades, storage RLS, and zero demo artifacts', () => {
+    const migDir = resolve(__dirname, '../../../../backend/supabase/migrations');
+    const sql1 = readFileSync(resolve(migDir, '001_schema_and_rls.sql'), 'utf8');
+    const sql2 = readFileSync(resolve(migDir, '002_rpc_anti_cheat.sql'), 'utf8');
+    const sql3 = readFileSync(resolve(migDir, '003_seed_schools_and_admin.sql'), 'utf8');
+    const sql4 = readFileSync(resolve(migDir, '004_allow_school_delete_cascade.sql'), 'utf8');
+    const sql5 = readFileSync(resolve(migDir, '005_fix_selfie_storage_policy.sql'), 'utf8');
+
+    expect(sql1).toContain('public.is_admin()');
+    for (const role of [
+      'Scout Master',
+      'Guide Captain',
+      'DOC Assistant',
+      'DOC',
+      'State Organizing Commissioner',
+      'State Secretary',
+    ]) {
+      expect(sql1).toContain(`'${role}'`);
+      expect(sql2).toContain(`'${role}'`);
+    }
+    expect(sql1).not.toMatch(/\bis_demo\b/i);
+    expect(sql2).toContain('CREATE OR REPLACE FUNCTION public.submit_attendance_action');
+    expect(sql3).toContain('hindustanscoutsandguidestg@gmail.com');
+    expect(sql3).toContain('snehith.hindhustanscouts@gmail.com');
+    expect(sql3).toContain('www.hindustanscoutsandguidestg@gmail.com');
+    expect(sql4).toContain('ON DELETE CASCADE');
+    expect(sql5).toContain('attendance_selfies_select_own_or_admin');
+    expect(sql5).toContain('attendance_selfies_insert_own_folder');
   });
 });

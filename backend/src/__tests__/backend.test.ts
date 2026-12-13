@@ -491,4 +491,47 @@ describe('createAppServer HTTP endpoints', () => {
     expect(coarseOut.geofenceStatus).toBe('blocked');
     expect(coarseOut.alertType).toBe('unusual_accuracy');
   });
+
+  it('enforces 200 m boundary precision, OPTIONS CORS preflight, and 1 MiB body limit cleanly', async () => {
+    const corsRes = await fetch(`${baseUrl}/api/verify-geofence`, {
+      method: 'OPTIONS',
+    });
+    expect(corsRes.status).toBe(204);
+    expect(corsRes.headers.get('access-control-allow-methods')).toContain('POST');
+
+    const exactInside = verifyGeofencePayload({
+      lat: 17.40539,
+      lng: HQ_LNG,
+      accuracy: 150,
+      isMockGps: false,
+      schoolLat: HQ_LAT,
+      schoolLng: HQ_LNG,
+      radiusMeters: 200,
+      geofenceMode: 'strict',
+    });
+    expect(exactInside.distanceMeters).toBeLessThanOrEqual(200);
+    expect(exactInside.allowedToSubmit).toBe(true);
+
+    const slightlyOutside = verifyGeofencePayload({
+      lat: 17.40541,
+      lng: HQ_LNG,
+      accuracy: 10,
+      isMockGps: false,
+      schoolLat: HQ_LAT,
+      schoolLng: HQ_LNG,
+      radiusMeters: 200,
+      geofenceMode: 'strict',
+    });
+    expect(slightlyOutside.distanceMeters).toBeGreaterThan(200);
+    expect(slightlyOutside.allowedToSubmit).toBe(false);
+
+    const oversized = await fetch(`${baseUrl}/api/verify-geofence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pad: 'x'.repeat(1_050_000) }),
+    });
+    expect(oversized.status).toBe(400);
+    const oversizedJson = (await oversized.json()) as Record<string, unknown>;
+    expect(String(oversizedJson.error)).toMatch(/1 MiB/i);
+  });
 });

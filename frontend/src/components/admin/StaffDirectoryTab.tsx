@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Edit3,
@@ -91,6 +91,16 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
   );
   const [savingConfig, setSavingConfig] = useState(false);
   const [configNotice, setConfigNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOnboardingMode(appConfig.onboarding_mode);
+    setAllowFieldEdit(appConfig.allow_field_profile_edit);
+    setDefaultRadius(appConfig.default_geofence_radius_m);
+  }, [
+    appConfig.allow_field_profile_edit,
+    appConfig.default_geofence_radius_m,
+    appConfig.onboarding_mode,
+  ]);
 
   // Pre-register form
   const [email, setEmail] = useState('');

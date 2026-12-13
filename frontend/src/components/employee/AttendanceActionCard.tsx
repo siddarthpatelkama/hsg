@@ -144,6 +144,8 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
     () => schools.find((s) => s.id === selectedSchoolId) ?? schools[0] ?? null,
     [schools, selectedSchoolId]
   );
+  const selectedSchoolIdRef = useRef<string | null>(selectedSchool?.id ?? null);
+  selectedSchoolIdRef.current = selectedSchool?.id ?? null;
 
   const isCompletedToday = Boolean(
     todayRecord?.checkin_at && todayRecord?.checkout_at
@@ -179,7 +181,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
           status: result.status,
           provider: result.provider,
           flags: result.flags,
-          school_id: selectedSchool?.id ?? null,
+          school_id: selectedSchoolIdRef.current,
         },
         {
           lat: result.lat,
@@ -190,7 +192,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
     } finally {
       setAcquiringGps(false);
     }
-  }, [isCompletedToday, onTrackEvent, selectedSchool?.id]);
+  }, [isCompletedToday, onTrackEvent]);
 
   useEffect(() => {
     if (!isCompletedToday) {

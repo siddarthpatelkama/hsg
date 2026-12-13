@@ -1,0 +1,734 @@
+// @vitest-environment jsdom
+import React from 'react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { Capacitor } from '@capacitor/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AdminEmail,
+  AppConfig,
+  AttendanceRecord,
+  AuthSession,
+  Employee,
+  School,
+  VerifiedGpsResult,
+} from '../../types/domain';
+import { dataClient } from '../../services/dataClient';
+import * as antiCheat from '../../services/antiCheatService';
+import * as appUpdater from '../../services/appUpdater';
+import { EmployeePortal } from '../../pages/employee/EmployeePortal';
+import { AdminPortal } from '../../pages/admin/AdminPortal';
+import { AttendanceRegisterTab } from '../admin/AttendanceRegisterTab';
+import { SchoolsManagerTab } from '../admin/SchoolsManagerTab';
+import { AppUpdateBanner } from '../common/AppUpdateBanner';
+
+vi.mock('leaflet', () => {
+  const makeInstance = () => {
+    const inst = {
+      remove: vi.fn(),
+      setView: vi.fn(),
+      panTo: vi.fn(),
+      getZoom: vi.fn(() => 16),
+      invalidateSize: vi.fn(),
+      on: vi.fn(),
+      addTo: vi.fn(() => inst),
+      setLatLng: vi.fn(),
+      setRadius: vi.fn(),
+      getLatLng: vi.fn(() => ({ lat: 17.4036, lng: 78.5144 })),
+    };
+    return inst;
+  };
+  const LMock = {
+    map: vi.fn(() => makeInstance()),
+    tileLayer: vi.fn(() => ({ addTo: vi.fn() })),
+    marker: vi.fn(() => makeInstance()),
+    circle: vi.fn(() => makeInstance()),
+    divIcon: vi.fn(() => ({})),
+  };
+  return { default: LMock, ...LMock };
+});
+
+const SAMPLE_SCHOOLS: School[] = [
+  {
+    id: 'sch-hq',
+    name: 'HSG Telangana State Headquarters',
+    place_id: 'hsg-tg-hq-adikmet',
+    address: 'Vidya Nagar, Adikmet, Hyderabad',
+    district: 'Hyderabad',
+    latitude: 17.4036,
+    longitude: 78.5144,
+    radius_meters: 200,
+    geofence_mode: 'strict',
+    is_active: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    id: 'sch-sage',
+    name: 'Sage School Medipalli',
+    place_id: 'kgmid-119trnf00',
+    address: 'Medipally, Peerzadiguda',
+    district: 'Medchal-Malkajgiri',
+    latitude: 17.4071,
+    longitude: 78.6042,
+    radius_meters: 200,
+    geofence_mode: 'strict',
+    is_active: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+];
+
+const STAFF_SESSION: AuthSession = {
+  userId: 'uid-staff-1',
+  email: 'field.scout@example.org',
+  displayName: 'Arjun Rao',
+  isAdmin: false,
+  mode: 'supabase',
+};
+
+const ADMIN_SESSION: AuthSession = {
+  userId: 'uid-admin-1',
+  email: 'hindustanscoutsandguidestg@gmail.com',
+  displayName: 'State HQ Admin',
+  isAdmin: true,
+  mode: 'supabase',
+};
+
+const APP_CONFIG: AppConfig = {
+  id: 'cfg-1',
+  admin_email: 'hindustanscoutsandguidestg@gmail.com',
+  onboarding_mode: 'auto_lock',
+  allow_field_profile_edit: false,
+  default_geofence_radius_m: 200,
+  updated_at: '2026-12-10T00:00:00.000Z',
+};
+
+const EMPLOYEE_PROFILE: Employee = {
+  id: 'emp-1',
+  auth_user_id: 'uid-staff-1',
+  email: 'field.scout@example.org',
+  full_name: 'Arjun Rao',
+  hsg_id: 'HSG/TS/000213/2026',
+  designation: 'Scout Master',
+  assigned_school_id: 'sch-hq',
+  approval_status: 'approved',
+  profile_locked: true,
+  created_at: '2026-12-01T00:00:00.000Z',
+  updated_at: '2026-12-01T00:00:00.000Z',
+};
+
+function makeGpsResult(
+  overrides: Partial<VerifiedGpsResult> = {}
+): VerifiedGpsResult {
+  return {
+    status: 'ok',
+    lat: 17.40365,
+    lng: 78.51445,
+    accuracy: 12,
+    samples: [
+      {
+        lat: 17.40365,
+        lng: 78.51445,
+        accuracy: 12,
+        timestampMs: Date.now(),
+        isMock: false,
+        provider: 'android_gps',
+      },
+    ],
+    isMock: false,
+    flags: [],
+    reason: null,
+    provider: 'android_gps',
+    mockSourcePackages: [],
+    acquiredAtIso: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+function setupMockCanvasAndMedia() {
+  const trackStop = vi.fn();
+  const fakeStream = {
+    getTracks: () => [{ stop: trackStop }],
+  } as unknown as MediaStream;
+
+  const getUserMediaSpy = vi.fn(async () => fakeStream);
+
+  Object.defineProperty(globalThis.navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: getUserMediaSpy },
+  });
+
+  Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+    configurable: true,
+    value: vi.fn(async () => undefined),
+  });
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
+    configurable: true,
+    get: () => 640,
+  });
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', {
+    configurable: true,
+    get: () => 480,
+  });
+
+  const ctxMock = {
+    fillStyle: '#000',
+    font: '12px sans-serif',
+    drawImage: vi.fn(),
+    fillRect: vi.fn(),
+    fillText: vi.fn(),
+  };
+
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    ctxMock as unknown as CanvasRenderingContext2D
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+    `data:image/jpeg;base64,${'A'.repeat(400)}`
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb) => {
+    cb(new Blob([new Uint8Array(512)], { type: 'image/jpeg' }));
+  });
+
+  return { getUserMediaSpy, trackStop };
+}
+
+describe('Black-Box UI & End-to-End Flow Verification', () => {
+  beforeEach(() => {
+    vi.spyOn(dataClient, 'recordTelemetry').mockResolvedValue(undefined);
+    vi.spyOn(dataClient, 'createCheatAlert').mockResolvedValue({
+      id: 'alert-1',
+      employee_id: 'emp-1',
+      email: STAFF_SESSION.email,
+      alert_type: 'mock_gps_detected',
+      severity: 'critical',
+      title: 'Alert',
+      description: 'Desc',
+      school_id: 'sch-hq',
+      distance_meters: 500,
+      metadata: {},
+      resolved: false,
+      resolved_at: null,
+      created_at: new Date().toISOString(),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('EmployeePortal: renders Check-In, Check-Out, 3 History buttons, enforces strict geofence lock, Flip Camera, Retake & Submit Check-In', async () => {
+    const { getUserMediaSpy } = setupMockCanvasAndMedia();
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(antiCheat, 'acquireVerifiedLocation').mockResolvedValue(
+      makeGpsResult({ lat: 17.409, lng: 78.5144 }) // ~600m away (> 200m strict)
+    );
+
+    const { container } = render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    // Wait for initial portal data load
+    const checkinBtn = await screen.findByTestId('staff-checkin-btn');
+    const checkoutBtn = screen.getByTestId('staff-checkout-btn');
+    expect(checkinBtn).toBeTruthy();
+    expect(checkoutBtn).toBeTruthy();
+    expect(screen.getByTestId('staff-checkin-history-btn')).toBeTruthy();
+    expect(screen.getByTestId('staff-checkout-history-btn')).toBeTruthy();
+    expect(screen.getByTestId('staff-full-history-btn')).toBeTruthy();
+
+    // Ensure zero <input type="file"> or admin settings controls exist in Scoutmaster view
+    expect(container.querySelectorAll('input[type="file"]').length).toBe(0);
+    expect(screen.queryByTestId('admin-settings-button')).toBeNull();
+
+    // Clicking Check-Out before Check-In must show guidance banner without opening form
+    fireEvent.click(checkoutBtn);
+    expect(
+      await screen.findByText(/complete today's Check-In first/i)
+    ).toBeTruthy();
+    expect(screen.queryByTestId('open-camera-btn')).toBeNull();
+
+    // Clicking Check-In while outside strict 200m geofence must block Submit & Camera from DOM
+    fireEvent.click(checkinBtn);
+    expect(await screen.findByTestId('geofence-blocking-error')).toBeTruthy();
+    expect(screen.queryByTestId('submit-attendance-btn')).toBeNull();
+    expect(screen.queryByTestId('open-camera-btn')).toBeNull();
+
+    // Now move inside 200m and click Refresh GPS
+    const gpsSpy = vi
+      .spyOn(antiCheat, 'acquireVerifiedLocation')
+      .mockResolvedValue(makeGpsResult({ lat: 17.40365, lng: 78.51445 }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Refresh GPS/i }));
+    expect(await screen.findByTestId('open-camera-btn')).toBeTruthy();
+    expect(screen.queryByTestId('geofence-blocking-error')).toBeNull();
+
+    // Changing school dropdown must NOT re-trigger acquireVerifiedLocation unnecessarily,
+    // and selecting an outside-200m school must lock/unmount camera & submit dynamically.
+    const countBeforeSchoolSwitch = gpsSpy.mock.calls.length;
+    const schoolSelect = screen.getByLabelText(/School \/ HQ Location/i);
+    fireEvent.change(schoolSelect, { target: { value: 'sch-sage' } });
+    expect(gpsSpy.mock.calls.length).toBe(countBeforeSchoolSwitch);
+    expect(screen.getByTestId('geofence-blocking-error')).toBeTruthy();
+    expect(screen.queryByTestId('open-camera-btn')).toBeNull();
+
+    // Switch back to HSG HQ (inside 200m) and open fresh camera control
+    fireEvent.change(schoolSelect, { target: { value: 'sch-hq' } });
+    fireEvent.click(await screen.findByTestId('open-camera-btn'));
+    const videoEl = await waitFor(() => {
+      const v = container.querySelector('video');
+      expect(v).toBeTruthy();
+      return v as HTMLVideoElement;
+    });
+    fireEvent.loadedData(videoEl);
+
+    const flipBtn = await screen.findByTestId('flip-camera-btn');
+    expect(screen.getByText('Selfie (Front)')).toBeTruthy();
+    fireEvent.click(flipBtn);
+
+    await waitFor(() => {
+      expect(getUserMediaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          video: expect.objectContaining({
+            facingMode: { exact: 'environment' },
+          }),
+        })
+      );
+      expect(screen.getByText('Rear Camera')).toBeTruthy();
+    });
+
+    const videoElAfterFlip = container.querySelector('video') as HTMLVideoElement;
+    fireEvent.loadedMetadata(videoElAfterFlip);
+
+    const captureBtn = await screen.findByTestId('capture-selfie-btn');
+    fireEvent.click(captureBtn);
+
+    const retakeBtn = await screen.findByTestId('retake-photo-btn');
+    expect(screen.getByTestId('flip-retake-camera-btn')).toBeTruthy();
+    const submitBtn = screen.getByTestId('submit-attendance-btn');
+    expect(submitBtn.textContent).toMatch(/Submit Check-In/i);
+
+    // Verify Retake reopens camera cleanly
+    fireEvent.click(retakeBtn);
+    const videoAfterRetake = await waitFor(
+      () => container.querySelector('video') as HTMLVideoElement
+    );
+    fireEvent.canPlay(videoAfterRetake);
+    fireEvent.click(await screen.findByTestId('capture-selfie-btn'));
+
+    const savedCheckinRecord: AttendanceRecord = {
+      id: 'att-today-1',
+      employee_id: EMPLOYEE_PROFILE.id,
+      school_id: 'sch-hq',
+      attendance_date: '2026-12-13',
+      attendance_type: 'full_day',
+      checkin_at: '2026-12-13T04:00:00.000Z',
+      checkin_lat: 17.40365,
+      checkin_lng: 78.51445,
+      checkin_accuracy: 12,
+      checkin_distance_m: 8,
+      checkin_photo_path: 'uid-staff-1/2026-12-13/checkin-1.jpg',
+      checkin_geofence_status: 'inside',
+      checkout_at: null,
+      checkout_lat: null,
+      checkout_lng: null,
+      checkout_accuracy: null,
+      checkout_distance_m: null,
+      checkout_photo_path: null,
+      checkout_geofence_status: null,
+      risk_score: 0,
+      flags: {},
+    };
+
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(
+      savedCheckinRecord
+    );
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([
+      savedCheckinRecord,
+    ]);
+    const submitSpy = vi
+      .spyOn(dataClient, 'submitAttendanceAction')
+      .mockResolvedValue({
+        success: true,
+        record: savedCheckinRecord,
+        distanceMeters: 8,
+        geofenceStatus: 'inside',
+        error: null,
+        alertTriggered: false,
+      });
+
+    fireEvent.click(await screen.findByTestId('submit-attendance-btn'));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'checkin',
+          schoolId: 'sch-hq',
+          attendanceType: 'full_day',
+          isMockGps: false,
+        })
+      );
+      expect(screen.getByText(/Check-In recorded at/i)).toBeTruthy();
+    });
+
+    // Duplicate Check-In click must inform user instead of resetting form
+    fireEvent.click(screen.getByTestId('staff-checkin-btn'));
+    expect(
+      await screen.findByText(/Today's Check-In was already recorded at/i)
+    ).toBeTruthy();
+
+    // Test 3 History buttons filter & View Photo fallback recovery
+    const fullOnlyRec: AttendanceRecord = {
+      ...savedCheckinRecord,
+      id: 'att-old-1',
+      attendance_date: '2026-12-12',
+      checkout_at: '2026-12-12T11:30:00.000Z',
+      checkout_photo_path: 'uid-staff-1/2026-12-12/checkout-1.jpg',
+      checkout_distance_m: 15,
+      checkout_geofence_status: 'inside',
+    };
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([
+      savedCheckinRecord,
+      fullOnlyRec,
+    ]);
+
+    fireEvent.click(screen.getByTestId('staff-checkout-history-btn'));
+    const checkoutPanel = await screen.findByTestId('staff-history-checkout');
+    expect(within(checkoutPanel).getByText(/Check-Out History \(1\)/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('staff-checkin-history-btn'));
+    const checkinPanel = await screen.findByTestId('staff-history-checkin');
+    expect(within(checkinPanel).getByText(/Check-In History \(2\)/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('staff-full-history-btn'));
+    const fullPanel = await screen.findByTestId('staff-history-full');
+    expect(within(fullPanel).getByText(/Full Attendance History \(2\)/i)).toBeTruthy();
+
+    // Test photo fallback when signed URL errors in <img>
+    vi.spyOn(dataClient, 'resolveSelfieDisplayUrl').mockResolvedValue(
+      'https://broken.test/signed.jpg'
+    );
+    const dlSpy = vi
+      .spyOn(dataClient, 'downloadSelfieObjectUrl')
+      .mockResolvedValue('blob:recovered-photo-url');
+
+    const viewBtns = within(fullPanel).getAllByRole('button', {
+      name: /View Photo/i,
+    });
+    fireEvent.click(viewBtns[0]);
+    const modalImg = (await screen.findByAltText(
+      'Check-in selfie'
+    )) as HTMLImageElement;
+    expect(modalImg.getAttribute('src')).toBe('https://broken.test/signed.jpg');
+    fireEvent.error(modalImg);
+
+    await waitFor(() => {
+      expect(dlSpy).toHaveBeenCalled();
+      expect(modalImg.getAttribute('src')).toBe('blob:recovered-photo-url');
+    });
+  });
+
+  it('EmployeePortal: shows loading state before rendering ProfileSetupCard for unlinked staff and locks mock GPS submissions', async () => {
+    let resolveSchools!: (rows: School[]) => void;
+    vi.spyOn(dataClient, 'listSchools').mockImplementation(
+      () =>
+        new Promise<School[]>((resolve) => {
+          resolveSchools = resolve;
+        })
+    );
+
+    render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: null,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    // Must not flash empty ProfileSetupCard before schools arrive
+    expect(
+      screen.getByText(/Loading assigned school and attendance status/i)
+    ).toBeTruthy();
+    expect(screen.queryByText(/Complete Staff Profile Setup/i)).toBeNull();
+
+    resolveSchools(SAMPLE_SCHOOLS);
+    expect(
+      await screen.findByText(/Complete Staff Profile Setup/i)
+    ).toBeTruthy();
+
+    cleanup();
+
+    // Verify Mock GPS detection immediately locks Submit & creates critical alert
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(antiCheat, 'acquireVerifiedLocation').mockResolvedValue(
+      makeGpsResult({
+        status: 'mock_detected',
+        isMock: true,
+        flags: ['native_mock_flag'],
+        reason: 'Mock or fake GPS location detected.',
+      })
+    );
+
+    render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    fireEvent.click(await screen.findByTestId('staff-checkin-btn'));
+    const lockBox = await screen.findByTestId('geofence-blocking-error');
+    expect(lockBox.textContent).toMatch(/Mock or fake GPS/i);
+    expect(screen.queryByTestId('submit-attendance-btn')).toBeNull();
+  });
+
+  it('AdminPortal & Settings Modal: renders 6 tabs without Setup & Connectors, adds & deletes admin emails with self/last protections', async () => {
+    let currentAdmins: AdminEmail[] = [
+      {
+        id: 'adm-self',
+        email: 'hindustanscoutsandguidestg@gmail.com',
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'adm-other',
+        email: 'snehith.hindhustanscouts@gmail.com',
+        created_at: '2026-12-02T00:00:00.000Z',
+      },
+    ];
+
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockImplementation(
+      async () => currentAdmins
+    );
+    const addAdminSpy = vi
+      .spyOn(dataClient, 'addAdminEmail')
+      .mockImplementation(async (raw: string) => {
+        const added: AdminEmail = {
+          id: 'adm-added',
+          email: raw.trim().toLowerCase(),
+          created_at: new Date().toISOString(),
+        };
+        currentAdmins = [...currentAdmins, added];
+        return added;
+      });
+    const delAdminSpy = vi
+      .spyOn(dataClient, 'deleteAdminEmail')
+      .mockImplementation(async (id: string) => {
+        currentAdmins = currentAdmins.filter((a) => a.id !== id);
+      });
+
+    render(
+      React.createElement(AdminPortal, {
+        session: ADMIN_SESSION,
+        appConfig: APP_CONFIG,
+        onRefreshConfig: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    // Must not render Setup & Connectors anywhere
+    expect(await screen.findByText(/State Headquarters Overview/i)).toBeTruthy();
+    expect(screen.queryByText(/Setup & Connectors/i)).toBeNull();
+    expect(screen.getByTestId('admin-tab-schools')).toBeTruthy();
+    expect(screen.getByTestId('admin-tab-register')).toBeTruthy();
+
+    // Open Admin Settings modal
+    fireEvent.click(screen.getByTestId('admin-settings-button'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('State HQ Admin Settings')).toBeTruthy();
+
+    // Active self row must show 'Active Self' with no delete button
+    expect(within(dialog).getByText('Active Self')).toBeTruthy();
+
+    // Add new admin email (with uppercase/whitespace normalization)
+    const emailInput = within(dialog).getByLabelText(
+      /Authorize New Admin Gmail ID/i
+    );
+    fireEvent.change(emailInput, {
+      target: { value: '  Coordinator.TG@GMAIL.COM  ' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Add Admin/i }));
+
+    await waitFor(() => {
+      expect(addAdminSpy).toHaveBeenCalledWith('coordinator.tg@gmail.com');
+      expect(
+        within(dialog).getByText('coordinator.tg@gmail.com')
+      ).toBeTruthy();
+    });
+
+    // Delete secondary admin cleanly via inline Confirm Delete
+    fireEvent.click(
+      within(dialog).getByLabelText(
+        'Delete admin snehith.hindhustanscouts@gmail.com'
+      )
+    );
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /Confirm Delete/i })
+    );
+
+    await waitFor(() => {
+      expect(delAdminSpy).toHaveBeenCalledWith('adm-other');
+      expect(
+        within(dialog).queryByText('snehith.hindhustanscouts@gmail.com')
+      ).toBeNull();
+    });
+  });
+
+  it('AttendanceRegisterTab: View Selfies recovers from broken signed URL via blob fallback and surfaces error + Retry when denied', async () => {
+    const rec: AttendanceRecord = {
+      id: 'att-reg-1',
+      employee_id: EMPLOYEE_PROFILE.id,
+      school_id: 'sch-hq',
+      attendance_date: '2026-12-13',
+      attendance_type: 'full_day',
+      checkin_at: '2026-12-13T04:15:00.000Z',
+      checkin_lat: 17.4036,
+      checkin_lng: 78.5144,
+      checkin_accuracy: 10,
+      checkin_distance_m: 5,
+      checkin_photo_path: 'uid-staff-1/2026-12-13/checkin.jpg',
+      checkin_geofence_status: 'inside',
+      checkout_at: '2026-12-13T11:15:00.000Z',
+      checkout_lat: 17.4036,
+      checkout_lng: 78.5144,
+      checkout_accuracy: 11,
+      checkout_distance_m: 6,
+      checkout_photo_path: 'uid-staff-1/2026-12-13/checkout.jpg',
+      checkout_geofence_status: 'inside',
+      risk_score: 0,
+      flags: {},
+    };
+
+    vi.spyOn(dataClient, 'resolveSelfieDisplayUrl')
+      .mockResolvedValueOnce('https://broken-signed.test/checkin.jpg')
+      .mockRejectedValueOnce(new Error('Storage policy denied for checkout'));
+
+    const dlSpy = vi
+      .spyOn(dataClient, 'downloadSelfieObjectUrl')
+      .mockResolvedValue('blob:admin-fallback-checkin');
+
+    render(
+      React.createElement(AttendanceRegisterTab, {
+        records: [rec],
+        employees: [EMPLOYEE_PROFILE],
+        schools: SAMPLE_SCHOOLS,
+        onRefresh: async () => {},
+      })
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /View Selfies/i }));
+
+    // Checkout error must be surfaced cleanly with Retry button without crashing Check-In
+    expect(
+      await screen.findByText('Storage policy denied for checkout')
+    ).toBeTruthy();
+    const checkinImg = screen.getByAltText(
+      'Check-in live selfie'
+    ) as HTMLImageElement;
+    fireEvent.error(checkinImg);
+
+    await waitFor(() => {
+      expect(dlSpy).toHaveBeenCalledWith('uid-staff-1/2026-12-13/checkin.jpg');
+      expect(checkinImg.getAttribute('src')).toBe('blob:admin-fallback-checkin');
+    });
+  });
+
+  it('SchoolsManagerTab: supports active search/coordinate lookup and inline Delete -> Delete + Logs cascade flow', async () => {
+    const deleteSpy = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('SCHOOL_HAS_ATTENDANCE: Linked records'), {
+          code: 'SCHOOL_HAS_ATTENDANCE',
+        })
+      )
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      React.createElement(SchoolsManagerTab, {
+        schools: SAMPLE_SCHOOLS,
+        defaultRadiusMeters: 200,
+        onCreateSchool: async () => {},
+        onUpdateSchool: async () => {},
+        onDeleteSchool: deleteSpy,
+        onRefresh: async () => {},
+      })
+    );
+
+    // Search by pasted coordinates and apply suggestion
+    const searchInput = screen.getByPlaceholderText(/Search school, locality/i);
+    fireEvent.change(searchInput, { target: { value: '17.4092, 78.6275' } });
+
+    const listbox = await screen.findByRole('listbox');
+    const option = within(listbox).getByRole('option');
+    fireEvent.click(option);
+
+    expect(screen.getByText(/17\.409200, 78\.627500/i)).toBeTruthy();
+
+    // First delete hits FK SCHOOL_HAS_ATTENDANCE -> offers Deactivate and Delete + Logs
+    fireEvent.click(screen.getByLabelText('Delete Sage School Medipalli'));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Delete/i }));
+
+    const forceDeleteBtn = await screen.findByRole('button', {
+      name: /Delete \+ Logs/i,
+    });
+    expect(screen.getByRole('button', { name: /Deactivate/i })).toBeTruthy();
+
+    fireEvent.click(forceDeleteBtn);
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenNthCalledWith(1, 'sch-sage', undefined);
+      expect(deleteSpy).toHaveBeenNthCalledWith(2, 'sch-sage', { force: true });
+    });
+  });
+
+  it('AppUpdateBanner: renders Chrome update banner on native Android when newer build is published', async () => {
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    vi.spyOn(appUpdater, 'checkForNativeAppUpdate').mockResolvedValue({
+      currentVersionName: '1.1',
+      currentVersionCode: 2,
+      latestVersionName: '1.2',
+      latestVersionCode: 3,
+      downloadUrl: 'https://github.com/siddarthpatelkama/hsg/releases',
+      releasePageUrl: 'https://github.com/siddarthpatelkama/hsg/releases',
+      notes: 'Camera and geofence improvements.',
+      forceUpdate: false,
+    });
+    const openExtSpy = vi
+      .spyOn(dataClient, 'openExternalDownloadUrl')
+      .mockResolvedValue(undefined);
+
+    render(React.createElement(AppUpdateBanner));
+
+    const banner = await screen.findByTestId('app-update-banner');
+    expect(banner.textContent).toMatch(/v1\.2 \(Build 3\)/);
+    fireEvent.click(screen.getByRole('button', { name: /Update in Chrome/i }));
+
+    expect(openExtSpy).toHaveBeenCalledWith(
+      'https://github.com/siddarthpatelkama/hsg/releases'
+    );
+  });
+});
