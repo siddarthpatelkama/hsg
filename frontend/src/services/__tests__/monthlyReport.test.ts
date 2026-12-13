@@ -12,6 +12,7 @@ import {
   escapeCsvCell,
   exportDailyRegisterCsv,
   exportMonthlyReportCsv,
+  formatIstDateTime,
   isCheckinAfterCutoff,
 } from '../monthlyReport';
 
@@ -331,5 +332,13 @@ describe('CSV escaping and exports', () => {
     expect(lines[0]).toContain('Month,HSG ID,Full Name');
     expect(lines[1]).toContain('2025-01,HSG-TG-1002,\'+Anitha');
     expect(lines[1]).toContain('2025-01-10; 2025-01-20');
+  });
+
+  it('formats IST timestamps strictly in 12-hour AM/PM clock format', () => {
+    const afternoon = formatIstDateTime('2026-12-13T09:46:30.000Z'); // 15:16:30 IST
+    expect(afternoon).toMatch(/13\/12\/2026/);
+    expect(afternoon).toMatch(/03:16:30\s*pm/i);
+    expect(afternoon).not.toContain('15:16:30');
+    expect(formatIstDateTime(null)).toBe('');
   });
 });

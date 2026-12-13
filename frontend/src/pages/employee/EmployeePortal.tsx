@@ -10,7 +10,10 @@ import {
 } from 'lucide-react';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 import { StatusBadge } from '../../components/common/StatusBadge';
-import { AttendanceActionCard } from '../../components/employee/AttendanceActionCard';
+import {
+  AttendanceActionCard,
+  type AttendanceActionDraft,
+} from '../../components/employee/AttendanceActionCard';
 import { ProfileSetupCard } from '../../components/employee/ProfileSetupCard';
 import {
   StaffHistoryPanel,
@@ -18,7 +21,10 @@ import {
 } from '../../components/employee/StaffHistoryPanel';
 import { useAppTelemetry } from '../../hooks/useAppTelemetry';
 import { dataClient } from '../../services/dataClient';
-import { formatIstDateTime } from '../../services/monthlyReport';
+import {
+  formatIstDateTime,
+  getIstDateString,
+} from '../../services/monthlyReport';
 import type {
   AppConfig,
   AttendanceActionType,
@@ -37,6 +43,50 @@ export interface EmployeePortalProps {
   onSignOut: () => void;
 }
 
+interface EmployeeSessionDraftState {
+  activeAction: AttendanceActionType | null;
+  drafts: Partial<Record<AttendanceActionType, AttendanceActionDraft>>;
+}
+
+function readEmployeeSessionDraft(
+  storageKey: string
+): EmployeeSessionDraftState {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) {
+      return { activeAction: null, drafts: {} };
+    }
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return { activeAction: null, drafts: {} };
+    const parsed = JSON.parse(raw) as Partial<EmployeeSessionDraftState>;
+    const validAction =
+      parsed.activeAction === 'checkin' || parsed.activeAction === 'checkout'
+        ? parsed.activeAction
+        : null;
+    return {
+      activeAction: validAction,
+      drafts: parsed.drafts && typeof parsed.drafts === 'object' ? parsed.drafts : {},
+    };
+  } catch {
+    return { activeAction: null, drafts: {} };
+  }
+}
+
+function writeEmployeeSessionDraft(
+  storageKey: string,
+  state: EmployeeSessionDraftState
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (!state.activeAction && Object.keys(state.drafts).length === 0) {
+      window.sessionStorage.removeItem(storageKey);
+      return;
+    }
+    window.sessionStorage.setItem(storageKey, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / private mode failures gracefully.
+  }
+}
+
 export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   session,
   employee,
@@ -45,6 +95,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   onSignOut,
 }) => {
   const { trackEvent } = useAppTelemetry(session);
+  const draftStorageKey = `hsg_employee_draft:${session.userId}:${getIstDateString()}`;
+  const [initialDraftState] = useState<EmployeeSessionDraftState>(() =>
+    readEmployeeSessionDraft(draftStorageKey)
+  );
   const [schools, setSchools] = useState<School[]>([]);
   const [todayRecord, setTodayRecord] = useState<AttendanceRecord | null>(null);
   const [historyRecords, setHistoryRecords] = useState<AttendanceRecord[]>([]);
@@ -54,13 +108,47 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [editDrawerOpen, setEditDrawerOpen] = useState<boolean>(false);
 
   const [activeAction, setActiveAction] = useState<AttendanceActionType | null>(
-    null
+    initialDraftState.activeAction
   );
+  const [drafts, setDrafts] = useState<
+    Partial<Record<AttendanceActionType, AttendanceActionDraft>>
+  >(initialDraftState.drafts);
   const [activeHistory, setActiveHistory] = useState<StaffHistoryMode | null>(
     null
   );
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    writeEmployeeSessionDraft(draftStorageKey, { activeAction, drafts });
+  }, [activeAction, draftStorageKey, drafts]);
+
+  const handleDraftChange = useCallback(
+    (action: AttendanceActionType, nextDraft: AttendanceActionDraft) => {
+      setDrafts((prev) => {
+        const current = prev[action];
+        if (
+          current &&
+          current.schoolId === nextDraft.schoolId &&
+          current.attendanceType === nextDraft.attendanceType &&
+          current.photoDataUrl === nextDraft.photoDataUrl
+        ) {
+          return prev;
+        }
+        return { ...prev, [action]: nextDraft };
+      });
+    },
+    []
+  );
+
+  const handleSignOutWithDraftClear = useCallback(() => {
+    try {
+      window.sessionStorage?.removeItem(draftStorageKey);
+    } catch {
+      // Ignore storage errors on sign-out.
+    }
+    onSignOut();
+  }, [draftStorageKey, onSignOut]);
 
   const loadPortalData = useCallback(async () => {
     setLoadingData(true);
@@ -177,7 +265,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         session={session}
         subtitle="STATE HEADQUARTERS · FIELD STAFF"
         badgeText={employee?.hsg_id ?? 'ONBOARDING'}
-        onSignOut={onSignOut}
+        onSignOut={handleSignOutWithDraftClear}
       />
 
       <main className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
@@ -287,7 +375,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           >
                             {hasCheckedInToday
                               ? `Recorded ${formatIstDateTime(todayRecord?.checkin_at)} IST`
-                              : 'Start camera + GPS check-in'}
+                              : drafts.checkin?.photoDataUrl
+                                ? 'Saved selfie draft ready · tap to resume'
+                                : 'Start camera + GPS check-in'}
                           </div>
                         </div>
                       </div>
@@ -327,7 +417,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                             {hasCheckedOutToday
                               ? `Recorded ${formatIstDateTime(todayRecord?.checkout_at)} IST`
                               : hasCheckedInToday
-                                ? 'Start camera + GPS check-out'
+                                ? drafts.checkout?.photoDataUrl
+                                  ? 'Saved selfie draft ready · tap to resume'
+                                  : 'Start camera + GPS check-out'
                                 : 'Complete Check-In first'}
                           </div>
                         </div>
@@ -414,6 +506,15 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     todayRecord={todayRecord}
                     maxAccuracyMeters={appConfig.max_gps_accuracy_meters ?? 150}
                     requestedAction={activeAction ?? undefined}
+                    draft={
+                      activeAction ? (drafts[activeAction] ?? null) : null
+                    }
+                    onDraftChange={
+                      activeAction
+                        ? (nextDraft) =>
+                            handleDraftChange(activeAction, nextDraft)
+                        : undefined
+                    }
                     onClose={
                       activeAction !== null
                         ? () => setActiveAction(null)
@@ -423,6 +524,13 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       const completedAction = activeAction;
                       setTodayRecord(record);
                       setActiveAction(null);
+                      if (completedAction) {
+                        setDrafts((prev) => {
+                          const next = { ...prev };
+                          delete next[completedAction];
+                          return next;
+                        });
+                      }
                       if (completedAction === 'checkin' && record?.checkin_at) {
                         setActionSuccess(
                           `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST.`

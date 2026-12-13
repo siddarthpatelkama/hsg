@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://hindusthanscoutsandguidestg.onvoroa.com/sitemap.xml

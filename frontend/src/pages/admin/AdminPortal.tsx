@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
-  CalendarDays,
   ClipboardList,
   LayoutDashboard,
   Settings,
@@ -25,7 +24,6 @@ import { dataClient } from '../../services/dataClient';
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
 import { AdminSettingsModal } from '../../components/admin/AdminSettingsModal';
 import { AttendanceRegisterTab } from '../../components/admin/AttendanceRegisterTab';
-import { MonthlyReportTab } from '../../components/admin/MonthlyReportTab';
 import { ProfileMetricsTab } from '../../components/admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
 import { StaffDirectoryTab } from '../../components/admin/StaffDirectoryTab';
@@ -41,7 +39,6 @@ export interface AdminPortalProps {
 type AdminTabId =
   | 'overview'
   | 'register'
-  | 'monthly'
   | 'metrics'
   | 'schools'
   | 'staff';
@@ -279,11 +276,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       icon: <ClipboardList className="h-4 w-4" />,
     },
     {
-      id: 'monthly',
-      label: 'Monthly Report',
-      icon: <CalendarDays className="h-4 w-4" />,
-    },
-    {
       id: 'metrics',
       label: 'Profile Metrics',
       icon: <Activity className="h-4 w-4" />,
@@ -322,7 +314,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           }
         />
 
-        {/* 6-Tab Institutional Navigation */}
+        {/* 5-Tab Institutional Navigation */}
         <nav
           aria-label="Admin portal sections"
           className="border-b border-slate-200 bg-white"
@@ -392,20 +384,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           />
         )}
 
-        {activeTab === 'monthly' && (
-          <MonthlyReportTab
-            employees={employees}
-            records={records}
-            holidays={holidays}
-            telemetryEvents={telemetryEvents}
-            workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
-            onAddHoliday={handleAddHoliday}
-            onRemoveHoliday={handleRemoveHoliday}
-            onRefresh={loadAllAdminData}
-            loading={loading}
-          />
-        )}
-
         {activeTab === 'metrics' && (
           <ProfileMetricsTab
             employees={employees}
@@ -413,6 +391,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             schools={schools}
             telemetryEvents={telemetryEvents}
             alerts={alerts}
+            holidays={holidays}
+            workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+            onAddHoliday={handleAddHoliday}
+            onRemoveHoliday={handleRemoveHoliday}
             onRefresh={loadAllAdminData}
             loading={loading}
           />

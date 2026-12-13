@@ -30,6 +30,28 @@ import type {
 import { StatusBadge } from '../common/StatusBadge';
 import { LiveSelfieCamera } from './LiveSelfieCamera';
 
+export interface AttendanceActionDraft {
+  schoolId: string;
+  attendanceType: AttendanceType;
+  photoDataUrl: string | null;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  try {
+    const [header, base64] = dataUrl.split(',');
+    const mimeMatch = header?.match(/data:(.*?);base64/);
+    const mime = mimeMatch?.[1] ?? 'image/jpeg';
+    const binary = atob(base64 ?? '');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return new Blob([], { type: 'image/jpeg' });
+  }
+}
+
 export interface AttendanceActionCardProps {
   session: AuthSession;
   employee: Employee;
@@ -37,6 +59,8 @@ export interface AttendanceActionCardProps {
   todayRecord: AttendanceRecord | null;
   maxAccuracyMeters?: number;
   requestedAction?: AttendanceActionType;
+  draft?: AttendanceActionDraft | null;
+  onDraftChange?: (draft: AttendanceActionDraft) => void;
   onClose?: () => void;
   onAttendanceUpdated: (record: AttendanceRecord | null) => Promise<void> | void;
   onTrackEvent: (
@@ -74,30 +98,43 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   todayRecord,
   maxAccuracyMeters = 150,
   requestedAction,
+  draft,
+  onDraftChange,
   onClose,
   onAttendanceUpdated,
   onTrackEvent,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   const [selectedSchoolId, setSelectedSchoolId] = useState<string>(
-    todayRecord?.school_id ??
-      employee.assigned_school_id ??
-      schools[0]?.id ??
+    draft?.schoolId ||
+      todayRecord?.school_id ||
+      employee.assigned_school_id ||
+      schools[0]?.id ||
       ''
   );
   const [attendanceType, setAttendanceType] = useState<AttendanceType>(
-    todayRecord?.attendance_type ?? 'full_day'
+    draft?.attendanceType ?? todayRecord?.attendance_type ?? 'full_day'
   );
   const [gps, setGps] = useState<VerifiedGpsResult | null>(null);
   const [acquiringGps, setAcquiringGps] = useState<boolean>(false);
   const [capturedPhoto, setCapturedPhoto] = useState<{
     blob: Blob;
     dataUrl: string;
-  } | null>(null);
+  } | null>(() =>
+    draft?.photoDataUrl
+      ? {
+          blob: dataUrlToBlob(draft.photoDataUrl),
+          dataUrl: draft.photoDataUrl,
+        }
+      : null
+  );
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
 
+  const hasEditedAttendanceTypeRef = useRef<boolean>(
+    Boolean(draft?.attendanceType)
+  );
   const lastAnchorRef = useRef<{
     lat: number;
     lng: number;
@@ -115,7 +152,9 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   useEffect(() => {
     if (todayRecord?.school_id) {
       setSelectedSchoolId(todayRecord.school_id);
-      setAttendanceType(todayRecord.attendance_type);
+      if (!hasEditedAttendanceTypeRef.current) {
+        setAttendanceType(todayRecord.attendance_type);
+      }
       return;
     }
     if (
@@ -127,6 +166,24 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       );
     }
   }, [employee.assigned_school_id, schools, selectedSchoolId, todayRecord]);
+
+  useEffect(() => {
+    if (!onDraftChange || submitSuccess) return;
+    if (todayRecord?.checkin_at && todayRecord?.checkout_at) return;
+    onDraftChange({
+      schoolId: selectedSchoolId,
+      attendanceType,
+      photoDataUrl: capturedPhoto?.dataUrl ?? null,
+    });
+  }, [
+    attendanceType,
+    capturedPhoto,
+    onDraftChange,
+    selectedSchoolId,
+    submitSuccess,
+    todayRecord?.checkin_at,
+    todayRecord?.checkout_at,
+  ]);
 
   useEffect(() => {
     if (
@@ -348,7 +405,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       const result = await dataClient.submitAttendanceAction({
         action: nextAction,
         schoolId: selectedSchool.id,
-        attendanceType: todayRecord?.attendance_type ?? attendanceType,
+        attendanceType,
         lat: gps.lat,
         lng: gps.lng,
         accuracy: gps.accuracy,
@@ -557,21 +614,32 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
           <div>
             <span className="block text-xs font-semibold text-slate-700">
               Attendance Type{' '}
-              {todayRecord?.checkin_at && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-normal text-slate-500">
-                  <Lock className="h-3 w-3" /> Locked
+              {todayRecord?.checkin_at && !todayRecord?.checkout_at ? (
+                <span className="text-[11px] font-normal text-slate-500">
+                  (Can update on Check-Out)
                 </span>
-              )}
+              ) : todayRecord?.checkin_at && todayRecord?.checkout_at ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-normal text-slate-500">
+                  <Lock className="h-3 w-3" /> Recorded
+                </span>
+              ) : null}
             </span>
             <div className="mt-1 grid grid-cols-2 gap-2">
               {(['full_day', 'half_day'] as const).map((typeOpt) => {
                 const active = attendanceType === typeOpt;
+                const lockedCompleted = Boolean(
+                  todayRecord?.checkin_at && todayRecord?.checkout_at
+                );
                 return (
                   <button
                     key={typeOpt}
                     type="button"
-                    disabled={Boolean(todayRecord?.checkin_at)}
-                    onClick={() => setAttendanceType(typeOpt)}
+                    data-testid={`attendance-type-${typeOpt}`}
+                    disabled={submitting || lockedCompleted}
+                    onClick={() => {
+                      hasEditedAttendanceTypeRef.current = true;
+                      setAttendanceType(typeOpt);
+                    }}
                     className={`rounded-lg border px-3 py-2 text-xs font-semibold transition ${
                       active
                         ? 'border-[#0B2545] bg-[#0B2545] text-white'

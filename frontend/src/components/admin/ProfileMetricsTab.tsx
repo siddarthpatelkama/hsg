@@ -14,15 +14,18 @@ import type {
   CheatAlert,
   Employee,
   EmployeeMetricsSummary,
+  Holiday,
   School,
   TelemetryEvent,
   TelemetryEventType,
+  WorkingDaysMode,
 } from '../../types/domain';
 import {
   formatIstDateTime,
   getIstDateString,
 } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
+import { MonthlyReportTab } from './MonthlyReportTab';
 
 export interface ProfileMetricsTabProps {
   employees: Employee[];
@@ -30,6 +33,10 @@ export interface ProfileMetricsTabProps {
   schools: School[];
   telemetryEvents: TelemetryEvent[];
   alerts: CheatAlert[];
+  holidays?: Holiday[];
+  workingDaysMode?: WorkingDaysMode;
+  onAddHoliday?: (input: { holiday_date: string; name: string }) => Promise<void>;
+  onRemoveHoliday?: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -60,12 +67,19 @@ function eventBadgeVariant(
   }
 }
 
+const noopAddHoliday = async () => {};
+const noopRemoveHoliday = async () => {};
+
 export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   employees,
   records,
   schools,
   telemetryEvents,
   alerts,
+  holidays = [],
+  workingDaysMode = 'mon_sat',
+  onAddHoliday = noopAddHoliday,
+  onRemoveHoliday = noopRemoveHoliday,
   onRefresh,
   loading = false,
 }) => {
@@ -634,6 +648,29 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Consolidated Monthly Report (shown ONLY in Monthly View) */}
+      {scopeMode === 'month' && (
+        <div
+          data-testid="profile-metrics-monthly-report"
+          className="border-t border-slate-200 pt-6"
+        >
+          <MonthlyReportTab
+            embedded
+            employees={employees}
+            records={records}
+            holidays={holidays}
+            telemetryEvents={telemetryEvents}
+            workingDaysMode={workingDaysMode}
+            selectedMonth={selectedMonth}
+            onSelectedMonthChange={setSelectedMonth}
+            onAddHoliday={onAddHoliday}
+            onRemoveHoliday={onRemoveHoliday}
+            onRefresh={onRefresh}
+            loading={loading}
+          />
+        </div>
+      )}
     </div>
   );
 };

@@ -3,12 +3,14 @@ import { AlertCircle } from 'lucide-react';
 
 export interface LoginPageProps {
   onGoogleSignIn: () => Promise<void>;
+  onOpenLegal?: (doc: 'privacy' | 'terms') => void;
   loading?: boolean;
   error?: string | null;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   onGoogleSignIn,
+  onOpenLegal,
   loading = false,
   error = null,
 }) => {
@@ -106,10 +108,44 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </p>
             </div>
 
-            <p className="border-t border-[#E2E8F0] pt-4 text-center text-[11px] text-slate-500">
-              Live camera verification and 200 m school geofence enforcement are
-              required for attendance.
-            </p>
+            <div className="space-y-2 border-t border-[#E2E8F0] pt-4 text-center text-[11px] text-slate-500">
+              <p>
+                Live camera verification and 200 m school geofence enforcement
+                are required for attendance.
+              </p>
+              <nav
+                aria-label="Legal policies"
+                className="flex items-center justify-center gap-3 text-[11px] font-medium text-[#0B2545]"
+              >
+                <a
+                  href="/privacy"
+                  onClick={(e) => {
+                    if (onOpenLegal) {
+                      e.preventDefault();
+                      onOpenLegal('privacy');
+                    }
+                  }}
+                  className="hover:underline"
+                >
+                  Privacy Policy
+                </a>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <a
+                  href="/terms"
+                  onClick={(e) => {
+                    if (onOpenLegal) {
+                      e.preventDefault();
+                      onOpenLegal('terms');
+                    }
+                  }}
+                  className="hover:underline"
+                >
+                  Terms of Service
+                </a>
+              </nav>
+            </div>
           </div>
         </div>
       </main>

@@ -450,6 +450,16 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
                 <RefreshCw className="h-3.5 w-3.5" />
                 Retake Photo
               </button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => onClear()}
+                data-testid="discard-photo-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+              >
+                <X className="h-3.5 w-3.5" />
+                Discard
+              </button>
             </div>
           </div>
         </div>

@@ -23,6 +23,8 @@ import { dataClient } from '../../services/dataClient';
 import * as antiCheat from '../../services/antiCheatService';
 import * as appUpdater from '../../services/appUpdater';
 import { EmployeePortal } from '../../pages/employee/EmployeePortal';
+import { LegalPage } from '../../pages/LegalPages';
+import { LoginPage } from '../../pages/LoginPage';
 import { AdminPortal } from '../../pages/admin/AdminPortal';
 import { AttendanceRegisterTab } from '../admin/AttendanceRegisterTab';
 import { SchoolsManagerTab } from '../admin/SchoolsManagerTab';
@@ -222,6 +224,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
   });
 
   afterEach(() => {
+    window.sessionStorage?.clear();
     cleanup();
     vi.restoreAllMocks();
   });
@@ -586,6 +589,21 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(screen.queryByText(/Rapid App \/ Camera Toggle Anomaly/i)).toBeNull();
     expect(screen.getByTestId('admin-tab-schools')).toBeTruthy();
     expect(screen.getByTestId('admin-tab-register')).toBeTruthy();
+    expect(screen.queryByTestId('admin-tab-monthly')).toBeNull();
+
+    // Monthly Report must live inside Profile Metrics -> Monthly View only
+    fireEvent.click(screen.getByTestId('admin-tab-metrics'));
+    expect(
+      await screen.findByTestId('profile-metrics-monthly-report')
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Monthly Working-Day Attendance Report/i)
+    ).toBeTruthy();
+
+    // Switching to Specific IST Date must hide the monthly report
+    fireEvent.click(screen.getByRole('button', { name: 'Specific IST Date' }));
+    expect(screen.queryByTestId('profile-metrics-monthly-report')).toBeNull();
+    fireEvent.click(screen.getByTestId('admin-tab-overview'));
 
     // Open Admin Settings modal (defaults to Section 1: Attendance & Schedule)
     fireEvent.click(screen.getByTestId('admin-settings-button'));
@@ -825,5 +843,169 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(openExtSpy).toHaveBeenCalledWith(
       'https://github.com/siddarthpatelkama/hsg/releases'
     );
+  });
+
+  it('EmployeePortal: unlocks Half-Day switching on Check-Out and persists captured selfie draft in sessionStorage until Discard or Submit', async () => {
+    setupMockCanvasAndMedia();
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(antiCheat, 'acquireVerifiedLocation').mockResolvedValue(
+      makeGpsResult({ lat: 17.40365, lng: 78.51445 })
+    );
+
+    const { container: c1 } = render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    const openCamAndCapture = async (root: HTMLElement) => {
+      fireEvent.click(await screen.findByTestId('open-camera-btn'));
+      const videoEl = await waitFor(() => {
+        const v = root.querySelector('video');
+        expect(v).toBeTruthy();
+        return v as HTMLVideoElement;
+      });
+      fireEvent.loadedMetadata(videoEl);
+      fireEvent.click(await screen.findByTestId('capture-selfie-btn'));
+      expect(await screen.findByText(/Watermarked photo ready/i)).toBeTruthy();
+    };
+
+    fireEvent.click(await screen.findByTestId('staff-checkin-btn'));
+    await openCamAndCapture(c1);
+
+    // Close Check-In card -> saved draft badge must appear on Check-In button, and reopen restores photo
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+    expect(
+      await screen.findByText(/Saved selfie draft ready · tap to resume/i)
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('staff-checkin-btn'));
+    expect(await screen.findByText(/Watermarked photo ready/i)).toBeTruthy();
+
+    // Simulate closing/reopening view within the same app session -> resumes mid-action with photo
+    cleanup();
+    const { container: c2 } = render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+    expect(await screen.findByText(/Watermarked photo ready/i)).toBeTruthy();
+
+    // Explicit Discard clears photo draft from sessionStorage
+    fireEvent.click(screen.getByTestId('discard-photo-btn'));
+    expect(screen.queryByText(/Watermarked photo ready/i)).toBeNull();
+    cleanup();
+
+    // Now verify Half-Day selection is UNLOCKED on Check-Out and submitted cleanly
+    const existingCheckin: AttendanceRecord = {
+      id: 'att-checked-in',
+      employee_id: EMPLOYEE_PROFILE.id,
+      attendance_date: new Date().toISOString().slice(0, 10),
+      school_id: 'sch-hq',
+      attendance_type: 'full_day',
+      checkin_at: new Date(Date.now() - 45 * 60_000).toISOString(),
+      checkin_lat: 17.40365,
+      checkin_lng: 78.51445,
+      checkin_accuracy: 10,
+      checkin_distance_m: 6,
+      checkin_geofence_status: 'inside',
+      checkin_photo_path: 'uid-staff-1/checkin.jpg',
+      checkout_at: null,
+      checkout_lat: null,
+      checkout_lng: null,
+      checkout_accuracy: null,
+      checkout_distance_m: null,
+      checkout_geofence_status: null,
+      checkout_photo_path: null,
+      risk_score: 0,
+      flags: {},
+    };
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(existingCheckin);
+    const submitSpy = vi
+      .spyOn(dataClient, 'submitAttendanceAction')
+      .mockResolvedValue({
+        success: true,
+        distanceMeters: 6,
+        geofenceStatus: 'inside',
+        error: null,
+        record: {
+          ...existingCheckin,
+          attendance_type: 'half_day',
+          checkout_at: new Date().toISOString(),
+        },
+        alertTriggered: false,
+      });
+
+    const { container: c3 } = render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    fireEvent.click(await screen.findByTestId('staff-checkout-btn'));
+    const halfDayBtn = (await screen.findByTestId(
+      'attendance-type-half_day'
+    )) as HTMLButtonElement;
+    expect(halfDayBtn.disabled).toBe(false);
+    fireEvent.click(halfDayBtn);
+
+    await openCamAndCapture(c3);
+    void c2;
+    fireEvent.click(await screen.findByTestId('submit-attendance-btn'));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'checkout',
+          attendanceType: 'half_day',
+        })
+      );
+    });
+  });
+
+  it('LoginPage & LegalPage: expose public /privacy and /terms navigation with explicit Google Sign-In data notice', () => {
+    const openLegalSpy = vi.fn();
+    render(
+      React.createElement(LoginPage, {
+        onGoogleSignIn: async () => {},
+        onOpenLegal: openLegalSpy,
+      })
+    );
+
+    const privacyLink = screen.getByRole('link', { name: 'Privacy Policy' });
+    const termsLink = screen.getByRole('link', { name: 'Terms of Service' });
+    expect(privacyLink.getAttribute('href')).toBe('/privacy');
+    expect(termsLink.getAttribute('href')).toBe('/terms');
+
+    fireEvent.click(privacyLink);
+    expect(openLegalSpy).toHaveBeenCalledWith('privacy');
+    cleanup();
+
+    render(
+      React.createElement(LegalPage, {
+        doc: 'privacy',
+        onNavigateHome: () => {},
+        onSwitchDoc: () => {},
+      })
+    );
+    expect(
+      screen.getByText(/strictly for authentication and account management/i)
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/not share or sell this data to third parties/i)
+    ).toBeTruthy();
   });
 });

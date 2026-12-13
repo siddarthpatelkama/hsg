@@ -1,13 +1,42 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
+import { LegalPage } from './pages/LegalPages';
 import { LoginPage } from './pages/LoginPage';
 import { AdminPortal } from './pages/admin/AdminPortal';
 import { EmployeePortal } from './pages/employee/EmployeePortal';
 import { AppUpdateBanner } from './components/common/AppUpdateBanner';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
+function resolveLegalRoute(pathname: string): 'privacy' | 'terms' | null {
+  const normalized = pathname.toLowerCase().replace(/\/+$/, '');
+  if (normalized === '/privacy') return 'privacy';
+  if (normalized === '/terms') return 'terms';
+  return null;
+}
+
 export const App: React.FC = () => {
+  const [legalDoc, setLegalDoc] = useState<'privacy' | 'terms' | null>(() =>
+    typeof window !== 'undefined'
+      ? resolveLegalRoute(window.location.pathname)
+      : null
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setLegalDoc(resolveLegalRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateLegal = (target: 'privacy' | 'terms' | null) => {
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({}, '', target ? `/${target}` : '/');
+    }
+    setLegalDoc(target);
+  };
+
   const {
     session,
     employee,
@@ -19,6 +48,16 @@ export const App: React.FC = () => {
     signInWithGoogle,
     signOut,
   } = useAuth();
+
+  if (legalDoc) {
+    return (
+      <LegalPage
+        doc={legalDoc}
+        onNavigateHome={() => navigateLegal(null)}
+        onSwitchDoc={(doc) => navigateLegal(doc)}
+      />
+    );
+  }
 
   if (runtimeMode === 'misconfigured') {
     const diag = getEnvDiagnostics();
@@ -144,6 +183,7 @@ export const App: React.FC = () => {
         <AppUpdateBanner />
         <LoginPage
           onGoogleSignIn={signInWithGoogle}
+          onOpenLegal={(doc) => navigateLegal(doc)}
           loading={loading}
           error={error}
         />

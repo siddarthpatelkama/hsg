@@ -433,6 +433,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       resolve(migDir, '007_settings_attendance_and_geofence.sql'),
       'utf8'
     );
+    const sql8 = readFileSync(
+      resolve(migDir, '008_checkout_attendance_type_and_cutoff.sql'),
+      'utf8'
+    );
 
     expect(sql1).toContain('public.is_admin()');
     for (const role of [
@@ -458,6 +462,9 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql7).toContain('working_days_mode');
     expect(sql7).toContain('min_full_day_shift_minutes');
     expect(sql7).toContain('max_gps_accuracy_meters');
+    expect(sql8).toContain('CREATE OR REPLACE FUNCTION public.submit_attendance_action');
+    expect(sql8).toContain("p_attendance_type = 'full_day'");
+    expect(sql8).toContain('attendance_type = p_attendance_type');
   });
 
   it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {

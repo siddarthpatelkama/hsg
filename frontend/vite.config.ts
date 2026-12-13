@@ -19,7 +19,14 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/\/app-version\.json/],
+        navigateFallbackDenylist: [
+          /\/app-version\.json/i,
+          /\/google[a-z0-9]+\.html$/i,
+          /\/robots\.txt$/i,
+          /\/sitemap\.xml$/i,
+          /^\/privacy(\/|$)/i,
+          /^\/terms(\/|$)/i,
+        ],
         runtimeCaching: [
           {
             urlPattern: /\/app-version\.json.*/i,

@@ -29,6 +29,9 @@ export interface MonthlyReportTabProps {
   holidays: Holiday[];
   telemetryEvents: TelemetryEvent[];
   workingDaysMode?: WorkingDaysMode;
+  selectedMonth?: string;
+  onSelectedMonthChange?: (month: string) => void;
+  embedded?: boolean;
   onAddHoliday: (input: { holiday_date: string; name: string }) => Promise<void>;
   onRemoveHoliday: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -41,13 +44,18 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   holidays,
   telemetryEvents,
   workingDaysMode = 'mon_sat',
+  selectedMonth: controlledMonth,
+  onSelectedMonthChange,
+  embedded = false,
   onAddHoliday,
   onRemoveHoliday,
   onRefresh,
   loading = false,
 }) => {
   const defaultMonth = getIstDateString().slice(0, 7);
-  const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
+  const [internalMonth, setInternalMonth] = useState(defaultMonth);
+  const selectedMonth = controlledMonth ?? internalMonth;
+  const setSelectedMonth = onSelectedMonthChange ?? setInternalMonth;
   const [holidayDrawerOpen, setHolidayDrawerOpen] = useState(false);
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
@@ -162,13 +170,15 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
-            aria-label="Select report month"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800"
-          />
+          {!embedded && (
+            <input
+              type="month"
+              aria-label="Select report month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800"
+            />
+          )}
 
           <button
             type="button"
