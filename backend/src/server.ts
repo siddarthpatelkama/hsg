@@ -492,6 +492,62 @@ export function createAppServer(options: AppServerOptions = {}): Server {
   });
 }
 
+export interface AutoRollupSchedulerHandle {
+  stop: () => void;
+  tick: () => Promise<boolean>;
+}
+
+export function startDailyTelemetryRollupScheduler(
+  adminClient: Pick<SupabaseAdminClient, 'runTelemetryRollup'> = createSupabaseAdminClient(),
+  options: { intervalMs?: number; initialDelayMs?: number } = {}
+): AutoRollupSchedulerHandle {
+  let lastRunIstDate = '';
+  let inFlight = false;
+
+  const tick = async (): Promise<boolean> => {
+    const todayIst = getServerTimePayload().istDate;
+    if (inFlight || lastRunIstDate === todayIst) {
+      return false;
+    }
+    inFlight = true;
+    try {
+      const summary = await adminClient.runTelemetryRollup({});
+      lastRunIstDate = todayIst;
+      console.log('[hsg-auto-rollup]', JSON.stringify(summary));
+      return true;
+    } catch (err) {
+      console.warn(
+        '[hsg-auto-rollup] skipped:',
+        err instanceof Error ? err.message : err
+      );
+      return false;
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const intervalMs = Math.max(60_000, options.intervalMs ?? 15 * 60_000);
+  const initialDelayMs = Math.max(0, options.initialDelayMs ?? 15_000);
+
+  const bootTimer = setTimeout(() => {
+    void tick();
+  }, initialDelayMs);
+  bootTimer.unref?.();
+
+  const recurringTimer = setInterval(() => {
+    void tick();
+  }, intervalMs);
+  recurringTimer.unref?.();
+
+  return {
+    stop: () => {
+      clearTimeout(bootTimer);
+      clearInterval(recurringTimer);
+    },
+    tick,
+  };
+}
+
 const isDirectExecution =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
@@ -506,4 +562,12 @@ if (isDirectExecution) {
       `[hsg-telangana-backend] listening on http://localhost:${port}`
     );
   });
+
+  if (
+    process.env.SUPABASE_URL?.trim() &&
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() &&
+    process.env.ENABLE_AUTO_TELEMETRY_ROLLUP !== 'false'
+  ) {
+    startDailyTelemetryRollupScheduler();
+  }
 }

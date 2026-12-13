@@ -6,7 +6,7 @@ import {
   verifyGeofencePayload,
 } from '../geofenceValidator.js';
 import { executeTelemetryRollupJob } from '../jobs/telemetryRollupJob.js';
-import { createAppServer } from '../server.js';
+import { createAppServer, startDailyTelemetryRollupScheduler } from '../server.js';
 import { createSupabaseAdminClient } from '../supabaseAdminService.js';
 import {
   handleAlertNotifierWebhook,
@@ -869,6 +869,27 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
         }),
       });
       expect(authVerify.status).toBe(200);
+      const rollupMock = {
+        runTelemetryRollup: vi.fn(async () => ({
+          success: true,
+          retention_days: 30,
+          cutoff_date: '2026-11-13',
+          target_month: '2026-12',
+          daily_rows_upserted: 2,
+          monthly_rows_upserted: 1,
+          deleted_telemetry_rows: 10,
+          remaining_telemetry_rows: 5,
+        })),
+      };
+      const scheduler = startDailyTelemetryRollupScheduler(rollupMock, {
+        initialDelayMs: 60_000,
+      });
+      const firstTick = await scheduler.tick();
+      const secondTickSameDay = await scheduler.tick();
+      scheduler.stop();
+      expect(firstTick).toBe(true);
+      expect(secondTickSameDay).toBe(false);
+      expect(rollupMock.runTelemetryRollup).toHaveBeenCalledTimes(1);
     } finally {
       await new Promise<void>((resolve, reject) => {
         prodServer.close((err) => (err ? reject(err) : resolve()));
