@@ -21,7 +21,9 @@ import type {
   Employee,
   Holiday,
   MonthlyEmployeeSummary,
+  NightlyDigestResult,
   School,
+  SelfieCleanupResult,
   TelemetryEvent,
   TelemetryRollupResult,
   WorkingDayOverride,
@@ -35,6 +37,7 @@ import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
 import { StaffDirectoryTab } from '../../components/admin/StaffDirectoryTab';
 import { AttendanceCalendar } from '../../components/common/AttendanceCalendar';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
+import { useToast } from '../../components/common/ToastProvider';
 
 export interface AdminPortalProps {
   session: AuthSession;
@@ -56,6 +59,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onRefreshConfig,
   onSignOut,
 }) => {
+  const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -183,6 +187,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }) => {
     await dataClient.addHoliday(input);
     await loadAllAdminData();
+    showToast({
+      variant: 'success',
+      title: 'Holiday Added',
+      description: `${input.holiday_date}: ${input.name}`,
+    });
+  };
+
+  const handleAddHolidayRange = async (input: {
+    start_date: string;
+    end_date?: string;
+    name: string;
+  }) => {
+    const added = await dataClient.addHolidayRange(input);
+    await loadAllAdminData();
+    showToast({
+      variant: 'success',
+      title: 'Holiday Range Saved',
+      description: `${added.length} day(s) marked for ${input.name}.`,
+    });
+    return added;
+  };
+
+  const handleSeedAnnualHolidays = async (year: number) => {
+    const seeded = await dataClient.seedAnnualFixedHolidays(year);
+    await loadAllAdminData();
+    showToast({
+      variant: 'success',
+      title: `${year} Fixed Holidays Seeded`,
+      description: `${seeded.length} national and Telangana holidays updated.`,
+    });
+    return seeded;
   };
 
   const handleRemoveHoliday = async (id: string) => {
@@ -269,12 +304,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         | 'working_days_mode'
         | 'max_gps_accuracy_meters'
         | 'telemetry_retention_days'
+        | 'enforce_assigned_school'
+        | 'selfie_retention_days'
+        | 'nightly_digest_enabled'
       >
     >
   ) => {
     await dataClient.updateAppConfig(patch);
     await onRefreshConfig();
     await loadAllAdminData();
+    showToast({
+      variant: 'success',
+      title: 'Settings Saved',
+      description: 'State HQ portal configuration updated.',
+    });
   };
 
   const handleRunTelemetryRollup = async (
@@ -284,6 +327,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       retentionDays: retentionDays ?? appConfig.telemetry_retention_days ?? 30,
     });
     await loadAllAdminData();
+    return res;
+  };
+
+  const handleRunSelfieCleanup = async (
+    retentionDays?: number
+  ): Promise<SelfieCleanupResult> => {
+    const res = await dataClient.triggerSelfieCleanup(
+      retentionDays ?? appConfig.selfie_retention_days ?? 180
+    );
+    await loadAllAdminData();
+    showToast({
+      variant: 'success',
+      title: 'Selfie Retention Cleanup Completed',
+      description: `Removed ${res.objects_deleted} expired selfie file(s) from ${res.records_cleaned} record(s).`,
+    });
+    return res;
+  };
+
+  const handleSendNightlyDigest = async (): Promise<NightlyDigestResult> => {
+    const res = await dataClient.triggerNightlyDigest({ force: true });
+    showToast({
+      variant: !res.skipped ? 'success' : 'info',
+      title: !res.skipped ? 'HQ Digest Dispatched' : 'HQ Digest Notice',
+      description: !res.skipped
+        ? `Sent ${res.ist_date} digest to ${res.recipients.length} admin(s).`
+        : res.reason ?? 'Digest not dispatched.',
+    });
     return res;
   };
 
@@ -451,6 +521,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
               canManageCalendar
               onDeclareHoliday={handleAddHoliday}
+              onDeclareHolidayRange={handleAddHolidayRange}
+              onSeedAnnualHolidays={handleSeedAnnualHolidays}
               onRemoveHoliday={handleRemoveHoliday}
               onDeclareWorkingDay={handleDeclareWorkingDay}
               onRemoveWorkingOverride={handleRemoveWorkingOverride}
@@ -499,6 +571,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             workingDayOverrides={workingDayOverrides}
             workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
             onAddHoliday={handleAddHoliday}
+            onAddHolidayRange={handleAddHolidayRange}
+            onSeedAnnualHolidays={handleSeedAnnualHolidays}
             onRemoveHoliday={handleRemoveHoliday}
             onDeclareWorkingDay={handleDeclareWorkingDay}
             onRemoveWorkingOverride={handleRemoveWorkingOverride}
@@ -542,6 +616,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         adminEmails={adminEmails}
         onUpdateAppConfig={handleUpdateAppConfig}
         onRunTelemetryRollup={handleRunTelemetryRollup}
+        onRunSelfieCleanup={handleRunSelfieCleanup}
+        onSendNightlyDigest={handleSendNightlyDigest}
         onAddAdminEmail={handleAddAdminEmail}
         onDeleteAdminEmail={handleDeleteAdminEmail}
         onRefresh={loadAllAdminData}

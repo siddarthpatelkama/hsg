@@ -14,7 +14,10 @@ import type {
   EmployeeAttendanceStanding,
   Holiday,
   MonthlyEmployeeSummary,
+  NightlyDigestResult,
+  PeerComparisonRow,
   School,
+  SelfieCleanupResult,
   SubmitAttendanceInput,
   SubmitAttendanceResult,
   TelemetryEvent,
@@ -22,7 +25,11 @@ import type {
   TelemetryRollupResult,
   WorkingDayOverride,
 } from '../types/domain';
-import { getIstDateString } from './monthlyReport';
+import {
+  getDateRangeInclusive,
+  getFixedHolidaysForYear,
+  getIstDateString,
+} from './monthlyReport';
 import {
   getSupabaseUrl,
   isSupabaseConfigured,
@@ -185,6 +192,7 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
       : '15:30';
   const maxAccRaw = Number(raw.max_gps_accuracy_meters);
   const retentionRaw = Number(raw.telemetry_retention_days);
+  const selfieRetentionRaw = Number(raw.selfie_retention_days);
 
   return {
     id: String(raw.id ?? ''),
@@ -199,9 +207,51 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
       Number.isFinite(maxAccRaw) && maxAccRaw >= 30 && maxAccRaw <= 1000
         ? Math.round(maxAccRaw)
         : 150,
+    enforce_assigned_school: Boolean(raw.enforce_assigned_school),
     telemetry_retention_days: retentionRaw === 15 ? 15 : 30,
+    selfie_retention_days:
+      selfieRetentionRaw === 90 || selfieRetentionRaw === 365
+        ? selfieRetentionRaw
+        : 180,
+    nightly_digest_enabled: Boolean(raw.nightly_digest_enabled),
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
+}
+
+async function postBackendAdminJob<T>(
+  path: string,
+  body: Record<string, unknown>
+): Promise<T> {
+  const client = requireSupabase();
+  const backendUrl = getBackendUrl();
+  if (!backendUrl) {
+    throw new Error(
+      'Backend URL (VITE_BACKEND_URL) is not configured for this server job.'
+    );
+  }
+  const { data: sessionData } = await client.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) {
+    throw new Error('Admin session token is required.');
+  }
+  const resp = await fetch(`${backendUrl}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const payload = (await resp.json().catch(() => ({}))) as T & {
+    error?: string;
+    ok?: boolean;
+  };
+  if (!resp.ok || payload.ok === false) {
+    throw new Error(
+      payload.error || `Backend job request failed (HTTP ${resp.status}).`
+    );
+  }
+  return payload;
 }
 
 export function isHealthCheckPath(): boolean {
@@ -387,7 +437,10 @@ export const dataClient = {
         | 'full_day_checkout_after_ist'
         | 'working_days_mode'
         | 'max_gps_accuracy_meters'
+        | 'enforce_assigned_school'
         | 'telemetry_retention_days'
+        | 'selfie_retention_days'
+        | 'nightly_digest_enabled'
       >
     >
   ): Promise<AppConfig> {
@@ -419,6 +472,16 @@ export const dataClient = {
 
     if (error) {
       const msg = `${error.code ?? ''} ${error.message ?? ''} ${error.details ?? ''}`;
+      if (/selfie_retention_days|nightly_digest_enabled/i.test(msg)) {
+        throw new Error(
+          'Selfie retention / nightly digest settings are not yet in Supabase. Run backend/supabase/migrations/014_settings_digest_selfie_retention_and_peer_rows.sql first.'
+        );
+      }
+      if (/enforce_assigned_school/i.test(msg)) {
+        throw new Error(
+          'enforce_assigned_school column is missing in Supabase. Run backend/supabase/migrations/010_security_hardening_rpc_and_alerts.sql or 014 first.'
+        );
+      }
       if (/full_day_checkout_after_ist/i.test(msg)) {
         throw new Error(
           'Full-Day check-out timing column is not yet in Supabase. Run backend/supabase/migrations/013_checkout_after_timing.sql in Supabase SQL Editor first.'
@@ -1050,30 +1113,14 @@ export const dataClient = {
 
     if (backendUrl) {
       const { data: sessionData } = await client.auth.getSession();
-      const token = sessionData.session?.access_token;
-      if (token) {
-        const resp = await fetch(`${backendUrl}/api/jobs/telemetry-rollup`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            retentionDays: options?.retentionDays,
-            targetMonth: options?.targetMonth,
-          }),
+      if (sessionData.session?.access_token) {
+        const payload = await postBackendAdminJob<{
+          ok: boolean;
+          summary: TelemetryRollupResult;
+        }>('/api/jobs/telemetry-rollup', {
+          retentionDays: options?.retentionDays,
+          targetMonth: options?.targetMonth,
         });
-        const payload = (await resp.json().catch(() => ({}))) as {
-          ok?: boolean;
-          summary?: TelemetryRollupResult;
-          error?: string;
-        };
-        if (!resp.ok || !payload.ok || !payload.summary) {
-          throw new Error(
-            payload.error ||
-              `Backend telemetry rollup failed (HTTP ${resp.status}).`
-          );
-        }
         return payload.summary;
       }
     }
@@ -1092,6 +1139,22 @@ export const dataClient = {
       throw toError(error, 'Failed to summarize and prune telemetry.');
     }
     return data as TelemetryRollupResult;
+  },
+
+  async triggerSelfieCleanup(
+    retentionDays?: number
+  ): Promise<SelfieCleanupResult> {
+    return postBackendAdminJob<SelfieCleanupResult>('/api/jobs/selfie-cleanup', {
+      retentionDays,
+    });
+  },
+
+  async triggerNightlyDigest(options?: {
+    force?: boolean;
+  }): Promise<NightlyDigestResult> {
+    return postBackendAdminJob<NightlyDigestResult>('/api/jobs/nightly-digest', {
+      force: Boolean(options?.force),
+    });
   },
 
   async createCheatAlert(
@@ -1170,28 +1233,68 @@ export const dataClient = {
     holiday_date: string;
     name: string;
   }): Promise<Holiday> {
+    const rows = await dataClient.addHolidayRange({
+      start_date: input.holiday_date,
+      end_date: input.holiday_date,
+      name: input.name,
+    });
+    return rows[0]!;
+  },
+
+  async addHolidayRange(input: {
+    start_date: string;
+    end_date?: string;
+    name: string;
+  }): Promise<Holiday[]> {
     const client = requireSupabase();
-    // Clear any working-day override on the same date cleanly before adding holiday
+    const dates = getDateRangeInclusive(
+      input.start_date,
+      input.end_date || input.start_date
+    );
+    if (dates.length === 0) {
+      throw new Error(
+        'Please select a valid Start Date and End Date (max 62 days).'
+      );
+    }
+    const cleanName = input.name.trim() || 'State HQ Holiday';
+
     await client
       .from('working_day_overrides')
       .delete()
-      .eq('override_date', input.holiday_date);
+      .in('override_date', dates);
+
+    const payload = dates.map((d) => ({
+      holiday_date: d,
+      name: cleanName,
+    }));
 
     const { data, error } = await client
       .from('holidays')
-      .upsert(
-        {
-          holiday_date: input.holiday_date,
-          name: input.name.trim(),
-        },
-        { onConflict: 'holiday_date' }
-      )
-      .select('*')
-      .single();
+      .upsert(payload, { onConflict: 'holiday_date' })
+      .select('*');
     if (error) {
       throw toError(error);
     }
-    return data as Holiday;
+    return (data ?? []) as Holiday[];
+  },
+
+  async seedAnnualFixedHolidays(year: number): Promise<Holiday[]> {
+    const client = requireSupabase();
+    const fixedRows = getFixedHolidaysForYear(year);
+    const dates = fixedRows.map((r) => r.holiday_date);
+    await client
+      .from('working_day_overrides')
+      .delete()
+      .in('override_date', dates);
+
+    const { data, error } = await client
+      .from('holidays')
+      .upsert(fixedRows, { onConflict: 'holiday_date' })
+      .select('*');
+    if (error) {
+      throw toError(error, 'Failed to seed annual fixed holidays.');
+    }
+    return (data ?? []) as Holiday[];
   },
 
   async removeHoliday(id: string): Promise<void> {
@@ -1343,6 +1446,27 @@ export const dataClient = {
     }
 
     const row = data as Record<string, unknown>;
+    const rawPeers = Array.isArray(row.peer_breakdown)
+      ? (row.peer_breakdown as Array<Record<string, unknown>>)
+      : [];
+    const peer_breakdown: PeerComparisonRow[] = rawPeers.map((p) => ({
+      rank: Number(p.rank ?? 1),
+      is_self: Boolean(p.is_self),
+      peer_label: String(p.peer_label ?? ''),
+      district: String(p.district ?? ''),
+      days_worked: Number(p.days_worked ?? 0),
+      full_days: Number(p.full_days ?? 0),
+      half_days: Number(p.half_days ?? 0),
+      on_time_days: Number(p.on_time_days ?? 0),
+      attendance_pct: Number(p.attendance_pct ?? 0),
+      score_points: Number(p.score_points ?? 0),
+      current_streak: Number(p.current_streak ?? 0),
+      best_streak: Number(p.best_streak ?? 0),
+      standout_tags: Array.isArray(p.standout_tags)
+        ? p.standout_tags.map(String)
+        : [],
+    }));
+
     return {
       available: Boolean(row.available),
       month: String(row.month ?? month ?? getIstDateString().slice(0, 7)),
@@ -1363,6 +1487,12 @@ export const dataClient = {
       score_points: Number(row.score_points ?? 0),
       current_streak: Number(row.current_streak ?? 0),
       best_streak: Number(row.best_streak ?? 0),
+      last_attended_date:
+        typeof row.last_attended_date === 'string'
+          ? row.last_attended_date
+          : null,
+      bridged_holidays_count: Number(row.bridged_holidays_count ?? 0),
+      peer_breakdown,
       error: typeof row.error === 'string' ? row.error : undefined,
     };
   },

@@ -16,6 +16,7 @@ import type {
   School,
 } from '../../types/domain';
 import { formatIstDateTime, getIstDateString } from '../../services/monthlyReport';
+import { KpiRowSkeleton, TableRowsSkeleton } from '../common/SkeletonLoaders';
 import { StatusBadge } from '../common/StatusBadge';
 
 export interface AdminOverviewTabProps {
@@ -165,6 +166,13 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
       </div>
 
       {/* 5 KPI Cards */}
+      {loading && employees.length === 0 && records.length === 0 ? (
+        <>
+          <KpiRowSkeleton count={5} />
+          <TableRowsSkeleton rows={4} />
+        </>
+      ) : (
+      <>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between">
@@ -405,6 +413,8 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 };

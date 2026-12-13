@@ -1,9 +1,15 @@
 import { getServerTimePayload } from './geofenceValidator.js';
+import {
+  defaultSmtpSender,
+  resolveSmtpConfig,
+  type SmtpSender,
+} from './webhookHandlers.js';
 
 export interface SupabaseAdminServiceConfig {
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
   fetchImpl?: typeof fetch;
+  smtpSender?: SmtpSender;
 }
 
 export type AdminAuthResult =
@@ -45,6 +51,27 @@ export interface MonthlyAdminReportPayload {
   employees: MonthlyAdminEmployeeRow[];
 }
 
+export interface SelfieCleanupResult {
+  ok: boolean;
+  retention_days: number;
+  cutoff_date: string;
+  records_cleaned: number;
+  objects_deleted: number;
+}
+
+export interface NightlyDigestResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  ist_date: string;
+  recipients: string[];
+  approved_staff: number;
+  present_full: number;
+  present_half: number;
+  absent_count: number;
+  unresolved_alerts: number;
+}
+
 export interface SupabaseAdminClient {
   verifyAuthenticatedJwt: (
     authorizationHeader: string | undefined
@@ -54,6 +81,12 @@ export interface SupabaseAdminClient {
     retentionDays?: number;
     targetMonth?: string;
   }) => Promise<TelemetryRollupSummary>;
+  cleanupExpiredSelfies: (
+    retentionDays?: number
+  ) => Promise<SelfieCleanupResult>;
+  sendNightlyHqDigest: (input?: {
+    force?: boolean;
+  }) => Promise<NightlyDigestResult>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
 }
 
@@ -506,10 +539,254 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const smtpSender = config.smtpSender ?? defaultSmtpSender;
+
+  const cleanupExpiredSelfies = async (
+    retentionDaysOverride?: number
+  ): Promise<SelfieCleanupResult> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const cfgRows = await restGet<Array<{ selfie_retention_days?: number }>>(
+      'app_config?select=selfie_retention_days&order=updated_at.desc&limit=1'
+    ).catch(() => []);
+    const configuredDays = Number(cfgRows[0]?.selfie_retention_days ?? 180);
+    const retentionDays = Math.max(
+      30,
+      Math.min(
+        3650,
+        Math.round(retentionDaysOverride ?? (Number.isFinite(configuredDays) ? configuredDays : 180))
+      )
+    );
+
+    const todayIst = getServerTimePayload().istDate;
+    const cutoffDt = new Date(`${todayIst}T00:00:00.000Z`);
+    cutoffDt.setUTCDate(cutoffDt.getUTCDate() - retentionDays);
+    const cutoffDate = cutoffDt.toISOString().slice(0, 10);
+
+    const expiredRows = await restGet<
+      Array<{
+        id: string;
+        checkin_photo_path: string | null;
+        checkout_photo_path: string | null;
+      }>
+    >(
+      `attendance_records?select=id,checkin_photo_path,checkout_photo_path&attendance_date=lt.${cutoffDate}&or=(checkin_photo_path.not.is.null,checkout_photo_path.not.is.null)&limit=500`
+    );
+
+    const paths = expiredRows
+      .flatMap((r) => [r.checkin_photo_path, r.checkout_photo_path])
+      .filter((p): p is string => Boolean(p && p.trim()));
+
+    if (paths.length > 0) {
+      const storageResp = await fetchImpl(
+        `${url}/storage/v1/object/attendance-selfies`,
+        {
+          method: 'DELETE',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ prefixes: paths }),
+        }
+      );
+      if (!storageResp.ok) {
+        const txt = await storageResp.text().catch(() => '');
+        throw new Error(
+          txt || `Failed to delete expired selfies (${storageResp.status}).`
+        );
+      }
+
+      const ids = expiredRows.map((r) => r.id);
+      const patchResp = await fetchImpl(
+        `${url}/rest/v1/attendance_records?id=in.(${ids.map((id) => encodeURIComponent(id)).join(',')})`,
+        {
+          method: 'PATCH',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify({
+            checkin_photo_path: null,
+            checkout_photo_path: null,
+          }),
+        }
+      );
+      if (!patchResp.ok) {
+        const txt = await patchResp.text().catch(() => '');
+        throw new Error(
+          txt || `Failed to clear photo paths (${patchResp.status}).`
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      retention_days: retentionDays,
+      cutoff_date: cutoffDate,
+      records_cleaned: expiredRows.length,
+      objects_deleted: paths.length,
+    };
+  };
+
+  const sendNightlyHqDigest = async (input?: {
+    force?: boolean;
+  }): Promise<NightlyDigestResult> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const todayIst = getServerTimePayload().istDate;
+    const [
+      cfgRows,
+      adminRows,
+      employees,
+      todayRecords,
+      todayHolidays,
+      todayOverrides,
+      unresolvedAlerts,
+    ] = await Promise.all([
+      restGet<Array<{ nightly_digest_enabled?: boolean }>>(
+        'app_config?select=nightly_digest_enabled&order=updated_at.desc&limit=1'
+      ).catch(() => []),
+      restGet<Array<{ email: string }>>('admin_emails?select=email'),
+      restGet<RawEmployee[]>(
+        'employees?select=id,full_name,hsg_id,email,designation,approval_status&approval_status=eq.approved&order=full_name.asc'
+      ),
+      restGet<RawAttendanceRecord[]>(
+        `attendance_records?select=employee_id,attendance_date,attendance_type,checkin_at,checkin_geofence_status,checkout_geofence_status&attendance_date=eq.${todayIst}`
+      ),
+      restGet<Array<{ name: string }>>(
+        `holidays?select=name&holiday_date=eq.${todayIst}`
+      ),
+      restGet<Array<{ reason: string }>>(
+        `working_day_overrides?select=reason&override_date=eq.${todayIst}`
+      ).catch(() => []),
+      restGet<Array<{ id: string }>>(
+        'cheat_alerts?select=id&resolved=eq.false'
+      ).catch(() => []),
+    ]);
+
+    const enabled = Boolean(cfgRows[0]?.nightly_digest_enabled);
+    if (!input?.force && !enabled) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: 'nightly_digest_enabled is disabled in Admin Settings.',
+        ist_date: todayIst,
+        recipients: [],
+        approved_staff: employees.length,
+        present_full: 0,
+        present_half: 0,
+        absent_count: 0,
+        unresolved_alerts: unresolvedAlerts.length,
+      };
+    }
+
+    const smtp = resolveSmtpConfig();
+    const recipients = Array.from(
+      new Set([
+        ...adminRows.map((a) => a.email.trim().toLowerCase()).filter(Boolean),
+        ...(process.env.ADMIN_ALERT_EMAIL
+          ? [process.env.ADMIN_ALERT_EMAIL.trim().toLowerCase()]
+          : []),
+      ])
+    );
+
+    const checkedInIds = new Set(
+      todayRecords.filter((r) => r.checkin_at).map((r) => r.employee_id)
+    );
+    const presentFull = todayRecords.filter(
+      (r) => r.checkin_at && r.attendance_type === 'full_day'
+    ).length;
+    const presentHalf = todayRecords.filter(
+      (r) => r.checkin_at && r.attendance_type === 'half_day'
+    ).length;
+    const absentEmployees = employees.filter((e) => !checkedInIds.has(e.id));
+
+    if (!smtp.configured || recipients.length === 0) {
+      return {
+        ok: true,
+        skipped: true,
+        reason:
+          'SMTP credentials or authorized admin recipients are not configured.',
+        ist_date: todayIst,
+        recipients,
+        approved_staff: employees.length,
+        present_full: presentFull,
+        present_half: presentHalf,
+        absent_count: absentEmployees.length,
+        unresolved_alerts: unresolvedAlerts.length,
+      };
+    }
+
+    const holidayLabel =
+      todayOverrides[0]?.reason
+        ? `Override Working Day (${todayOverrides[0].reason})`
+        : todayHolidays[0]?.name
+          ? `Holiday (${todayHolidays[0].name})`
+          : 'Regular Schedule';
+
+    const subject = `[HSG Telangana HQ Digest · ${todayIst}] ${presentFull + presentHalf}/${employees.length} Present`;
+    const bodyText = [
+      'Hindustan Scouts & Guides — Telangana State Headquarters',
+      `Daily Attendance Digest for ${todayIst} (IST)`,
+      `Schedule Status: ${holidayLabel}`,
+      '------------------------------------------------------',
+      `Approved Staff: ${employees.length}`,
+      `Present Full Day: ${presentFull}`,
+      `Present Half Day: ${presentHalf}`,
+      `No Check-In Recorded: ${absentEmployees.length}`,
+      `Open Security Alerts: ${unresolvedAlerts.length}`,
+      '',
+      absentEmployees.length > 0
+        ? `Missing Staff:\n${absentEmployees
+            .slice(0, 30)
+            .map((e) => `- ${e.full_name} (${e.hsg_id}, ${e.designation})`)
+            .join('\n')}`
+        : 'All approved staff completed check-in today.',
+    ].join('\n');
+
+    await smtpSender({
+      host: smtp.smtpHost,
+      port: smtp.smtpPort,
+      secure: smtp.smtpSecure,
+      user: smtp.smtpUser,
+      pass: smtp.smtpPass,
+      from: smtp.alertFromEmail,
+      to: recipients.join(', '),
+      subject,
+      text: bodyText,
+    });
+
+    return {
+      ok: true,
+      ist_date: todayIst,
+      recipients,
+      approved_staff: employees.length,
+      present_full: presentFull,
+      present_half: presentHalf,
+      absent_count: absentEmployees.length,
+      unresolved_alerts: unresolvedAlerts.length,
+    };
+  };
+
   return {
     verifyAuthenticatedJwt,
     verifyAdminJwt,
     runTelemetryRollup,
+    cleanupExpiredSelfies,
+    sendNightlyHqDigest,
     fetchMonthlyAdminReport,
   };
 }

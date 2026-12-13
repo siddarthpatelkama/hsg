@@ -22,6 +22,7 @@ import type {
 import { dataClient } from '../../services/dataClient';
 import * as antiCheat from '../../services/antiCheatService';
 import * as appUpdater from '../../services/appUpdater';
+import { getIstDateString } from '../../services/monthlyReport';
 import { App } from '../../App';
 import { EmployeePortal } from '../../pages/employee/EmployeePortal';
 import { LegalPage } from '../../pages/LegalPages';
@@ -30,6 +31,7 @@ import { AdminPortal } from '../../pages/admin/AdminPortal';
 import { AttendanceRegisterTab } from '../admin/AttendanceRegisterTab';
 import { SchoolsManagerTab } from '../admin/SchoolsManagerTab';
 import { AppUpdateBanner } from '../common/AppUpdateBanner';
+import { ToastProvider } from '../common/ToastProvider';
 
 vi.mock('leaflet', () => {
   const makeInstance = () => {
@@ -402,7 +404,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
           isMockGps: false,
         })
       );
-      expect(screen.getByText(/Check-In recorded at/i)).toBeTruthy();
+      expect(screen.getAllByText(/Check-In recorded at/i).length).toBeGreaterThanOrEqual(1);
     });
 
     // Duplicate Check-In click must inform user instead of resetting form
@@ -481,10 +483,8 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
-    // Must not flash empty ProfileSetupCard before schools arrive
-    expect(
-      screen.getByText(/Loading assigned school and attendance status/i)
-    ).toBeTruthy();
+    // Must not flash empty ProfileSetupCard before schools arrive; renders Skeleton Loader
+    expect(screen.getByTestId('skeleton-card')).toBeTruthy();
     expect(screen.queryByText(/Complete Staff Profile Setup/i)).toBeNull();
 
     resolveSchools(SAMPLE_SCHOOLS);
@@ -719,6 +719,9 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
     fireEvent.click(
+      within(dialog).getByTestId('setting-enforce-assigned-school-switch')
+    );
+    fireEvent.click(
       within(dialog).getByRole('button', { name: /Save GPS & Geofence/i })
     );
 
@@ -728,10 +731,34 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         default_geofence_radius_m: 200,
         onboarding_mode: 'auto_lock',
         allow_field_profile_edit: true,
+        enforce_assigned_school: true,
       });
     });
 
     // Switch to Section 3: Telemetry & Storage Retention
+    const cleanupSpy = vi
+      .spyOn(dataClient, 'triggerSelfieCleanup')
+      .mockResolvedValue({
+        ok: true,
+        retention_days: 90,
+        cutoff_date: '2026-09-14',
+        records_cleaned: 12,
+        objects_deleted: 19,
+      });
+    const digestSpy = vi
+      .spyOn(dataClient, 'triggerNightlyDigest')
+      .mockResolvedValue({
+        ok: true,
+        skipped: false,
+        ist_date: '2026-12-13',
+        recipients: ['hindustanscoutsandguidestg@gmail.com'],
+        approved_staff: 10,
+        present_full: 8,
+        present_half: 1,
+        absent_count: 1,
+        unresolved_alerts: 0,
+      });
+
     fireEvent.click(within(dialog).getByTestId('settings-nav-storage'));
     expect(
       await within(dialog).findByRole('heading', {
@@ -742,13 +769,38 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       within(dialog).getByLabelText(/Raw Telemetry Retention Window/i),
       { target: { value: '15' } }
     );
+    fireEvent.change(
+      within(dialog).getByLabelText(/Selfie Photo Retention Window/i),
+      { target: { value: '90' } }
+    );
+    fireEvent.click(
+      within(dialog).getByTestId('setting-nightly-digest-switch')
+    );
     fireEvent.click(
       within(dialog).getByRole('button', { name: /Save Retention Policy/i })
     );
     await waitFor(() => {
       expect(updateCfgSpy).toHaveBeenCalledWith({
         telemetry_retention_days: 15,
+        selfie_retention_days: 90,
+        nightly_digest_enabled: true,
       });
+    });
+
+    fireEvent.click(within(dialog).getByTestId('settings-cleanup-selfies-btn'));
+    await waitFor(() => {
+      expect(cleanupSpy).toHaveBeenCalledWith(90);
+      expect(
+        within(dialog).getByText(/deleted 19 expired file\(s\) from 12 record\(s\)/i)
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(within(dialog).getByTestId('settings-send-digest-btn'));
+    await waitFor(() => {
+      expect(digestSpy).toHaveBeenCalled();
+      expect(
+        within(dialog).getByText(/Sent HQ Digest \(2026-12-13\)/i)
+      ).toBeTruthy();
     });
 
     // Switch to Section 4: Admin Access
@@ -794,29 +846,37 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     });
   });
 
-  it('AttendanceRegisterTab: View Selfies recovers from broken signed URL via blob fallback and surfaces error + Retry when denied', async () => {
+  it('AttendanceRegisterTab: defaults to Last 30 Days with All Time & pagination controls, recovers broken selfie URL + Retry', async () => {
+    const todayRecDate = getIstDateString();
     const rec: AttendanceRecord = {
       id: 'att-reg-1',
       employee_id: EMPLOYEE_PROFILE.id,
       school_id: 'sch-hq',
-      attendance_date: '2026-12-13',
+      attendance_date: todayRecDate,
       attendance_type: 'full_day',
-      checkin_at: '2026-12-13T04:15:00.000Z',
+      checkin_at: `${todayRecDate}T04:15:00.000Z`,
       checkin_lat: 17.4036,
       checkin_lng: 78.5144,
       checkin_accuracy: 10,
       checkin_distance_m: 5,
-      checkin_photo_path: 'uid-staff-1/2026-12-13/checkin.jpg',
+      checkin_photo_path: 'uid-staff-1/checkin.jpg',
       checkin_geofence_status: 'inside',
-      checkout_at: '2026-12-13T11:15:00.000Z',
+      checkout_at: `${todayRecDate}T11:15:00.000Z`,
       checkout_lat: 17.4036,
       checkout_lng: 78.5144,
       checkout_accuracy: 11,
       checkout_distance_m: 6,
-      checkout_photo_path: 'uid-staff-1/2026-12-13/checkout.jpg',
+      checkout_photo_path: 'uid-staff-1/checkout.jpg',
       checkout_geofence_status: 'inside',
       risk_score: 0,
       flags: {},
+    };
+    const oldRec: AttendanceRecord = {
+      ...rec,
+      id: 'att-reg-old',
+      attendance_date: '2025-01-10',
+      checkin_at: '2025-01-10T04:15:00.000Z',
+      checkout_at: '2025-01-10T11:15:00.000Z',
     };
 
     vi.spyOn(dataClient, 'resolveSelfieDisplayUrl')
@@ -829,13 +889,20 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
 
     render(
       React.createElement(AttendanceRegisterTab, {
-        records: [rec],
+        records: [rec, oldRec],
         employees: [EMPLOYEE_PROFILE],
         schools: SAMPLE_SCHOOLS,
         checkinCutoffIst: '09:30',
         onRefresh: async () => {},
       })
     );
+
+    // Last 30 Days is active by default so old 2025 record is excluded until All Time is clicked
+    expect(screen.getByText(/Showing/i).textContent).toContain('1');
+    fireEvent.click(screen.getByTestId('register-window-all'));
+    expect(screen.getByText(/Showing/i).textContent).toContain('2');
+    fireEvent.click(screen.getByTestId('register-window-last30'));
+    expect(screen.getByText(/Showing/i).textContent).toContain('1');
 
     // 04:15 UTC is 09:45 IST (> 09:30 cutoff), so Late badge must display cleanly
     expect(screen.getByText('Late')).toBeTruthy();
@@ -852,7 +919,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     fireEvent.error(checkinImg);
 
     await waitFor(() => {
-      expect(dlSpy).toHaveBeenCalledWith('uid-staff-1/2026-12-13/checkin.jpg');
+      expect(dlSpy).toHaveBeenCalledWith('uid-staff-1/checkin.jpg');
       expect(checkinImg.getAttribute('src')).toBe('blob:admin-fallback-checkin');
     });
   });
@@ -1356,6 +1423,40 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       score_points: 32,
       current_streak: 9,
       best_streak: 14,
+      last_attended_date: day02,
+      bridged_holidays_count: 2,
+      peer_breakdown: [
+        {
+          rank: 1,
+          is_self: false,
+          peer_label: 'Peer Scout Master #1',
+          district: 'Warangal',
+          days_worked: 18,
+          full_days: 17,
+          half_days: 1,
+          on_time_days: 17,
+          attendance_pct: 94.4,
+          score_points: 35,
+          current_streak: 16,
+          best_streak: 16,
+          standout_tags: ['94%+ Attendance', '16d Streak'],
+        },
+        {
+          rank: 3,
+          is_self: true,
+          peer_label: 'You (Arjun Rao)',
+          district: 'Hyderabad',
+          days_worked: 16,
+          full_days: 16,
+          half_days: 0,
+          on_time_days: 16,
+          attendance_pct: 88.9,
+          score_points: 32,
+          current_streak: 9,
+          best_streak: 14,
+          standout_tags: ['All Full Days', 'Zero Exceptions'],
+        },
+      ],
     });
 
     render(
@@ -1368,19 +1469,37 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
-    // 1. Employee Standing Card shows Progress, Fail-Proof Streak & Anonymized Rank (#3 of 24 Scout Masters)
+    // 1. Employee Standing Card uses strict "Monthly Progress", "Streak", "Rank" terminology
     const standingCard = await screen.findByTestId('employee-standing-card');
+    expect(standingCard.textContent).not.toMatch(/Fail-Proof Streak/i);
+    expect(standingCard.textContent).not.toMatch(/Anonymized Peer Rank/i);
     expect(within(standingCard).getByTestId('employee-progress-headline').textContent).toContain('16 / 18');
     expect(within(standingCard).getByTestId('employee-streak-headline').textContent).toContain('9');
     expect(within(standingCard).getByTestId('employee-rank-headline').textContent).toContain('#3 of 24 Scout Masters');
     // Colleague name must never appear in employee view
     expect(standingCard.textContent).not.toContain('Deepa Reddy');
 
+    // Tapping Streak reveals Streak & Best Streak details; tapping Rank reveals peer comparison & standout tags
+    fireEvent.click(within(standingCard).getByTestId('standing-streak-btn'));
+    const streakPanel = await within(standingCard).findByTestId('streak-details-panel');
+    expect(streakPanel.textContent).toContain('14 days');
+    expect(streakPanel.textContent).toContain('Holidays / Sundays Bridged');
+    expect(streakPanel.textContent).toContain('2 days');
+
+    fireEvent.click(within(standingCard).getByTestId('standing-rank-btn'));
+    const rankPanel = await within(standingCard).findByTestId('rank-details-panel');
+    expect(rankPanel.textContent).toContain('Peer Scout Master #1');
+    expect(rankPanel.textContent).toContain('94%+ Attendance');
+    expect(rankPanel.textContent).toContain('+5.5% (+1 Full)');
+
+    // Tapping Monthly Progress automatically opens the Calendar
+    fireEvent.click(within(standingCard).getByTestId('standing-monthly-progress-btn'));
+    const openedCalFromProgress = await screen.findByTestId('attendance-calendar-panel');
+    expect(openedCalFromProgress).toBeTruthy();
+
     // 2. Two-tone green styling distinguishes Full Day vs Half Day
-    fireEvent.click(screen.getByTestId('staff-calendar-btn'));
-    const staffCal = await screen.findByTestId('attendance-calendar-panel');
-    const fullTile = within(staffCal).getByTestId(`cal-day-${day01}`);
-    const halfTile = within(staffCal).getByTestId(`cal-day-${day02}`);
+    const fullTile = within(openedCalFromProgress).getByTestId(`cal-day-${day01}`);
+    const halfTile = within(openedCalFromProgress).getByTestId(`cal-day-${day02}`);
     expect(fullTile.getAttribute('data-status')).toBe('present_full');
     expect(halfTile.getAttribute('data-status')).toBe('present_half');
     expect(fullTile.className).toContain('#BBF7D0');
@@ -1439,5 +1558,235 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(within(adminCal).getByTestId('calendar-month-theme-badge').textContent).toContain('Makar Sankranti');
     fireEvent.change(monthInput, { target: { value: '2026-10' } });
     expect(within(adminCal).getByTestId('calendar-month-theme-badge').textContent).toContain('Dasara & Bathukamma');
+  });
+
+  it('Scoutmaster Default Order + 3-Item Hamburger + Assigned School Lock + Offline Weak-Network Retry + Official Receipt', async () => {
+    setupMockCanvasAndMedia();
+    const todayIst = getIstDateString();
+    const lockedConfig: AppConfig = {
+      ...APP_CONFIG,
+      enforce_assigned_school: true,
+    };
+
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(antiCheat, 'acquireVerifiedLocation').mockResolvedValue(
+      makeGpsResult({ lat: 17.40365, lng: 78.51445 })
+    );
+
+    const { container } = render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(EmployeePortal, {
+          session: STAFF_SESSION,
+          employee: EMPLOYEE_PROFILE,
+          appConfig: lockedConfig,
+          onRefreshProfile: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const profileBox = await screen.findByTestId('scoutmaster-profile-box');
+    const actionBox = screen.getByTestId('scoutmaster-action-box');
+    const todayBox = screen.getByTestId('todays-attendance-box');
+    const standingBox = screen.getByTestId('employee-standing-card');
+
+    // Assert exact top-to-bottom order: Profile -> Check-In/Out -> Today's Attendance -> Monthly Progress
+    expect(
+      profileBox.compareDocumentPosition(actionBox) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      actionBox.compareDocumentPosition(todayBox) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      todayBox.compareDocumentPosition(standingBox) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    expect(profileBox.textContent).toContain('Approved');
+    expect(profileBox.textContent).toContain('Logged In');
+    expect(profileBox.textContent).toContain('HSG/TS/000213/2026');
+    expect(profileBox.textContent).toContain('Scout Master');
+
+    // Hamburger menu shows 3 quick items
+    fireEvent.click(screen.getByTestId('header-hamburger-btn'));
+    const hamburgerMenu = await screen.findByTestId('header-hamburger-menu');
+    expect(within(hamburgerMenu).getAllByRole('menuitem')).toHaveLength(3);
+
+    // Start Check-In -> assigned school must be locked
+    fireEvent.click(screen.getByTestId('staff-checkin-btn'));
+    expect(await screen.findByTestId('assigned-school-locked-notice')).toBeTruthy();
+    const schoolSelect = screen.getByLabelText(/School \/ HQ Location/i) as HTMLSelectElement;
+    expect(schoolSelect.disabled).toBe(true);
+
+    // Capture live selfie
+    fireEvent.click(await screen.findByTestId('open-camera-btn'));
+    const videoEl = await waitFor(() => {
+      const v = container.querySelector('video');
+      expect(v).toBeTruthy();
+      return v as HTMLVideoElement;
+    });
+    fireEvent.loadedData(videoEl);
+    fireEvent.click(await screen.findByTestId('capture-selfie-btn'));
+
+    // Simulate rural offline network error on Submit -> triggers preserved Retry Upload state
+    const submitSpy = vi
+      .spyOn(dataClient, 'submitAttendanceAction')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    fireEvent.click(await screen.findByTestId('submit-attendance-btn'));
+    const offlineBanner = await screen.findByTestId('offline-upload-banner');
+    expect(offlineBanner.textContent).toContain(
+      'No internet — captured selfie & GPS saved safely, tap Retry Upload when signal returns'
+    );
+    expect(screen.getByTestId('submit-attendance-btn').textContent).toContain(
+      'Retry Upload'
+    );
+
+    const completedRecord: AttendanceRecord = {
+      id: 'att-complete-1',
+      employee_id: EMPLOYEE_PROFILE.id,
+      school_id: 'sch-hq',
+      attendance_date: todayIst,
+      attendance_type: 'full_day',
+      checkin_at: `${todayIst}T03:30:00.000Z`,
+      checkin_lat: 17.40365,
+      checkin_lng: 78.51445,
+      checkin_accuracy: 12,
+      checkin_distance_m: 8,
+      checkin_photo_path: 'uid-staff-1/checkin.jpg',
+      checkin_geofence_status: 'inside',
+      checkout_at: `${todayIst}T11:30:00.000Z`,
+      checkout_lat: 17.40365,
+      checkout_lng: 78.51445,
+      checkout_accuracy: 11,
+      checkout_distance_m: 9,
+      checkout_photo_path: 'uid-staff-1/checkout.jpg',
+      checkout_geofence_status: 'inside',
+      risk_score: 0,
+      flags: {},
+    };
+
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(completedRecord);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([completedRecord]);
+    submitSpy.mockResolvedValueOnce({
+      success: true,
+      record: completedRecord,
+      distanceMeters: 8,
+      geofenceStatus: 'inside',
+      error: null,
+      alertTriggered: false,
+    });
+
+    fireEvent.click(screen.getByTestId('submit-attendance-btn'));
+    expect(
+      await screen.findByTestId('attendance-completed-receipt')
+    ).toBeTruthy();
+  });
+
+  it('AdminPortal: Holiday Date Range, One-Click Seed Fixed Holidays, and StaffDirectory Bulk CSV Import', async () => {
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listWorkingDayOverrides').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([
+      {
+        id: 'adm-1',
+        email: ADMIN_SESSION.email,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+
+    const addRangeSpy = vi
+      .spyOn(dataClient, 'addHolidayRange')
+      .mockResolvedValue([]);
+    const seedSpy = vi
+      .spyOn(dataClient, 'seedAnnualFixedHolidays')
+      .mockResolvedValue([]);
+    const preRegSpy = vi
+      .spyOn(dataClient, 'preRegisterEmployee')
+      .mockResolvedValue(EMPLOYEE_PROFILE);
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(AdminPortal, {
+          session: ADMIN_SESSION,
+          appConfig: APP_CONFIG,
+          onRefreshConfig: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    // Profile Metrics -> Monthly View -> Holiday Management Range + Seed Fixed Holidays
+    fireEvent.click(await screen.findByTestId('admin-tab-metrics'));
+    fireEvent.click(await screen.findByRole('button', { name: /Manage Holidays/i }));
+
+    const holidayForm = screen
+      .getByPlaceholderText(/Bathukamma/i)
+      .closest('form') as HTMLFormElement;
+    fireEvent.change(within(holidayForm).getByLabelText('Holiday start date'), {
+      target: { value: '2026-12-24' },
+    });
+    fireEvent.change(within(holidayForm).getByLabelText('Holiday end date'), {
+      target: { value: '2026-12-26' },
+    });
+    fireEvent.change(within(holidayForm).getByPlaceholderText(/Bathukamma/i), {
+      target: { value: 'Winter Break' },
+    });
+    fireEvent.click(
+      within(holidayForm).getByRole('button', { name: /Add Holiday Range/i })
+    );
+
+    await waitFor(() => {
+      expect(addRangeSpy).toHaveBeenCalledWith({
+        start_date: '2026-12-24',
+        end_date: '2026-12-26',
+        name: 'Winter Break',
+      });
+    });
+
+    fireEvent.click(screen.getByTestId('monthly-seed-holidays-btn'));
+    await waitFor(() => {
+      expect(seedSpy).toHaveBeenCalled();
+    });
+
+    // Staff Tab -> Bulk Import CSV Drawer
+    fireEvent.click(screen.getByTestId('admin-tab-staff'));
+    fireEvent.click(await screen.findByTestId('toggle-bulk-csv-btn'));
+    fireEvent.change(screen.getByTestId('bulk-csv-textarea'), {
+      target: {
+        value:
+          'full_name,email,hsg_id,designation,school\n' +
+          'Meera Devi,meera@gmail.com,HSG-TG-2001,Guide Captain,Sage School',
+      },
+    });
+    const previewTable = await screen.findByTestId('bulk-csv-preview-table');
+    expect(previewTable.textContent).toContain('Meera Devi');
+    expect(previewTable.textContent).toContain('Sage School Medipalli');
+
+    fireEvent.click(screen.getByTestId('bulk-csv-import-btn'));
+    await waitFor(() => {
+      expect(preRegSpy).toHaveBeenCalledWith({
+        email: 'meera@gmail.com',
+        full_name: 'Meera Devi',
+        hsg_id: 'HSG-TG-2001',
+        designation: 'Guide Captain',
+        assigned_school_id: 'sch-sage',
+        approval_status: 'approved',
+      });
+    });
   });
 });

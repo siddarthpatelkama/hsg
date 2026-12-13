@@ -153,6 +153,34 @@ export function createAppServer(options: AppServerOptions = {}): Server {
   const adminClient =
     options.supabaseAdminClient ?? createSupabaseAdminClient();
 
+  const verifyCronOrAdminAccess = async (
+    req: IncomingMessage,
+    res: ServerResponse
+  ): Promise<boolean> => {
+    const providedCron = String(
+      req.headers['x-cron-secret'] ?? req.headers['x-webhook-secret'] ?? ''
+    ).trim();
+    const hasValidCronSecret = Boolean(
+      cronSecret && providedCron && providedCron === cronSecret
+    );
+    if (hasValidCronSecret) return true;
+
+    const authResult = await adminClient.verifyAdminJwt(
+      req.headers.authorization
+    );
+    if (!authResult.ok) {
+      writeJson(
+        req,
+        res,
+        authResult.statusCode,
+        { ok: false, error: authResult.error },
+        allowedOrigins
+      );
+      return false;
+    }
+    return true;
+  };
+
   return createServer(async (req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
     const rawUrl = req.url ?? '/';
@@ -344,27 +372,8 @@ export function createAppServer(options: AppServerOptions = {}): Server {
     }
 
     if (method === 'POST' && urlPath === '/api/jobs/telemetry-rollup') {
-      const providedCron = String(
-        req.headers['x-cron-secret'] ?? req.headers['x-webhook-secret'] ?? ''
-      ).trim();
-      const hasValidCronSecret = Boolean(
-        cronSecret && providedCron && providedCron === cronSecret
-      );
-
-      if (!hasValidCronSecret) {
-        const authResult = await adminClient.verifyAdminJwt(
-          req.headers.authorization
-        );
-        if (!authResult.ok) {
-          writeJson(
-            req,
-            res,
-            authResult.statusCode,
-            { ok: false, error: authResult.error },
-            allowedOrigins
-          );
-          return;
-        }
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
       }
 
       let body: { retentionDays?: unknown; targetMonth?: unknown };
@@ -416,6 +425,78 @@ export function createAppServer(options: AppServerOptions = {}): Server {
               err instanceof Error
                 ? err.message
                 : 'Telemetry rollup execution failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/jobs/selfie-cleanup') {
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
+      }
+
+      let body: { retentionDays?: unknown } = {};
+      try {
+        body = await readJsonBody<{ retentionDays?: unknown }>(req);
+      } catch {
+        // Ignore empty body safely
+      }
+
+      const retentionDays =
+        typeof body.retentionDays === 'number' &&
+        Number.isInteger(body.retentionDays)
+          ? body.retentionDays
+          : undefined;
+
+      try {
+        const cleanup = await adminClient.cleanupExpiredSelfies(retentionDays);
+        writeJson(req, res, 200, cleanup, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error ? err.message : 'Selfie cleanup failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/jobs/nightly-digest') {
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
+      }
+
+      let body: { force?: unknown } = {};
+      try {
+        body = await readJsonBody<{ force?: unknown }>(req);
+      } catch {
+        // Ignore empty body safely
+      }
+
+      try {
+        const digest = await adminClient.sendNightlyHqDigest({
+          force: Boolean(body.force),
+        });
+        writeJson(req, res, 200, digest, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Nightly digest delivery failed.',
           },
           allowedOrigins
         );
@@ -498,23 +579,59 @@ export interface AutoRollupSchedulerHandle {
 }
 
 export function startDailyTelemetryRollupScheduler(
-  adminClient: Pick<SupabaseAdminClient, 'runTelemetryRollup'> = createSupabaseAdminClient(),
+  adminClient: Pick<SupabaseAdminClient, 'runTelemetryRollup'> &
+    Partial<
+      Pick<
+        SupabaseAdminClient,
+        'cleanupExpiredSelfies' | 'sendNightlyHqDigest'
+      >
+    > = createSupabaseAdminClient(),
   options: { intervalMs?: number; initialDelayMs?: number } = {}
 ): AutoRollupSchedulerHandle {
   let lastRunIstDate = '';
+  let lastDigestIstDate = '';
   let inFlight = false;
 
   const tick = async (): Promise<boolean> => {
-    const todayIst = getServerTimePayload().istDate;
-    if (inFlight || lastRunIstDate === todayIst) {
+    const timePayload = getServerTimePayload();
+    const todayIst = timePayload.istDate;
+    const isAfterDigestHour = timePayload.istTime >= '20:00:00';
+    if (inFlight) {
       return false;
     }
+
+    if (
+      lastRunIstDate === todayIst &&
+      (!adminClient.sendNightlyHqDigest ||
+        !isAfterDigestHour ||
+        lastDigestIstDate === todayIst)
+    ) {
+      return false;
+    }
+
     inFlight = true;
     try {
-      const summary = await adminClient.runTelemetryRollup({});
-      lastRunIstDate = todayIst;
-      console.log('[hsg-auto-rollup]', JSON.stringify(summary));
-      return true;
+      let didWork = false;
+      if (lastRunIstDate !== todayIst) {
+        const summary = await adminClient.runTelemetryRollup({});
+        lastRunIstDate = todayIst;
+        console.log('[hsg-auto-rollup]', JSON.stringify(summary));
+        if (adminClient.cleanupExpiredSelfies) {
+          await adminClient.cleanupExpiredSelfies().catch(() => undefined);
+        }
+        didWork = true;
+      }
+
+      if (
+        isAfterDigestHour &&
+        lastDigestIstDate !== todayIst &&
+        adminClient.sendNightlyHqDigest
+      ) {
+        await adminClient.sendNightlyHqDigest({}).catch(() => undefined);
+        lastDigestIstDate = todayIst;
+        didWork = true;
+      }
+      return didWork;
     } catch (err) {
       console.warn(
         '[hsg-auto-rollup] skipped:',

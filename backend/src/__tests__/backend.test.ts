@@ -896,4 +896,170 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
       });
     }
   });
+
+  it('cleanupExpiredSelfies & sendNightlyHqDigest execute via /api/jobs/selfie-cleanup and /api/jobs/nightly-digest', async () => {
+    const sentEmails: Array<{ to: string; subject: string; text: string }> = [];
+    const deletedStorageBodies: unknown[] = [];
+    const patchedRecords: unknown[] = [];
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      if (u.includes('selfie_retention_days')) {
+        return new Response(JSON.stringify([{ selfie_retention_days: 90 }]), { status: 200 });
+      }
+      if (u.includes('nightly_digest_enabled')) {
+        return new Response(JSON.stringify([{ nightly_digest_enabled: true }]), { status: 200 });
+      }
+      if (u.includes('/rest/v1/admin_emails')) {
+        return new Response(JSON.stringify([{ email: 'hq@hsgtelangana.in' }]), { status: 200 });
+      }
+      if (u.includes('/rest/v1/employees')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'e1',
+              full_name: 'Arjun',
+              hsg_id: 'HSG-1',
+              email: 'a@hsgtelangana.in',
+              designation: 'Scout Master',
+              approval_status: 'approved',
+            },
+            {
+              id: 'e2',
+              full_name: 'Bala',
+              hsg_id: 'HSG-2',
+              email: 'b@hsgtelangana.in',
+              designation: 'Scout Master',
+              approval_status: 'approved',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes('/rest/v1/attendance_records') && (!init?.method || init.method === 'GET')) {
+        if (u.includes('checkin_photo_path')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'rec-old',
+                checkin_photo_path: 'uid-1/2025-01-01/checkin.jpg',
+                checkout_photo_path: 'uid-1/2025-01-01/checkout.jpg',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              employee_id: 'e1',
+              attendance_date: '2026-12-13',
+              attendance_type: 'full_day',
+              checkin_at: '2026-12-13T03:30:00Z',
+              checkin_geofence_status: 'inside',
+              checkout_geofence_status: null,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes('/rest/v1/holidays') || u.includes('/rest/v1/working_day_overrides') || u.includes('/rest/v1/cheat_alerts')) {
+        return new Response('[]', { status: 200 });
+      }
+      if (u.includes('/storage/v1/object/attendance-selfies') && init?.method === 'DELETE') {
+        deletedStorageBodies.push(JSON.parse(String(init.body ?? '{}')));
+        return new Response('[]', { status: 200 });
+      }
+      if (u.includes('/rest/v1/attendance_records') && init?.method === 'PATCH') {
+        patchedRecords.push(JSON.parse(String(init.body ?? '{}')));
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    vi.stubEnv('SMTP_USER', 'alerts@hsgtelangana.in');
+    vi.stubEnv('SMTP_PASS', 'app-pass');
+
+    try {
+      const adminSvc = createSupabaseAdminClient({
+        supabaseUrl: 'https://proj.supabase.co',
+        supabaseServiceRoleKey: 'service-key',
+        fetchImpl: mockFetch as unknown as typeof fetch,
+        smtpSender: async (params) => {
+          sentEmails.push({ to: params.to, subject: params.subject, text: params.text });
+        },
+      });
+
+      const appServer = createAppServer({
+        cronSecret: 'cron-123',
+        requireWebhookSecret: false,
+        requireAuthOnVerifyGeofence: false,
+        supabaseAdminClient: adminSvc,
+      });
+
+      await new Promise<void>((resolve) => {
+        appServer.listen(0, '127.0.0.1', () => resolve());
+      });
+      const port = (appServer.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        const unauth = await fetch(`${base}/api/jobs/selfie-cleanup`, { method: 'POST' });
+        expect(unauth.status).toBe(401);
+
+        const cleanupRes = await fetch(`${base}/api/jobs/selfie-cleanup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'cron-123' },
+          body: JSON.stringify({ retentionDays: 90 }),
+        });
+        expect(cleanupRes.status).toBe(200);
+        const cleanupJson = (await cleanupRes.json()) as {
+          ok: boolean;
+          objects_deleted: number;
+          records_cleaned: number;
+        };
+        expect(cleanupJson).toMatchObject({
+          ok: true,
+          objects_deleted: 2,
+          records_cleaned: 1,
+        });
+        expect(deletedStorageBodies[0]).toEqual({
+          prefixes: [
+            'uid-1/2025-01-01/checkin.jpg',
+            'uid-1/2025-01-01/checkout.jpg',
+          ],
+        });
+        expect(patchedRecords[0]).toEqual({
+          checkin_photo_path: null,
+          checkout_photo_path: null,
+        });
+
+        const digestRes = await fetch(`${base}/api/jobs/nightly-digest`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'cron-123' },
+          body: JSON.stringify({ force: true }),
+        });
+        expect(digestRes.status).toBe(200);
+        const digestJson = (await digestRes.json()) as {
+          ok: boolean;
+          present_full: number;
+          absent_count: number;
+        };
+        expect(digestJson).toMatchObject({
+          ok: true,
+          present_full: 1,
+          absent_count: 1,
+        });
+        expect(sentEmails).toHaveLength(1);
+        expect(sentEmails[0].to).toContain('hq@hsgtelangana.in');
+        expect(sentEmails[0].text).toContain('Bala (HSG-2, Scout Master)');
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          appServer.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

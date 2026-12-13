@@ -46,6 +46,12 @@ export interface ProfileMetricsTabProps {
   workingDayOverrides?: WorkingDayOverride[];
   workingDaysMode?: WorkingDaysMode;
   onAddHoliday?: (input: { holiday_date: string; name: string }) => Promise<void>;
+  onAddHolidayRange?: (input: {
+    start_date: string;
+    end_date?: string;
+    name: string;
+  }) => Promise<unknown>;
+  onSeedAnnualHolidays?: (year: number) => Promise<unknown>;
   onRemoveHoliday?: (id: string) => Promise<void>;
   onDeclareWorkingDay?: (input: {
     override_date: string;
@@ -99,6 +105,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   workingDayOverrides = [],
   workingDaysMode = 'mon_sat',
   onAddHoliday = noopAddHoliday,
+  onAddHolidayRange,
+  onSeedAnnualHolidays,
   onRemoveHoliday = noopRemoveHoliday,
   onDeclareWorkingDay,
   onRemoveWorkingOverride,
@@ -114,6 +122,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   const [selectedMonth, setSelectedMonth] = useState(todayIst.slice(0, 7));
   const [selectedDate, setSelectedDate] = useState(todayIst);
   const [timelineOrder, setTimelineOrder] = useState<'asc' | 'desc'>('desc');
+  const [timelinePage, setTimelinePage] = useState(1);
+  const [timelinePageSize, setTimelinePageSize] = useState<25 | 50>(25);
   const [rollingUp, setRollingUp] = useState(false);
   const [rollupNotice, setRollupNotice] = useState<string | null>(null);
   const [rollupError, setRollupError] = useState<string | null>(null);
@@ -319,6 +329,31 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     alerts,
     timelineOrder,
   ]);
+
+  useEffect(() => {
+    setTimelinePage(1);
+  }, [
+    selectedEmployeeId,
+    scopeMode,
+    selectedMonth,
+    selectedDate,
+    timelineOrder,
+    timelinePageSize,
+  ]);
+
+  const timelineTotalPages = Math.max(
+    1,
+    Math.ceil(summary.events.length / timelinePageSize)
+  );
+  const safeTimelinePage = Math.min(timelinePage, timelineTotalPages);
+  const pagedEvents = useMemo(
+    () =>
+      summary.events.slice(
+        (safeTimelinePage - 1) * timelinePageSize,
+        safeTimelinePage * timelinePageSize
+      ),
+    [summary.events, safeTimelinePage, timelinePageSize]
+  );
 
   const dailyActivityBars = useMemo(() => {
     const matchesScope = (dateStr: string) =>
@@ -745,15 +780,28 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
                 Server IST timestamps including check-in/out upload events
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                setTimelineOrder((o) => (o === 'desc' ? 'asc' : 'desc'))
-              }
-              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              {timelineOrder === 'desc' ? 'Newest First' : 'Oldest First'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Timeline events per page"
+                value={timelinePageSize}
+                onChange={(e) =>
+                  setTimelinePageSize(Number(e.target.value) === 50 ? 50 : 25)
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  setTimelineOrder((o) => (o === 'desc' ? 'asc' : 'desc'))
+                }
+                className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                {timelineOrder === 'desc' ? 'Newest First' : 'Oldest First'}
+              </button>
+            </div>
           </div>
 
           {summary.events.length === 0 ? (
@@ -761,8 +809,9 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
               No telemetry audit events found for this employee in {scopeValue}.
             </p>
           ) : (
-            <div className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
-              {summary.events.map((ev) => (
+            <>
+              <div className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
+                {pagedEvents.map((ev) => (
                 <div key={ev.id} className="px-5 py-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -799,7 +848,35 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
                   )}
                 </div>
               ))}
-            </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-2.5 text-xs text-slate-600">
+                <span className="tabular-nums">
+                  Page {safeTimelinePage} of {timelineTotalPages} ({summary.events.length} events)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="timeline-prev-page"
+                    disabled={safeTimelinePage <= 1}
+                    onClick={() => setTimelinePage((p) => Math.max(1, p - 1))}
+                    className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="timeline-next-page"
+                    disabled={safeTimelinePage >= timelineTotalPages}
+                    onClick={() =>
+                      setTimelinePage((p) => Math.min(timelineTotalPages, p + 1))
+                    }
+                    className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </>
           )}
         </div>
 
@@ -872,6 +949,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             onMonthChange={setSelectedMonth}
             canManageCalendar
             onDeclareHoliday={onAddHoliday}
+            onDeclareHolidayRange={onAddHolidayRange}
+            onSeedAnnualHolidays={onSeedAnnualHolidays}
             onRemoveHoliday={onRemoveHoliday}
             onDeclareWorkingDay={onDeclareWorkingDay}
             onRemoveWorkingOverride={onRemoveWorkingOverride}
@@ -890,6 +969,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             selectedMonth={selectedMonth}
             onSelectedMonthChange={setSelectedMonth}
             onAddHoliday={onAddHoliday}
+            onAddHolidayRange={onAddHolidayRange}
+            onSeedAnnualHolidays={onSeedAnnualHolidays}
             onRemoveHoliday={onRemoveHoliday}
             onRefresh={onRefresh}
             loading={loading}

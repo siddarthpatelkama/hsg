@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Printer,
   RefreshCw,
@@ -18,11 +20,14 @@ import {
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import {
+  computeLastNDaysIso,
   exportDailyRegisterCsv,
   formatIstDateTime,
+  getIstDateString,
   isCheckinAfterCutoff,
   isFullDayCheckoutBeforeTiming,
 } from '../../services/monthlyReport';
+import { TableRowsSkeleton } from '../common/SkeletonLoaders';
 import { StatusBadge } from '../common/StatusBadge';
 
 export interface AttendanceRegisterTabProps {
@@ -78,12 +83,15 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
   loading = false,
 }) => {
   const [search, setSearch] = useState('');
-  const [fromDate, setFromDate] = useState('');
+  const [windowMode, setWindowMode] = useState<'last30' | 'all'>('last30');
+  const [fromDate, setFromDate] = useState(() => computeLastNDaysIso(30));
   const [toDate, setToDate] = useState('');
   const [schoolId, setSchoolId] = useState('all');
   const [designation, setDesignation] = useState<'all' | Designation>('all');
   const [attendanceType, setAttendanceType] = useState<'all' | AttendanceType>('all');
   const [geofenceFilter, setGeofenceFilter] = useState<'all' | GeofenceStatus>('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<25 | 50>(25);
   const [selfieModal, setSelfieModal] = useState<SelfieModalState | null>(null);
 
   const employeesById = useMemo(
@@ -129,6 +137,41 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
     attendanceType,
     geofenceFilter,
   ]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [
+    search,
+    fromDate,
+    toDate,
+    schoolId,
+    designation,
+    attendanceType,
+    geofenceFilter,
+    pageSize,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedRecords = useMemo(
+    () =>
+      filteredRecords.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredRecords, safePage, pageSize]
+  );
+
+  const handleSelectLast30 = () => {
+    setWindowMode('last30');
+    setFromDate(computeLastNDaysIso(30, getIstDateString()));
+    setToDate('');
+    setPage(1);
+  };
+
+  const handleSelectAllTime = () => {
+    setWindowMode('all');
+    setFromDate('');
+    setToDate('');
+    setPage(1);
+  };
 
   const handleExportCsv = () => {
     const csv = exportDailyRegisterCsv(filteredRecords, employeesById, schoolsById);
@@ -320,8 +363,12 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
           </label>
           <input
             type="date"
+            aria-label="From Date (IST)"
             value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
+            onChange={(e) => {
+              setWindowMode('all');
+              setFromDate(e.target.value);
+            }}
             className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />
         </div>
@@ -332,8 +379,12 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
           </label>
           <input
             type="date"
+            aria-label="To Date (IST)"
             value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
+            onChange={(e) => {
+              setWindowMode('all');
+              setToDate(e.target.value);
+            }}
             className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
           />
         </div>
@@ -424,12 +475,60 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
       </div>
 
       {/* Register Table */}
+      {loading && records.length === 0 ? (
+        <TableRowsSkeleton rows={6} />
+      ) : (
       <div className="print-container overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="no-print flex items-center justify-between border-b border-slate-100 px-4 py-2.5 text-xs text-slate-500">
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 text-xs text-slate-500">
           <span>
             Showing <strong className="text-slate-800">{filteredRecords.length}</strong>{' '}
             of {records.length} attendance records
+            {windowMode === 'last30' ? ' (Last 30 Days)' : ''}
           </span>
+
+          <div
+            data-testid="register-window-toggle"
+            className="flex flex-wrap items-center gap-2"
+          >
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                data-testid="register-window-last30"
+                onClick={handleSelectLast30}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  windowMode === 'last30'
+                    ? 'bg-hsg-navy text-white'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Last 30 Days
+              </button>
+              <button
+                type="button"
+                data-testid="register-window-all"
+                onClick={handleSelectAllTime}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  windowMode === 'all'
+                    ? 'bg-hsg-navy text-white'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                All Time
+              </button>
+            </div>
+
+            <select
+              aria-label="Rows per page"
+              value={pageSize}
+              onChange={(e) =>
+                setPageSize(Number(e.target.value) === 50 ? 50 : 25)
+              }
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+            >
+              <option value={25}>25 / page</option>
+              <option value={50}>50 / page</option>
+            </select>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -447,14 +546,14 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRecords.length === 0 ? (
+              {paginatedRecords.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                     No attendance records match the selected filters.
                   </td>
                 </tr>
               ) : (
-                filteredRecords.map((rec) => {
+                paginatedRecords.map((rec) => {
                   const emp = employeesById[rec.employee_id];
                   const school = schoolsById[rec.school_id];
 
@@ -584,6 +683,59 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+
+        {filteredRecords.length > 0 && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+            <span className="tabular-nums">
+              Rows {(safePage - 1) * pageSize + 1}–
+              {Math.min(safePage * pageSize, filteredRecords.length)} of{' '}
+              {filteredRecords.length} · Page {safePage} of {totalPages}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="register-prev-page"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </button>
+              <button
+                type="button"
+                data-testid="register-next-page"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      )}
+
+      {/* Print-only Institutional Signatory Block */}
+      <div className="print-only mt-8 grid grid-cols-2 gap-8 border-t border-slate-300 pt-6 text-xs text-slate-700">
+        <div>
+          <p className="font-semibold text-slate-900">
+            Prepared By: District / State HQ Attendance Coordinator
+          </p>
+          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+            Signature &amp; Date (IST)
+          </p>
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900">
+            Approved By: State Organizing Commissioner / State Secretary
+          </p>
+          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+            Official Seal &amp; Signature — HSG Telangana
+          </p>
         </div>
       </div>
 

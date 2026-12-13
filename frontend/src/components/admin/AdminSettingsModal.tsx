@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   Clock,
   Database,
+  ImageMinus,
   Loader2,
+  Mail,
   MailPlus,
   MapPin,
   RefreshCw,
@@ -14,7 +16,9 @@ import {
 import type {
   AdminEmail,
   AppConfig,
+  NightlyDigestResult,
   OnboardingMode,
+  SelfieCleanupResult,
   TelemetryRollupResult,
   WorkingDaysMode,
 } from '../../types/domain';
@@ -41,10 +45,15 @@ export interface AdminSettingsModalProps {
         | 'working_days_mode'
         | 'max_gps_accuracy_meters'
         | 'telemetry_retention_days'
+        | 'enforce_assigned_school'
+        | 'selfie_retention_days'
+        | 'nightly_digest_enabled'
       >
     >
   ) => Promise<void>;
   onRunTelemetryRollup?: (retentionDays?: 15 | 30) => Promise<TelemetryRollupResult | void>;
+  onRunSelfieCleanup?: (retentionDays?: number) => Promise<SelfieCleanupResult | void>;
+  onSendNightlyDigest?: () => Promise<NightlyDigestResult | void>;
   onAddAdminEmail: (email: string) => Promise<void>;
   onDeleteAdminEmail: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -59,6 +68,8 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   adminEmails,
   onUpdateAppConfig,
   onRunTelemetryRollup,
+  onRunSelfieCleanup,
+  onSendNightlyDigest,
   onAddAdminEmail,
   onDeleteAdminEmail,
   onRefresh,
@@ -89,12 +100,25 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [allowFieldEdit, setAllowFieldEdit] = useState<boolean>(
     appConfig.allow_field_profile_edit
   );
+  const [enforceAssignedSchool, setEnforceAssignedSchool] = useState<boolean>(
+    appConfig.enforce_assigned_school ?? false
+  );
 
   // Section 3: Telemetry & Storage Retention
   const [telemetryRetentionDays, setTelemetryRetentionDays] = useState<15 | 30>(
     appConfig.telemetry_retention_days === 15 ? 15 : 30
   );
+  const [selfieRetentionDays, setSelfieRetentionDays] = useState<90 | 180 | 365>(
+    appConfig.selfie_retention_days === 90 || appConfig.selfie_retention_days === 365
+      ? appConfig.selfie_retention_days
+      : 180
+  );
+  const [nightlyDigestEnabled, setNightlyDigestEnabled] = useState<boolean>(
+    appConfig.nightly_digest_enabled ?? false
+  );
   const [pruningNow, setPruningNow] = useState(false);
+  const [cleaningSelfies, setCleaningSelfies] = useState(false);
+  const [sendingDigest, setSendingDigest] = useState(false);
 
   // Section 4: Admin Access
   const [newEmail, setNewEmail] = useState('');
@@ -116,9 +140,16 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     setDefaultRadiusMeters(appConfig.default_geofence_radius_m ?? 200);
     setOnboardingMode(appConfig.onboarding_mode);
     setAllowFieldEdit(appConfig.allow_field_profile_edit);
+    setEnforceAssignedSchool(appConfig.enforce_assigned_school ?? false);
     setTelemetryRetentionDays(
       appConfig.telemetry_retention_days === 15 ? 15 : 30
     );
+    setSelfieRetentionDays(
+      appConfig.selfie_retention_days === 90 || appConfig.selfie_retention_days === 365
+        ? appConfig.selfie_retention_days
+        : 180
+    );
+    setNightlyDigestEnabled(appConfig.nightly_digest_enabled ?? false);
   }, [appConfig, isOpen]);
 
   useEffect(() => {
@@ -201,6 +232,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
         default_geofence_radius_m: clampedRadius,
         onboarding_mode: onboardingMode,
         allow_field_profile_edit: allowFieldEdit,
+        enforce_assigned_school: enforceAssignedSchool,
       });
       setMaxAccuracyMeters(clampedAccuracy);
       setDefaultRadiusMeters(clampedRadius);
@@ -222,9 +254,11 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     try {
       await onUpdateAppConfig({
         telemetry_retention_days: telemetryRetentionDays,
+        selfie_retention_days: selfieRetentionDays,
+        nightly_digest_enabled: nightlyDigestEnabled,
       });
       setSuccessMsg(
-        `Telemetry retention policy set to ${telemetryRetentionDays} days. Alerts and attendance records remain permanent.`
+        `Retention & alert policy saved: ${telemetryRetentionDays}d telemetry, ${selfieRetentionDays}d selfie retention, nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}.`
       );
     } catch (err) {
       setErrorMsg(
@@ -257,6 +291,55 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
       );
     } finally {
       setPruningNow(false);
+    }
+  };
+
+  const handleRunSelfieCleanupNow = async () => {
+    if (!onRunSelfieCleanup || cleaningSelfies) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setCleaningSelfies(true);
+    try {
+      const res = await onRunSelfieCleanup(selfieRetentionDays);
+      if (res && typeof res === 'object' && 'objects_deleted' in res) {
+        setSuccessMsg(
+          `Selfie cleanup complete: deleted ${res.objects_deleted} expired file(s) from ${res.records_cleaned} record(s) older than ${res.retention_days} days.`
+        );
+      } else {
+        setSuccessMsg('Expired selfie storage cleanup completed.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Selfie cleanup job failed.'
+      );
+    } finally {
+      setCleaningSelfies(false);
+    }
+  };
+
+  const handleSendDigestNow = async () => {
+    if (!onSendNightlyDigest || sendingDigest) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSendingDigest(true);
+    try {
+      const res = await onSendNightlyDigest();
+      if (res && typeof res === 'object' && 'ist_date' in res) {
+        const presentTotal = res.present_full + res.present_half;
+        setSuccessMsg(
+          !res.skipped
+            ? `Sent HQ Digest (${res.ist_date}) to ${res.recipients.length} admin(s): ${presentTotal}/${res.approved_staff} present.`
+            : `Digest skipped or SMTP not configured (${res.reason ?? 'disabled'}).`
+        );
+      } else {
+        setSuccessMsg('Nightly HQ email digest dispatched.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to send nightly HQ digest.'
+      );
+    } finally {
+      setSendingDigest(false);
     }
   };
 
@@ -732,6 +815,37 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       />
                     </button>
                   </div>
+
+                  {/* Row 5: Bind Staff to Assigned School Only Toggle */}
+                  <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-5">
+                    <div className="space-y-0.5">
+                      <span className="block text-sm font-semibold text-[#0F172A]">
+                        Bind Staff to Assigned School Only
+                      </span>
+                      <p className="text-xs text-slate-500">
+                        Restricts field staff from punching attendance at other active schools; enforced in UI and SQL RPC.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="setting-enforce-assigned-school-switch"
+                      aria-checked={enforceAssignedSchool}
+                      aria-label="Bind Staff to Assigned School Only"
+                      onClick={() => setEnforceAssignedSchool((prev) => !prev)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition ${
+                        enforceAssignedSchool
+                          ? 'border-[#0B2545] bg-[#0B2545]'
+                          : 'border-slate-300 bg-slate-200'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                          enforceAssignedSchool ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex justify-end">
@@ -781,27 +895,120 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       <option value={15}>15 Days (Compact Storage)</option>
                     </select>
                   </div>
+
+                  {/* Row 2: Selfie Photo Retention Window */}
+                  <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                    <div className="space-y-0.5 pr-4">
+                      <label
+                        htmlFor="setting-selfie-retention"
+                        className="block text-sm font-semibold text-[#0F172A]"
+                      >
+                        Selfie Photo Retention Window
+                      </label>
+                      <p className="text-xs text-slate-500">
+                        Automatically purges old verification photos from private storage after 90, 180, or 365 days while keeping attendance rows intact.
+                      </p>
+                    </div>
+                    <select
+                      id="setting-selfie-retention"
+                      value={selfieRetentionDays}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setSelfieRetentionDays(v === 90 ? 90 : v === 365 ? 365 : 180);
+                      }}
+                      className="w-full shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none sm:w-48"
+                    >
+                      <option value={90}>90 Days (Quarter)</option>
+                      <option value={180}>180 Days (6 Months)</option>
+                      <option value={365}>365 Days (1 Year)</option>
+                    </select>
+                  </div>
+
+                  {/* Row 3: Nightly HQ Email Digest Toggle */}
+                  <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-5">
+                    <div className="space-y-0.5">
+                      <span className="block text-sm font-semibold text-[#0F172A]">
+                        Nightly HQ Email Digest (08:00 PM IST)
+                      </span>
+                      <p className="text-xs text-slate-500">
+                        Sends an automated 20:00 IST summary of daily present, late, and missed staff check-ins to all authorized admin emails via SMTP.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="setting-nightly-digest-switch"
+                      aria-checked={nightlyDigestEnabled}
+                      aria-label="Nightly HQ Email Digest"
+                      onClick={() => setNightlyDigestEnabled((prev) => !prev)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition ${
+                        nightlyDigestEnabled
+                          ? 'border-[#0B2545] bg-[#0B2545]'
+                          : 'border-slate-300 bg-slate-200'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                          nightlyDigestEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  {onRunTelemetryRollup ? (
-                    <button
-                      type="button"
-                      data-testid="settings-prune-now-btn"
-                      onClick={() => void handleRunPruneNow()}
-                      disabled={pruningNow || savingConfig}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${pruningNow ? 'animate-spin' : ''}`}
-                      />
-                      {pruningNow
-                        ? 'Summarizing...'
-                        : 'Summarize & Prune Now'}
-                    </button>
-                  ) : (
-                    <span />
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onRunTelemetryRollup && (
+                      <button
+                        type="button"
+                        data-testid="settings-prune-now-btn"
+                        onClick={() => void handleRunPruneNow()}
+                        disabled={pruningNow || savingConfig}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${pruningNow ? 'animate-spin' : ''}`}
+                        />
+                        {pruningNow
+                          ? 'Summarizing...'
+                          : 'Summarize & Prune Now'}
+                      </button>
+                    )}
+
+                    {onRunSelfieCleanup && (
+                      <button
+                        type="button"
+                        data-testid="settings-cleanup-selfies-btn"
+                        onClick={() => void handleRunSelfieCleanupNow()}
+                        disabled={cleaningSelfies || savingConfig}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+                      >
+                        <ImageMinus
+                          className={`h-3.5 w-3.5 ${cleaningSelfies ? 'animate-pulse' : ''}`}
+                        />
+                        {cleaningSelfies
+                          ? 'Cleaning...'
+                          : 'Cleanup Expired Selfies Now'}
+                      </button>
+                    )}
+
+                    {onSendNightlyDigest && (
+                      <button
+                        type="button"
+                        data-testid="settings-send-digest-btn"
+                        onClick={() => void handleSendDigestNow()}
+                        disabled={sendingDigest || savingConfig}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+                      >
+                        <Mail
+                          className={`h-3.5 w-3.5 ${sendingDigest ? 'animate-pulse' : ''}`}
+                        />
+                        {sendingDigest
+                          ? 'Sending...'
+                          : 'Send Test Digest Now'}
+                      </button>
+                    )}
+                  </div>
 
                   <button
                     type="submit"

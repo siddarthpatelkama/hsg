@@ -8,6 +8,7 @@ import {
   Flame,
   Printer,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -43,6 +44,12 @@ export interface MonthlyReportTabProps {
   onSelectedMonthChange?: (month: string) => void;
   embedded?: boolean;
   onAddHoliday: (input: { holiday_date: string; name: string }) => Promise<void>;
+  onAddHolidayRange?: (input: {
+    start_date: string;
+    end_date?: string;
+    name: string;
+  }) => Promise<unknown>;
+  onSeedAnnualHolidays?: (year: number) => Promise<unknown>;
   onRemoveHoliday: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
@@ -61,6 +68,8 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   onSelectedMonthChange,
   embedded = false,
   onAddHoliday,
+  onAddHolidayRange,
+  onSeedAnnualHolidays,
   onRemoveHoliday,
   onRefresh,
   loading = false,
@@ -71,9 +80,12 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   const setSelectedMonth = onSelectedMonthChange ?? setInternalMonth;
   const [holidayDrawerOpen, setHolidayDrawerOpen] = useState(false);
   const [holidayDate, setHolidayDate] = useState('');
+  const [holidayEndDate, setHolidayEndDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
   const [holidayBusy, setHolidayBusy] = useState(false);
+  const [seedingHolidays, setSeedingHolidays] = useState(false);
   const [holidayError, setHolidayError] = useState<string | null>(null);
+  const [holidaySuccess, setHolidaySuccess] = useState<string | null>(null);
   const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<string, boolean>>({});
   const [designationFilter, setDesignationFilter] = useState<
     Designation | 'ALL'
@@ -145,14 +157,32 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   const handleAddHolidaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setHolidayError(null);
+    setHolidaySuccess(null);
     if (!holidayDate || !holidayName.trim()) {
-      setHolidayError('Please enter both a holiday date and holiday name.');
+      setHolidayError('Please enter both a start date and holiday name.');
+      return;
+    }
+    if (holidayEndDate && holidayEndDate < holidayDate) {
+      setHolidayError('End Date cannot be earlier than Start Date.');
       return;
     }
     setHolidayBusy(true);
     try {
-      await onAddHoliday({ holiday_date: holidayDate, name: holidayName.trim() });
+      if (holidayEndDate && holidayEndDate > holidayDate && onAddHolidayRange) {
+        await onAddHolidayRange({
+          start_date: holidayDate,
+          end_date: holidayEndDate,
+          name: holidayName.trim(),
+        });
+        setHolidaySuccess(
+          `Added holiday "${holidayName.trim()}" across ${holidayDate} – ${holidayEndDate}.`
+        );
+      } else {
+        await onAddHoliday({ holiday_date: holidayDate, name: holidayName.trim() });
+        setHolidaySuccess(`Added holiday "${holidayName.trim()}" for ${holidayDate}.`);
+      }
       setHolidayDate('');
+      setHolidayEndDate('');
       setHolidayName('');
     } catch (err) {
       setHolidayError(
@@ -160,6 +190,25 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       );
     } finally {
       setHolidayBusy(false);
+    }
+  };
+
+  const handleSeedAnnualClick = async () => {
+    if (!onSeedAnnualHolidays || seedingHolidays) return;
+    setHolidayError(null);
+    setHolidaySuccess(null);
+    setSeedingHolidays(true);
+    try {
+      await onSeedAnnualHolidays(year);
+      setHolidaySuccess(
+        `Seeded official Telangana & National fixed holidays for ${year}.`
+      );
+    } catch (err) {
+      setHolidayError(
+        err instanceof Error ? err.message : 'Failed to seed annual holidays.'
+      );
+    } finally {
+      setSeedingHolidays(false);
     }
   };
 
@@ -247,17 +296,31 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       {/* Holiday Management Drawer */}
       {holidayDrawerOpen && (
         <div className="no-print rounded-xl border border-orange-200 bg-white p-5 shadow-sm">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-hsg-navy">
                 Telangana Public &amp; School Holidays
               </h3>
               <p className="text-xs text-slate-500">
-                Marked dates are excluded from Mon–Sat missing check-in
+                Marked dates (single day or range) are excluded from Mon–Sat missing check-in
                 calculations. {monthHolidays.length} holiday(s) in{' '}
                 {selectedMonth}.
               </p>
             </div>
+            {onSeedAnnualHolidays && (
+              <button
+                type="button"
+                data-testid="monthly-seed-holidays-btn"
+                onClick={() => void handleSeedAnnualClick()}
+                disabled={seedingHolidays || holidayBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-slate-100 disabled:opacity-60"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {seedingHolidays
+                  ? 'Seeding...'
+                  : `Seed ${year} Fixed Holidays`}
+              </button>
+            )}
           </div>
 
           <form
@@ -266,25 +329,41 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
           >
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Holiday Date
+                Start Date *
               </label>
               <input
                 type="date"
+                aria-label="Holiday start date"
                 value={holidayDate}
                 onChange={(e) => setHolidayDate(e.target.value)}
                 required
                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
               />
             </div>
+            {onAddHolidayRange && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  End Date (Optional Range)
+                </label>
+                <input
+                  type="date"
+                  aria-label="Holiday end date"
+                  min={holidayDate || undefined}
+                  value={holidayEndDate}
+                  onChange={(e) => setHolidayEndDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+            )}
             <div className="flex-1">
               <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Holiday Name
+                Holiday Name *
               </label>
               <input
                 type="text"
                 value={holidayName}
                 onChange={(e) => setHolidayName(e.target.value)}
-                placeholder="e.g., Bathukamma / Sankranti"
+                placeholder="e.g., Bathukamma / Sankranti Vacation"
                 required
                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
               />
@@ -294,9 +373,19 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
               disabled={holidayBusy}
               className="rounded-lg bg-hsg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-hsg-navy/90 disabled:opacity-60"
             >
-              {holidayBusy ? 'Saving...' : 'Add Holiday'}
+              {holidayBusy
+                ? 'Saving...'
+                : holidayEndDate && holidayEndDate > holidayDate
+                  ? 'Add Holiday Range'
+                  : 'Add Holiday'}
             </button>
           </form>
+
+          {holidaySuccess && (
+            <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {holidaySuccess}
+            </div>
+          )}
 
           {holidayError && (
             <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
@@ -522,6 +611,26 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* Print-only Institutional Signatory Block */}
+      <div className="print-only mt-8 grid grid-cols-2 gap-8 border-t border-slate-300 pt-6 text-xs text-slate-700">
+        <div>
+          <p className="font-semibold text-slate-900">
+            Prepared By: District / State HQ Attendance Coordinator
+          </p>
+          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+            Signature &amp; Date (IST)
+          </p>
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900">
+            Approved By: State Organizing Commissioner / State Secretary
+          </p>
+          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+            Official Seal &amp; Signature — HSG Telangana
+          </p>
         </div>
       </div>
     </div>

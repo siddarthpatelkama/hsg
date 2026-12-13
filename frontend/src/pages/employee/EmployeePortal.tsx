@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Edit3,
   History,
   Lock,
@@ -12,8 +13,11 @@ import {
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { AttendanceCalendar } from '../../components/common/AttendanceCalendar';
+import { PortalCardSkeleton } from '../../components/common/SkeletonLoaders';
+import { useToast } from '../../components/common/ToastProvider';
 import {
   AttendanceActionCard,
+  OfficialPunchReceiptCard,
   type AttendanceActionDraft,
 } from '../../components/employee/AttendanceActionCard';
 import { ProfileSetupCard } from '../../components/employee/ProfileSetupCard';
@@ -103,6 +107,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   onSignOut,
 }) => {
   const { trackEvent } = useAppTelemetry(session);
+  const { showToast } = useToast();
+  const calendarSectionRef = useRef<HTMLDivElement | null>(null);
+  const historySectionRef = useRef<HTMLDivElement | null>(null);
+  const actionSectionRef = useRef<HTMLDivElement | null>(null);
   const draftStorageKey = `hsg_employee_draft:${session.userId}:${getIstDateString()}`;
   const [initialDraftState] = useState<EmployeeSessionDraftState>(() =>
     readEmployeeSessionDraft(draftStorageKey)
@@ -147,7 +155,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           current &&
           current.schoolId === nextDraft.schoolId &&
           current.attendanceType === nextDraft.attendanceType &&
-          current.photoDataUrl === nextDraft.photoDataUrl
+          current.photoDataUrl === nextDraft.photoDataUrl &&
+          (current.gpsSnapshot?.acquiredAtIso ?? null) ===
+            (nextDraft.gpsSnapshot?.acquiredAtIso ?? null)
         ) {
           return prev;
         }
@@ -324,6 +334,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setActiveAction('checkout');
   };
 
+  const scrollRefIntoView = (ref: React.RefObject<HTMLDivElement | null>) => {
+    setTimeout(() => {
+      ref.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }, 30);
+  };
+
   const handlePressHistory = (mode: StaffHistoryMode) => {
     setActionNotice(null);
     setActionSuccess(null);
@@ -341,6 +357,67 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setCalendarOpen((prev) => !prev);
   };
 
+  const handleOpenCalendarFromStanding = () => {
+    setActionNotice(null);
+    setActionSuccess(null);
+    setActiveAction(null);
+    setActiveHistory(null);
+    setCalendarOpen(true);
+    scrollRefIntoView(calendarSectionRef);
+  };
+
+  const quickMenuItems = employee
+    ? [
+        {
+          id: 'quick-action',
+          label: 'Check-In / Check-Out',
+          onClick: () => {
+            if (isHolidayLocked) {
+              setActionNotice(
+                `Complete Holiday (${todayHolidayStatus.holidayName ?? 'Holiday'}): Attendance is closed today.`
+              );
+              return;
+            }
+            if (!hasCheckedInToday) {
+              handlePressCheckin();
+              scrollRefIntoView(actionSectionRef);
+            } else if (!hasCheckedOutToday) {
+              handlePressCheckout();
+              scrollRefIntoView(actionSectionRef);
+            } else {
+              setActiveAction(null);
+              setActiveHistory(null);
+              setCalendarOpen(false);
+              scrollRefIntoView(actionSectionRef);
+            }
+          },
+        },
+        {
+          id: 'quick-history',
+          label: 'Check-In & Out History',
+          onClick: () => {
+            setActionNotice(null);
+            setActionSuccess(null);
+            setActiveAction(null);
+            setCalendarOpen(false);
+            setActiveHistory('full');
+            void refreshHistoryOnly();
+            scrollRefIntoView(historySectionRef);
+          },
+        },
+        {
+          id: 'quick-calendar',
+          label: 'Attendance & Holiday Calendar',
+          onClick: handleOpenCalendarFromStanding,
+        },
+      ]
+    : undefined;
+
+  const todaySchoolName =
+    schools.find((s) => s.id === todayRecord?.school_id)?.name ??
+    assignedSchool?.name ??
+    'Selected School';
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] pb-[env(safe-area-inset-bottom,0px)] text-[#0F172A]">
       <InstitutionalHeader
@@ -348,9 +425,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         subtitle="STATE HEADQUARTERS · FIELD STAFF"
         badgeText={employee?.hsg_id ?? 'ONBOARDING'}
         onSignOut={handleSignOutWithDraftClear}
+        quickMenuItems={quickMenuItems}
       />
 
-      <main className="mx-auto max-w-3xl space-y-4 px-4 pb-8 pt-5 sm:px-6 sm:py-6">
+      <main className="mx-auto max-w-3xl space-y-4 px-4 pb-24 pt-5 sm:px-6 sm:py-6">
         {loadError && (
           <div
             role="alert"
@@ -361,9 +439,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         )}
 
         {loadingData ? (
-          <div className="rounded-xl border border-[#E2E8F0] bg-white p-8 text-center text-xs font-medium text-slate-500 shadow-sm">
-            Loading assigned school and attendance status...
-          </div>
+          <PortalCardSkeleton />
         ) : !employee ? (
           <ProfileSetupCard
             session={session}
@@ -376,14 +452,19 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           />
         ) : (
           <>
-            <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
+            {/* 1. Employee Profile Box */}
+            <section
+              data-testid="scoutmaster-profile-box"
+              className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-base font-bold text-[#0B2545]">
                       {employee.full_name}
                     </h2>
                     <StatusBadge variant="success">Approved</StatusBadge>
+                    <StatusBadge variant="neutral">Logged In</StatusBadge>
                     {employee.profile_locked && (
                       <StatusBadge variant="neutral">
                         <Lock className="h-3 w-3" />
@@ -393,10 +474,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   </div>
 
                   <p className="text-xs text-slate-600">
+                    HSG ID:{' '}
                     <span className="font-semibold tabular-nums text-[#0F172A]">
                       {employee.hsg_id}
                     </span>{' '}
-                    · {employee.designation}
+                    · Role:{' '}
+                    <span className="font-semibold text-[#0F172A]">
+                      {employee.designation}
+                    </span>
                     {assignedSchool ? ` · ${assignedSchool.name}` : ''}
                   </p>
                 </div>
@@ -414,20 +499,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               </div>
             </section>
 
-            {monthlyProgress && (
-              <EmployeeStandingCard
-                designation={employee.designation}
-                workingDaysInScope={monthlyProgress.workingDaysInScope}
-                daysWorked={monthlyProgress.daysWorked}
-                fullDays={monthlyProgress.fullDays}
-                halfDays={monthlyProgress.halfDays}
-                missedDays={monthlyProgress.missedDays}
-                attendancePct={monthlyProgress.attendancePct}
-                streak={monthlyProgress.streak}
-                standing={standing}
-              />
-            )}
-
             {appConfig.allow_field_profile_edit && editDrawerOpen && (
               <ProfileSetupCard
                 session={session}
@@ -443,8 +514,11 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               />
             )}
 
-                {/* Primary Scoutmaster Actions + History & Calendar Buttons */}
-                <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
+                {/* 2. Check-In / Check-Out Box + 4 Options Below */}
+                <section
+                  data-testid="scoutmaster-action-box"
+                  className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
+                >
                   {isHolidayLocked ? (
                     <div
                       data-testid="holiday-lock-banner"
@@ -642,87 +716,206 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   )}
                 </section>
 
-                {/* Active Check-In / Check-Out Process or Completed Summary */}
-                {!isHolidayLocked &&
-                  (activeAction !== null ||
-                    (hasCheckedInToday &&
-                      hasCheckedOutToday &&
-                      !activeHistory &&
-                      !calendarOpen)) && (
-                  <AttendanceActionCard
-                    key={activeAction ?? 'completed-today'}
-                    session={session}
-                    employee={employee}
-                    schools={schools}
-                    todayRecord={todayRecord}
-                    maxAccuracyMeters={appConfig.max_gps_accuracy_meters ?? 150}
-                    fullDayCheckoutAfterIst={
-                      appConfig.full_day_checkout_after_ist ?? '15:30'
-                    }
-                    requestedAction={activeAction ?? undefined}
-                    draft={
-                      activeAction ? (drafts[activeAction] ?? null) : null
-                    }
-                    onDraftChange={
-                      activeAction
-                        ? (nextDraft) =>
-                            handleDraftChange(activeAction, nextDraft)
-                        : undefined
-                    }
-                    onClose={
-                      activeAction !== null
-                        ? () => setActiveAction(null)
-                        : undefined
-                    }
-                    onAttendanceUpdated={async (record) => {
-                      const completedAction = activeAction;
-                      setTodayRecord(record);
-                      setActiveAction(null);
-                      if (completedAction) {
-                        setDrafts((prev) => {
-                          const next = { ...prev };
-                          delete next[completedAction];
-                          return next;
-                        });
+                {/* Active Check-In / Check-Out Process */}
+                {!isHolidayLocked && activeAction !== null && (
+                  <div ref={actionSectionRef}>
+                    <AttendanceActionCard
+                      key={activeAction}
+                      session={session}
+                      employee={employee}
+                      schools={schools}
+                      todayRecord={todayRecord}
+                      maxAccuracyMeters={appConfig.max_gps_accuracy_meters ?? 150}
+                      fullDayCheckoutAfterIst={
+                        appConfig.full_day_checkout_after_ist ?? '15:30'
                       }
-                      if (completedAction === 'checkin' && record?.checkin_at) {
-                        setActionSuccess(
-                          `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST.`
-                        );
-                      } else if (
-                        completedAction === 'checkout' &&
-                        record?.checkout_at
-                      ) {
-                        setActionSuccess(
-                          `Check-Out recorded at ${formatIstDateTime(record.checkout_at)} IST.`
-                        );
+                      enforceAssignedSchool={
+                        appConfig.enforce_assigned_school ?? false
                       }
-                      await loadPortalData();
-                    }}
-                    onTrackEvent={trackEvent}
-                  />
+                      requestedAction={activeAction}
+                      draft={drafts[activeAction] ?? null}
+                      onDraftChange={(nextDraft) =>
+                        handleDraftChange(activeAction, nextDraft)
+                      }
+                      onClose={() => setActiveAction(null)}
+                      onAttendanceUpdated={async (record) => {
+                        const completedAction = activeAction;
+                        setTodayRecord(record);
+                        setActiveAction(null);
+                        if (completedAction) {
+                          setDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[completedAction];
+                            return next;
+                          });
+                        }
+                        if (completedAction === 'checkin' && record?.checkin_at) {
+                          const msg = `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST.`;
+                          setActionSuccess(msg);
+                          showToast({
+                            variant: 'success',
+                            title: 'Check-In Verified',
+                            description: msg,
+                          });
+                        } else if (
+                          completedAction === 'checkout' &&
+                          record?.checkout_at
+                        ) {
+                          const msg = `Check-Out recorded at ${formatIstDateTime(record.checkout_at)} IST.`;
+                          setActionSuccess(msg);
+                          showToast({
+                            variant: 'success',
+                            title: 'Check-Out Completed',
+                            description: msg,
+                          });
+                        }
+                        await loadPortalData();
+                      }}
+                      onTrackEvent={trackEvent}
+                    />
+                  </div>
                 )}
 
                 {activeHistory !== null && (
-                  <StaffHistoryPanel
-                    mode={activeHistory}
-                    records={historyRecords}
-                    schools={schools}
-                    loading={loadingHistory}
-                    onRefresh={refreshHistoryOnly}
-                    onClose={() => setActiveHistory(null)}
-                  />
+                  <div ref={historySectionRef}>
+                    <StaffHistoryPanel
+                      mode={activeHistory}
+                      records={historyRecords}
+                      schools={schools}
+                      loading={loadingHistory}
+                      onRefresh={refreshHistoryOnly}
+                      onClose={() => setActiveHistory(null)}
+                    />
+                  </div>
                 )}
 
                 {calendarOpen && (
-                  <AttendanceCalendar
-                    employee={employee}
-                    records={historyRecords}
-                    schools={schools}
-                    holidays={holidays}
-                    workingDayOverrides={workingDayOverrides}
-                    workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
-                    onClose={() => setCalendarOpen(false)}
+                  <div ref={calendarSectionRef}>
+                    <AttendanceCalendar
+                      employee={employee}
+                      records={historyRecords}
+                      schools={schools}
+                      holidays={holidays}
+                      workingDayOverrides={workingDayOverrides}
+                      workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+                      onClose={() => setCalendarOpen(false)}
+                    />
+                  </div>
+                )}
+
+                {/* 3. Today's Attendance Box (Completed or Pending) */}
+                <section
+                  ref={actionSectionRef}
+                  data-testid="todays-attendance-box"
+                >
+                  {hasCheckedInToday && hasCheckedOutToday && todayRecord ? (
+                    <OfficialPunchReceiptCard
+                      employee={employee}
+                      todayRecord={todayRecord}
+                      schoolName={todaySchoolName}
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+                        <div className="flex items-center gap-2">
+                          <Clock className="h-4 w-4 text-[#0B2545]" />
+                          <h3 className="text-sm font-bold text-[#0B2545]">
+                            Today&apos;s Attendance
+                          </h3>
+                        </div>
+                        <StatusBadge
+                          variant={
+                            isHolidayLocked
+                              ? 'neutral'
+                              : hasCheckedInToday
+                                ? 'warning'
+                                : 'neutral'
+                          }
+                        >
+                          {isHolidayLocked
+                            ? 'Holiday Closed'
+                            : hasCheckedInToday
+                              ? 'Check-Out Pending'
+                              : 'Pending'}
+                        </StatusBadge>
+                      </div>
+
+                      {isHolidayLocked ? (
+                        <p className="mt-3 text-xs text-slate-600">
+                          Today ({todayIso}) is declared a complete holiday (
+                          {todayHolidayStatus.holidayName ?? 'Holiday'}). No check-in or check-out is required.
+                        </p>
+                      ) : hasCheckedInToday && todayRecord ? (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="space-y-1 text-slate-600">
+                            <p>
+                              Check-In recorded at{' '}
+                              <span className="font-semibold tabular-nums text-[#0F172A]">
+                                {formatIstDateTime(todayRecord.checkin_at)} IST
+                              </span>{' '}
+                              · {todaySchoolName} (
+                              {todayRecord.attendance_type === 'full_day'
+                                ? 'Full Day'
+                                : 'Half Day'}
+                              )
+                            </p>
+                            <p className="text-[11px] text-amber-700">
+                              Check-Out is still pending for today ({todayIso}).
+                            </p>
+                          </div>
+                          {activeAction !== 'checkout' && (
+                            <button
+                              type="button"
+                              onClick={handlePressCheckout}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#133560]"
+                            >
+                              <LogOut className="h-3.5 w-3.5" />
+                              Complete Check-Out
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <p className="text-slate-600">
+                            Attendance for{' '}
+                            <span className="font-semibold tabular-nums text-[#0F172A]">
+                              {todayIso}
+                            </span>{' '}
+                            is currently{' '}
+                            <span className="font-semibold text-[#0F172A]">
+                              Pending
+                            </span>
+                            . Tap Check-In above to verify GPS &amp; live selfie.
+                          </p>
+                          {activeAction !== 'checkin' && (
+                            <button
+                              type="button"
+                              onClick={handlePressCheckin}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#133560]"
+                            >
+                              <LogIn className="h-3.5 w-3.5" />
+                              Start Check-In
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                {/* 4. Monthly Progress · Streak · Rank */}
+                {monthlyProgress && (
+                  <EmployeeStandingCard
+                    designation={employee.designation}
+                    workingDaysInScope={monthlyProgress.workingDaysInScope}
+                    daysWorked={monthlyProgress.daysWorked}
+                    fullDays={monthlyProgress.fullDays}
+                    halfDays={monthlyProgress.halfDays}
+                    missedDays={monthlyProgress.missedDays}
+                    attendancePct={monthlyProgress.attendancePct}
+                    streak={monthlyProgress.streak}
+                    standing={standing}
+                    onOpenCalendar={handleOpenCalendarFromStanding}
                   />
                 )}
           </>

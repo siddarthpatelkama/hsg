@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Edit3,
+  FileSpreadsheet,
   Lock,
   RefreshCw,
   Search,
   Shield,
   Unlock,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -19,7 +21,12 @@ import {
   type OnboardingMode,
   type School,
 } from '../../types/domain';
+import {
+  parseStaffRosterCsv,
+  type ParsedStaffCsvResult,
+} from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
+import { useToast } from '../common/ToastProvider';
 
 export interface StaffDirectoryTabProps {
   employees: Employee[];
@@ -80,6 +87,7 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
   onRefresh,
   loading = false,
 }) => {
+  const { showToast } = useToast();
   const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>(
     appConfig.onboarding_mode
   );
@@ -121,6 +129,14 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | ApprovalStatus>('all');
   const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
   const [editSaving, setEditSaving] = useState(false);
+
+  // Bulk CSV staff import drawer
+  const [csvDrawerOpen, setCsvDrawerOpen] = useState(false);
+  const [csvText, setCsvText] = useState('');
+  const [csvPreview, setCsvPreview] = useState<ParsedStaffCsvResult | null>(null);
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   const schoolsById = useMemo(
     () => Object.fromEntries(schools.map((s) => [s.id, s])),
@@ -218,6 +234,73 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
     }
   };
 
+  const handleCsvInputChange = (raw: string) => {
+    setCsvText(raw);
+    setBulkNotice(null);
+    setBulkError(null);
+    if (!raw.trim()) {
+      setCsvPreview(null);
+      return;
+    }
+    setCsvPreview(parseStaffRosterCsv(raw, schools));
+  };
+
+  const handleCsvFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    handleCsvInputChange(text);
+    e.target.value = '';
+  };
+
+  const handleImportValidCsvRows = async () => {
+    if (!csvPreview || csvPreview.validRows.length === 0 || bulkImporting) {
+      return;
+    }
+    setBulkImporting(true);
+    setBulkNotice(null);
+    setBulkError(null);
+    let importedCount = 0;
+    const failures: string[] = [];
+
+    for (const row of csvPreview.validRows) {
+      try {
+        await onPreRegister({
+          email: row.email,
+          full_name: row.full_name,
+          hsg_id: row.hsg_id,
+          designation: row.designation,
+          assigned_school_id: row.assigned_school_id,
+          approval_status: row.approval_status,
+        });
+        importedCount += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed';
+        failures.push(`Row ${row.rowNumber} (${row.email}): ${msg}`);
+      }
+    }
+
+    setBulkImporting(false);
+    if (failures.length > 0) {
+      setBulkError(failures.join(' | '));
+    }
+    if (importedCount > 0) {
+      const msg = `Imported ${importedCount} staff member(s) into State HQ directory.`;
+      setBulkNotice(msg);
+      showToast({
+        variant: failures.length > 0 ? 'warning' : 'success',
+        title: 'Bulk CSV Staff Import',
+        description: msg,
+      });
+      if (failures.length === 0) {
+        setCsvText('');
+        setCsvPreview(null);
+      }
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -231,16 +314,155 @@ export const StaffDirectoryTab: React.FC<StaffDirectoryTabProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void onRefresh()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Directory
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            data-testid="toggle-bulk-csv-btn"
+            onClick={() => setCsvDrawerOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition ${
+              csvDrawerOpen
+                ? 'border-hsg-navy bg-hsg-navy text-white'
+                : 'border-slate-300 bg-white text-hsg-navy hover:bg-slate-50'
+            }`}
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Bulk Import CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {csvDrawerOpen && (
+        <section
+          data-testid="bulk-csv-import-panel"
+          className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-hsg-navy">
+                Bulk Staff Roster CSV Import
+              </h3>
+              <p className="text-xs text-slate-500">
+                Columns: <span className="font-mono">full_name, email, hsg_id, designation, school</span> (matches school ID or name).
+              </p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-hsg-navy hover:bg-slate-100">
+              <Upload className="h-3.5 w-3.5" />
+              Upload .csv File
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                aria-label="Upload staff CSV file"
+                onChange={(e) => void handleCsvFileUpload(e)}
+                className="sr-only"
+              />
+            </label>
+          </div>
+
+          <textarea
+            data-testid="bulk-csv-textarea"
+            rows={4}
+            value={csvText}
+            onChange={(e) => handleCsvInputChange(e.target.value)}
+            placeholder={`full_name,email,hsg_id,designation,school\nRamesh Rao,ramesh@gmail.com,HSG-TG-1041,Scout Master,${schools[0]?.name ?? 'State HQ'}`}
+            className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-hsg-navy focus:bg-white focus:outline-none"
+          />
+
+          {bulkError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {bulkError}
+            </div>
+          )}
+          {bulkNotice && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {bulkNotice}
+            </div>
+          )}
+
+          {csvPreview && (
+            <div className="space-y-3">
+              {csvPreview.errors.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <p className="font-bold">
+                    {csvPreview.errors.length} row(s) skipped due to validation errors:
+                  </p>
+                  <ul className="mt-1 list-disc pl-4">
+                    {csvPreview.errors.map((err) => (
+                      <li key={err.rowNumber}>
+                        Row {err.rowNumber}: {err.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {csvPreview.validRows.length > 0 && (
+                <div className="overflow-hidden rounded-lg border border-slate-200">
+                  <table
+                    data-testid="bulk-csv-preview-table"
+                    className="min-w-full divide-y divide-slate-200 text-left text-xs"
+                  >
+                    <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">Full Name</th>
+                        <th className="px-3 py-2">Email</th>
+                        <th className="px-3 py-2">HSG ID</th>
+                        <th className="px-3 py-2">Designation</th>
+                        <th className="px-3 py-2">Matched School</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {csvPreview.validRows.map((row) => (
+                        <tr key={row.rowNumber}>
+                          <td className="px-3 py-2 font-semibold text-slate-900">
+                            {row.full_name}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600">
+                            {row.email}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-700">
+                            {row.hsg_id}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">
+                            {row.designation}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">
+                            {row.school_label}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="bulk-csv-import-btn"
+                  disabled={csvPreview.validRows.length === 0 || bulkImporting}
+                  onClick={() => void handleImportValidCsvRows()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-navy px-4 py-2 text-xs font-semibold text-white hover:bg-hsg-navy/90 disabled:opacity-60"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  {bulkImporting
+                    ? 'Importing...'
+                    : `Import ${csvPreview.validRows.length} Valid Staff Row(s)`}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Top Row: Onboarding Policy + Pre-Register Form */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">

@@ -60,6 +60,12 @@ export interface AttendanceCalendarProps {
     holiday_date: string;
     name: string;
   }) => Promise<void>;
+  onDeclareHolidayRange?: (input: {
+    start_date: string;
+    end_date?: string;
+    name: string;
+  }) => Promise<unknown>;
+  onSeedAnnualHolidays?: (year: number) => Promise<unknown>;
   onRemoveHoliday?: (id: string) => Promise<void>;
   onDeclareWorkingDay?: (input: {
     override_date: string;
@@ -95,6 +101,8 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   onMonthChange,
   canManageCalendar = false,
   onDeclareHoliday,
+  onDeclareHolidayRange,
+  onSeedAnnualHolidays,
   onRemoveHoliday,
   onDeclareWorkingDay,
   onRemoveWorkingOverride,
@@ -121,6 +129,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
 
   const [selectedIsoDate, setSelectedIsoDate] = useState<string>(todayIst);
   const [holidayNameInput, setHolidayNameInput] = useState<string>('');
+  const [holidayEndDateInput, setHolidayEndDateInput] = useState<string>('');
   const [workingReasonInput, setWorkingReasonInput] = useState<string>('');
   const [busyAction, setBusyAction] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -253,18 +262,53 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   );
 
   const handleDeclareHolidayForDate = async (dateIso: string, name: string) => {
-    if (!onDeclareHoliday) return;
+    if (!onDeclareHoliday && !onDeclareHolidayRange) return;
     const clean = name.trim() || 'State HQ Holiday';
+    const endIso =
+      holidayEndDateInput && holidayEndDateInput > dateIso
+        ? holidayEndDateInput
+        : '';
     setBusyAction(true);
     setActionError(null);
     setActionSuccess(null);
     try {
-      await onDeclareHoliday({ holiday_date: dateIso, name: clean });
+      if (endIso && onDeclareHolidayRange) {
+        await onDeclareHolidayRange({
+          start_date: dateIso,
+          end_date: endIso,
+          name: clean,
+        });
+        setActionSuccess(
+          `Declared ${dateIso} to ${endIso} as Holiday (${clean}).`
+        );
+      } else if (onDeclareHoliday) {
+        await onDeclareHoliday({ holiday_date: dateIso, name: clean });
+        setActionSuccess(`Declared ${dateIso} as Holiday (${clean}).`);
+      }
       setHolidayNameInput('');
-      setActionSuccess(`Declared ${dateIso} as Holiday (${clean}).`);
+      setHolidayEndDateInput('');
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Failed to declare holiday.'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleSeedAnnualHolidaysClick = async () => {
+    if (!onSeedAnnualHolidays || busyAction) return;
+    setBusyAction(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      await onSeedAnnualHolidays(yearNum);
+      setActionSuccess(
+        `Seeded Telangana & National fixed holidays for ${yearNum}.`
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to seed annual holidays.'
       );
     } finally {
       setBusyAction(false);
@@ -1028,7 +1072,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
             {/* Admin Schedule Controls — All Action Buttons Always Visible */}
             {canManageCalendar && (
               <div className="mt-3 space-y-2.5 border-t border-[#E2E8F0] pt-3">
-                <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <input
                     type="text"
                     value={holidayNameInput}
@@ -1036,7 +1080,22 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                     placeholder="Holiday name (e.g., Sankranti / Local Bandh)"
                     className="flex-1 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#0B2545] focus:outline-none"
                   />
-                  {onDeclareHoliday && (
+                  {onDeclareHolidayRange && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-slate-500">
+                        To:
+                      </span>
+                      <input
+                        type="date"
+                        aria-label="Holiday end date"
+                        min={selectedCell.isoDate}
+                        value={holidayEndDateInput}
+                        onChange={(e) => setHolidayEndDateInput(e.target.value)}
+                        className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#0B2545] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                  {(onDeclareHoliday || onDeclareHolidayRange) && (
                     <button
                       type="button"
                       data-testid="cal-declare-holiday-btn"
@@ -1050,10 +1109,32 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                       className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-slate-100 disabled:opacity-60"
                     >
                       <CalendarX2 className="h-3.5 w-3.5" />
-                      Declare Holiday
+                      {holidayEndDateInput &&
+                      holidayEndDateInput > selectedCell.isoDate
+                        ? 'Declare Range'
+                        : 'Declare Holiday'}
                     </button>
                   )}
                 </div>
+
+                {onSeedAnnualHolidays && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-[11px]">
+                    <span className="text-slate-600">
+                      One-click populate Republic Day, Independence Day, Gandhi Jayanti, May Day, Telangana Formation Day &amp; Christmas for{' '}
+                      <strong className="text-[#0B2545]">{yearNum}</strong>:
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="cal-seed-holidays-btn"
+                      disabled={busyAction}
+                      onClick={() => void handleSeedAnnualHolidaysClick()}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-semibold text-[#0B2545] hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Seed {yearNum} Fixed Holidays
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input

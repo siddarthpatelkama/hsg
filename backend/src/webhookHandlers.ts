@@ -130,6 +130,37 @@ export async function handleSheetsSyncWebhook(
   }
 }
 
+export function resolveSmtpConfig(config: AlertNotifierConfig = {}) {
+  const smtpUser = (config.smtpUser ?? process.env.SMTP_USER ?? '').trim();
+  const smtpPass = (config.smtpPass ?? process.env.SMTP_PASS ?? '').trim();
+  const smtpHost = (
+    config.smtpHost ??
+    process.env.SMTP_HOST ??
+    (smtpUser ? 'smtp.gmail.com' : '')
+  ).trim();
+  const smtpPort = config.smtpPort ?? parsePort(process.env.SMTP_PORT, 465);
+  const smtpSecure =
+    config.smtpSecure ??
+    parseBoolean(process.env.SMTP_SECURE, smtpPort === 465);
+  const alertFromEmail = (
+    config.alertFromEmail ??
+    process.env.ALERT_FROM_EMAIL ??
+    (smtpUser
+      ? `HSG Security Alerts <${smtpUser}>`
+      : 'HSG Security Alerts <alerts@hsgtelangana.in>')
+  ).trim();
+
+  return {
+    smtpHost,
+    smtpPort,
+    smtpSecure,
+    smtpUser,
+    smtpPass,
+    alertFromEmail,
+    configured: Boolean(smtpHost && smtpUser && smtpPass),
+  };
+}
+
 export async function handleAlertNotifierWebhook(
   payload: AlertNotifierWebhookPayload,
   config: AlertNotifierConfig = {},
@@ -155,25 +186,14 @@ export async function handleAlertNotifierWebhook(
     };
   }
 
-  const smtpUser = (config.smtpUser ?? process.env.SMTP_USER ?? '').trim();
-  const smtpPass = (config.smtpPass ?? process.env.SMTP_PASS ?? '').trim();
-  const smtpHost = (
-    config.smtpHost ??
-    process.env.SMTP_HOST ??
-    (smtpUser ? 'smtp.gmail.com' : '')
-  ).trim();
-  const smtpPort =
-    config.smtpPort ?? parsePort(process.env.SMTP_PORT, 465);
-  const smtpSecure =
-    config.smtpSecure ??
-    parseBoolean(process.env.SMTP_SECURE, smtpPort === 465);
-  const alertFromEmail = (
-    config.alertFromEmail ??
-    process.env.ALERT_FROM_EMAIL ??
-    (smtpUser
-      ? `HSG Security Alerts <${smtpUser}>`
-      : 'HSG Security Alerts <alerts@hsgtelangana.in>')
-  ).trim();
+  const {
+    smtpHost,
+    smtpPort,
+    smtpSecure,
+    smtpUser,
+    smtpPass,
+    alertFromEmail,
+  } = resolveSmtpConfig(config);
 
   const gmailWebhookUrl = (
     config.gmailAlertWebhookUrl ??

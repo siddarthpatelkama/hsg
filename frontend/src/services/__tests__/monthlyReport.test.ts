@@ -10,6 +10,7 @@ import {
   buildAllStaffCalendarDayMap,
   buildMonthCalendarDays,
   computeEmployeeFailProofStreak,
+  computeLastNDaysIso,
   computeMonthlyStaffReport,
   computeMonthlyWorkingDays,
   computeStaffLeaderboard,
@@ -18,9 +19,12 @@ import {
   exportMonthlyReportCsv,
   formatHHMMTo12Hour,
   formatIstDateTime,
+  getDateRangeInclusive,
+  getFixedHolidaysForYear,
   getTodayHolidayLockStatus,
   isCheckinAfterCutoff,
   isFullDayCheckoutBeforeTiming,
+  parseStaffRosterCsv,
 } from '../monthlyReport';
 import {
   IMPORTANT_DAYS_CATALOG,
@@ -688,5 +692,58 @@ describe('CSV escaping and exports', () => {
         (d) => d.title.includes('Telangana Formation Day') && d.month === 6
       )
     ).toBe(true);
+  });
+
+  it('computes 30-day window, inclusive holiday ranges, annual fixed holidays, and parses bulk staff roster CSVs', () => {
+    expect(computeLastNDaysIso(30, '2026-12-13')).toBe('2026-11-14');
+    expect(computeLastNDaysIso(1, '2026-12-13')).toBe('2026-12-13');
+
+    expect(getDateRangeInclusive('2026-10-18', '2026-10-20')).toEqual([
+      '2026-10-18',
+      '2026-10-19',
+      '2026-10-20',
+    ]);
+    expect(getDateRangeInclusive('2026-10-20', '2026-10-18')).toEqual([]);
+
+    const fixed2027 = getFixedHolidaysForYear(2027);
+    expect(fixed2027.length).toBeGreaterThanOrEqual(6);
+    expect(fixed2027.some((h) => h.holiday_date === '2027-06-02')).toBe(true);
+    expect(fixed2027.some((h) => h.holiday_date === '2027-12-25')).toBe(true);
+
+    const schools: School[] = [
+      {
+        id: 'sch-hq',
+        name: 'HSG Telangana State Headquarters',
+        district: 'Hyderabad',
+        place_id: null,
+        address: 'State HQ, Hyderabad',
+        latitude: 17.4036,
+        longitude: 78.5144,
+        radius_meters: 200,
+        geofence_mode: 'strict',
+        is_active: true,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    const parsed = parseStaffRosterCsv(
+      [
+        'full_name,email,hsg_id,designation,school',
+        '"Arjun, Rao",ARJUN.RAO@GMAIL.COM,HSG-TG-1101,Scout Master,State Headquarters',
+        'Invalid Row,not-an-email,HSG-TG-1102,Scout Master,State Headquarters',
+        'Bad Role,kiran@gmail.com,HSG-TG-1103,Captain Marvel,State Headquarters',
+      ].join('\n'),
+      schools
+    );
+
+    expect(parsed.validRows).toHaveLength(1);
+    expect(parsed.validRows[0]).toMatchObject({
+      full_name: 'Arjun, Rao',
+      email: 'arjun.rao@gmail.com',
+      hsg_id: 'HSG-TG-1101',
+      designation: 'Scout Master',
+      assigned_school_id: 'sch-hq',
+    });
+    expect(parsed.errors).toHaveLength(2);
   });
 });

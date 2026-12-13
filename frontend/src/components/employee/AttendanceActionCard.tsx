@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Lock,
+  Printer,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  WifiOff,
 } from 'lucide-react';
 import { acquireVerifiedLocation } from '../../services/antiCheatService';
 import { dataClient, getBackendUrl } from '../../services/dataClient';
@@ -36,7 +38,138 @@ export interface AttendanceActionDraft {
   schoolId: string;
   attendanceType: AttendanceType;
   photoDataUrl: string | null;
+  gpsSnapshot?: VerifiedGpsResult | null;
 }
+
+function isLikelyNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /failed to fetch|networkerror|network request failed|err_internet_disconnected|timeout|load failed|abort/i.test(
+    msg
+  );
+}
+
+export interface OfficialPunchReceiptCardProps {
+  employee: Employee;
+  todayRecord: AttendanceRecord;
+  schoolName: string;
+}
+
+export const OfficialPunchReceiptCard: React.FC<
+  OfficialPunchReceiptCardProps
+> = ({ employee, todayRecord, schoolName }) => {
+  const receiptId = `HSG-RCPT-${todayRecord.attendance_date.replace(/-/g, '')}-${todayRecord.id.slice(0, 6).toUpperCase()}`;
+
+  return (
+    <div
+      data-testid="attendance-completed-receipt"
+      className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-6"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+        <div className="flex items-center gap-3">
+          <img
+            src="/logos/hsg-telangana-logo.png"
+            alt="HSG Telangana Crest"
+            className="h-10 w-10 rounded-lg border border-[#E2E8F0] object-contain p-0.5"
+          />
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Official Attendance Receipt ·{' '}
+              <span className="font-mono text-[#0B2545]">{receiptId}</span>
+            </p>
+            <h2 className="text-sm font-bold text-[#0B2545] sm:text-base">
+              Today&apos;s Attendance — Completed
+            </h2>
+            <p className="text-xs tabular-nums text-slate-600">
+              {employee.full_name} ({employee.hsg_id}) · {employee.designation} ·{' '}
+              {schoolName}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <StatusBadge variant="success">
+            {todayRecord.attendance_type === 'full_day'
+              ? 'Full Day'
+              : 'Half Day'}
+          </StatusBadge>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="no-print inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC]"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Check-In Receipt ({todayRecord.attendance_date})
+          </p>
+          <p className="mt-1 text-sm font-bold tabular-nums text-[#0F172A]">
+            {formatIstDateTime(todayRecord.checkin_at)} IST
+          </p>
+          <p className="mt-1 text-xs tabular-nums text-slate-600">
+            Distance:{' '}
+            <span className="font-semibold text-[#0F172A]">
+              {todayRecord.checkin_distance_m !== null
+                ? `${Math.round(todayRecord.checkin_distance_m)} m`
+                : '—'}
+            </span>
+          </p>
+          <div className="mt-2">
+            <StatusBadge
+              variant={
+                todayRecord.checkin_geofence_status === 'inside'
+                  ? 'success'
+                  : 'warning'
+              }
+            >
+              {todayRecord.checkin_geofence_status === 'inside'
+                ? 'Inside Geofence'
+                : 'Outside Exception'}
+            </StatusBadge>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Check-Out Receipt ({todayRecord.attendance_date})
+          </p>
+          <p className="mt-1 text-sm font-bold tabular-nums text-[#0F172A]">
+            {formatIstDateTime(todayRecord.checkout_at)} IST
+          </p>
+          <p className="mt-1 text-xs tabular-nums text-slate-600">
+            Distance:{' '}
+            <span className="font-semibold text-[#0F172A]">
+              {todayRecord.checkout_distance_m !== null
+                ? `${Math.round(todayRecord.checkout_distance_m)} m`
+                : '—'}
+            </span>
+          </p>
+          <div className="mt-2">
+            <StatusBadge
+              variant={
+                todayRecord.checkout_geofence_status === 'inside'
+                  ? 'success'
+                  : 'warning'
+              }
+            >
+              {todayRecord.checkout_geofence_status === 'inside'
+                ? 'Inside Geofence'
+                : 'Outside Exception'}
+            </StatusBadge>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 function dataUrlToBlob(dataUrl: string): Blob {
   try {
@@ -61,6 +194,7 @@ export interface AttendanceActionCardProps {
   todayRecord: AttendanceRecord | null;
   maxAccuracyMeters?: number;
   fullDayCheckoutAfterIst?: string;
+  enforceAssignedSchool?: boolean;
   requestedAction?: AttendanceActionType;
   draft?: AttendanceActionDraft | null;
   onDraftChange?: (draft: AttendanceActionDraft) => void;
@@ -101,6 +235,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   todayRecord,
   maxAccuracyMeters = 150,
   fullDayCheckoutAfterIst = '15:30',
+  enforceAssignedSchool = false,
   requestedAction,
   draft,
   onDraftChange,
@@ -109,18 +244,29 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   onTrackEvent,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
+  const lockToAssignedSchool = Boolean(
+    enforceAssignedSchool && employee.assigned_school_id
+  );
   const [selectedSchoolId, setSelectedSchoolId] = useState<string>(
-    draft?.schoolId ||
-      todayRecord?.school_id ||
-      employee.assigned_school_id ||
-      schools[0]?.id ||
-      ''
+    lockToAssignedSchool
+      ? employee.assigned_school_id || ''
+      : draft?.schoolId ||
+          todayRecord?.school_id ||
+          employee.assigned_school_id ||
+          schools[0]?.id ||
+          ''
   );
   const [attendanceType, setAttendanceType] = useState<AttendanceType>(
     draft?.attendanceType ?? todayRecord?.attendance_type ?? 'full_day'
   );
-  const [gps, setGps] = useState<VerifiedGpsResult | null>(null);
+  const [gps, setGps] = useState<VerifiedGpsResult | null>(
+    draft?.gpsSnapshot ?? null
+  );
   const [acquiringGps, setAcquiringGps] = useState<boolean>(false);
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [pendingOfflineRetry, setPendingOfflineRetry] = useState<boolean>(false);
   const [capturedPhoto, setCapturedPhoto] = useState<{
     blob: Blob;
     dataUrl: string;
@@ -187,16 +333,30 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   }, [employee.assigned_school_id, schools, selectedSchoolId, todayRecord]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!onDraftChange || submitSuccess) return;
     if (todayRecord?.checkin_at && todayRecord?.checkout_at) return;
     onDraftChange({
       schoolId: selectedSchoolId,
       attendanceType,
       photoDataUrl: capturedPhoto?.dataUrl ?? null,
+      gpsSnapshot: gps,
     });
   }, [
     attendanceType,
     capturedPhoto,
+    gps,
     onDraftChange,
     selectedSchoolId,
     submitSuccess,
@@ -411,9 +571,16 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       return;
     }
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsOffline(true);
+      setPendingOfflineRetry(true);
+      return;
+    }
+
     setSubmitting(true);
     setSubmitError(null);
     setSubmitSuccess(null);
+    setPendingOfflineRetry(false);
 
     try {
       const photoPayload =
@@ -442,6 +609,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       }
 
       setCapturedPhoto(null);
+      setPendingOfflineRetry(false);
       setSubmitSuccess(
         nextAction === 'checkin'
           ? `Check-In recorded cleanly (${Math.round(result.distanceMeters)} m from ${selectedSchool.name}).`
@@ -449,9 +617,13 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       );
       await onAttendanceUpdated(result.record);
     } catch (err) {
-      setSubmitError(
-        err instanceof Error ? err.message : 'Attendance submission failed.'
-      );
+      if (isLikelyNetworkError(err)) {
+        setPendingOfflineRetry(true);
+      } else {
+        setSubmitError(
+          err instanceof Error ? err.message : 'Attendance submission failed.'
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -464,92 +636,11 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       schools.find((s) => s.id === todayRecord.school_id) ?? selectedSchool;
 
     return (
-      <div
-        data-testid="attendance-completed-receipt"
-        className="rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-sm sm:p-6"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
-          <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="h-5 w-5 text-[#15803D]" />
-            <div>
-              <h2 className="text-base font-bold text-[#0B2545]">
-                Today&apos;s Attendance Completed
-              </h2>
-              <p className="text-xs tabular-nums text-slate-500">
-                {clock.dateLabel} ({clock.weekday}) ·{' '}
-                {completedSchool?.name ?? 'Assigned School'}
-              </p>
-            </div>
-          </div>
-          <StatusBadge variant="success">
-            {todayRecord.attendance_type === 'full_day'
-              ? 'Full Day'
-              : 'Half Day'}
-          </StatusBadge>
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Check-In Receipt
-            </p>
-            <p className="mt-1 text-sm font-bold tabular-nums text-[#0F172A]">
-              {formatIstDateTime(todayRecord.checkin_at)} IST
-            </p>
-            <p className="mt-1 text-xs tabular-nums text-slate-600">
-              Distance:{' '}
-              <span className="font-semibold text-[#0F172A]">
-                {todayRecord.checkin_distance_m !== null
-                  ? `${Math.round(todayRecord.checkin_distance_m)} m`
-                  : '—'}
-              </span>
-            </p>
-            <div className="mt-2">
-              <StatusBadge
-                variant={
-                  todayRecord.checkin_geofence_status === 'inside'
-                    ? 'success'
-                    : 'warning'
-                }
-              >
-                {todayRecord.checkin_geofence_status === 'inside'
-                  ? 'Inside Geofence'
-                  : 'Outside Exception'}
-              </StatusBadge>
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Check-Out Receipt
-            </p>
-            <p className="mt-1 text-sm font-bold tabular-nums text-[#0F172A]">
-              {formatIstDateTime(todayRecord.checkout_at)} IST
-            </p>
-            <p className="mt-1 text-xs tabular-nums text-slate-600">
-              Distance:{' '}
-              <span className="font-semibold text-[#0F172A]">
-                {todayRecord.checkout_distance_m !== null
-                  ? `${Math.round(todayRecord.checkout_distance_m)} m`
-                  : '—'}
-              </span>
-            </p>
-            <div className="mt-2">
-              <StatusBadge
-                variant={
-                  todayRecord.checkout_geofence_status === 'inside'
-                    ? 'success'
-                    : 'warning'
-                }
-              >
-                {todayRecord.checkout_geofence_status === 'inside'
-                  ? 'Inside Geofence'
-                  : 'Outside Exception'}
-              </StatusBadge>
-            </div>
-          </div>
-        </div>
-      </div>
+      <OfficialPunchReceiptCard
+        employee={employee}
+        todayRecord={todayRecord}
+        schoolName={completedSchool?.name ?? 'Assigned School'}
+      />
     );
   }
 
@@ -611,14 +702,22 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
           <div>
             <label
               htmlFor="attendance-school-select"
-              className="block text-xs font-semibold text-slate-700"
+              className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-700"
             >
-              School / HQ Location
+              <span>School / HQ Location</span>
+              {lockToAssignedSchool && (
+                <span
+                  data-testid="assigned-school-locked-notice"
+                  className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#0B2545]"
+                >
+                  <Lock className="h-2.5 w-2.5" /> Assigned School Lock
+                </span>
+              )}
             </label>
             <select
               id="attendance-school-select"
               value={selectedSchool?.id ?? ''}
-              disabled={Boolean(todayRecord?.checkin_at)}
+              disabled={Boolean(todayRecord?.checkin_at) || lockToAssignedSchool}
               onChange={(e) => setSelectedSchoolId(e.target.value)}
               className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] focus:border-[#0B2545] focus:outline-none disabled:bg-[#F8FAFC] disabled:text-slate-600"
             >
@@ -815,21 +914,57 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
               onTelemetry={handleCameraTelemetry}
             />
 
-            {capturedPhoto && (
-              <button
-                type="button"
-                data-testid="submit-attendance-btn"
-                disabled={submitting}
-                onClick={() => void handleSubmitAttendance()}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0B2545] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#133560] focus:outline-none focus:ring-2 focus:ring-[#0B2545] disabled:opacity-60"
+            {(isOffline || pendingOfflineRetry) && capturedPhoto && (
+              <div
+                data-testid="offline-upload-banner"
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-semibold text-amber-950"
               >
-                <ShieldCheck className="h-4 w-4" />
-                {submitting
-                  ? 'Submitting...'
-                  : nextAction === 'checkin'
-                    ? 'Submit Check-In'
-                    : 'Submit Check-Out'}
-              </button>
+                <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  No internet — captured selfie &amp; GPS saved safely, tap
+                  Retry Upload when signal returns
+                </span>
+              </div>
+            )}
+
+            {capturedPhoto && (
+              <div
+                data-testid="sticky-action-footer"
+                className="sticky bottom-2 z-20 flex flex-col gap-2 rounded-xl border border-[#E2E8F0] bg-white/95 p-3 shadow-lg backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 text-xs">
+                  <p className="font-bold text-[#0B2545]">
+                    {isOffline || pendingOfflineRetry
+                      ? 'Saved Offline Draft'
+                      : 'Ready to Submit'}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-600 tabular-nums">
+                    {selectedSchool?.name ?? 'School'} ·{' '}
+                    {distanceMeters !== null
+                      ? `${Math.round(distanceMeters)} m`
+                      : 'GPS ready'}{' '}
+                    · Live Selfie Attached
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="submit-attendance-btn"
+                  disabled={submitting}
+                  onClick={() => void handleSubmitAttendance()}
+                  className="inline-flex w-full shrink-0 items-center justify-center gap-2 rounded-lg bg-[#0B2545] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#133560] focus:outline-none focus:ring-2 focus:ring-[#0B2545] disabled:opacity-60 sm:w-auto"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  {submitting
+                    ? 'Submitting...'
+                    : isOffline || pendingOfflineRetry
+                      ? 'Retry Upload'
+                      : nextAction === 'checkin'
+                        ? 'Submit Check-In'
+                        : 'Submit Check-Out'}
+                </button>
+              </div>
             )}
           </div>
         )}

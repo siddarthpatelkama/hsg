@@ -6,6 +6,7 @@ import { LoginPage } from './pages/LoginPage';
 import { AdminPortal } from './pages/admin/AdminPortal';
 import { EmployeePortal } from './pages/employee/EmployeePortal';
 import { AppUpdateBanner } from './components/common/AppUpdateBanner';
+import { ToastProvider } from './components/common/ToastProvider';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
 type PublicRoute = 'privacy' | 'terms' | 'health' | null;
@@ -93,9 +94,9 @@ export const App: React.FC = () => {
   }
 
   return (
-    <AuthenticatedApp
-      onOpenLegal={(doc) => navigatePublic(doc)}
-    />
+    <ToastProvider>
+      <AuthenticatedApp onOpenLegal={(doc) => navigatePublic(doc)} />
+    </ToastProvider>
   );
 };
 

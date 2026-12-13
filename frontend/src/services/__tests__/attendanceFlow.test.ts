@@ -711,4 +711,18 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       best_streak: 14,
     });
   });
+
+  it('normalizes peer_breakdown and migration 014 columns and guards schema invariants', () => {
+    const sql014Path = resolve(
+      __dirname,
+      '../../../../backend/supabase/migrations/014_settings_digest_selfie_retention_and_peer_rows.sql'
+    );
+    const sql014 = readFileSync(sql014Path, 'utf8');
+    expect(sql014).toMatch(/selfie_retention_days/i);
+    expect(sql014).toMatch(/nightly_digest_enabled/i);
+    expect(sql014).toMatch(/peer_breakdown/i);
+    expect(sql014).toMatch(/bridged_holidays_count/i);
+    expect(sql014).toMatch(/last_attended_date/i);
+    expect(sql014).toMatch(/SECURITY DEFINER/i);
+  });
 });

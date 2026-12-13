@@ -1,17 +1,19 @@
-import type {
-  AttendanceRecord,
-  DailyTelemetrySummary,
-  Designation,
-  Employee,
-  Holiday,
-  MonthlyEmployeeSummary,
-  MonthlyStaffRankEntry,
-  MonthlyStaffSummary,
-  School,
-  StreakMetrics,
-  TelemetryEvent,
-  WorkingDayOverride,
-  WorkingDaysMode,
+import {
+  DESIGNATIONS,
+  type ApprovalStatus,
+  type AttendanceRecord,
+  type DailyTelemetrySummary,
+  type Designation,
+  type Employee,
+  type Holiday,
+  type MonthlyEmployeeSummary,
+  type MonthlyStaffRankEntry,
+  type MonthlyStaffSummary,
+  type School,
+  type StreakMetrics,
+  type TelemetryEvent,
+  type WorkingDayOverride,
+  type WorkingDaysMode,
 } from '../types/domain';
 
 const HHMM_REGEX = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -933,4 +935,189 @@ export function buildAllStaffCalendarDayMap(params: {
   }
 
   return result;
+}
+
+export function computeLastNDaysIso(
+  days = 30,
+  todayIso = getIstDateString()
+): string {
+  return addDaysIso(todayIso, -Math.max(0, days - 1));
+}
+
+export function getDateRangeInclusive(
+  startIso: string,
+  endIso: string,
+  maxDays = 62
+): string[] {
+  const startDt = parseIsoDateUtc(startIso);
+  const endDt = parseIsoDateUtc(endIso);
+  if (!startDt || !endDt || endIso < startIso) {
+    return [];
+  }
+  const dates: string[] = [];
+  let cursor = startIso;
+  while (cursor <= endIso && dates.length < maxDays) {
+    dates.push(cursor);
+    cursor = addDaysIso(cursor, 1);
+  }
+  return dates;
+}
+
+export function getFixedHolidaysForYear(
+  year: number
+): Array<{ holiday_date: string; name: string }> {
+  const y = Number.isInteger(year) ? year : new Date().getFullYear();
+  return [
+    { holiday_date: `${y}-01-26`, name: 'Republic Day' },
+    { holiday_date: `${y}-04-14`, name: 'Ambedkar Jayanti' },
+    { holiday_date: `${y}-06-02`, name: 'Telangana Formation Day' },
+    { holiday_date: `${y}-08-15`, name: 'Independence Day' },
+    { holiday_date: `${y}-10-02`, name: 'Gandhi Jayanti' },
+    { holiday_date: `${y}-12-25`, name: 'Christmas Day' },
+  ];
+}
+
+export interface ParsedStaffCsvRow {
+  rowNumber: number;
+  full_name: string;
+  email: string;
+  hsg_id: string;
+  designation: Designation;
+  assigned_school_id: string | null;
+  school_label: string;
+  approval_status: ApprovalStatus;
+}
+
+export interface ParsedStaffCsvResult {
+  validRows: ParsedStaffCsvRow[];
+  errors: Array<{ rowNumber: number; message: string }>;
+}
+
+function splitCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+export function parseStaffRosterCsv(
+  csvText: string,
+  schools: School[]
+): ParsedStaffCsvResult {
+  const lines = csvText
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) {
+    return { validRows: [], errors: [{ rowNumber: 1, message: 'CSV is empty.' }] };
+  }
+
+  const headerCells = splitCsvLine(lines[0]).map((h) =>
+    h.toLowerCase().replace(/[^a-z0-9]+/g, '_')
+  );
+  const hasHeader =
+    headerCells.includes('email') || headerCells.includes('full_name');
+  const startIdx = hasHeader ? 1 : 0;
+
+  const colIndex = (aliases: string[], fallbackIdx: number) => {
+    if (!hasHeader) return fallbackIdx;
+    for (const a of aliases) {
+      const idx = headerCells.indexOf(a);
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  const nameIdx = colIndex(['full_name', 'name', 'staff_name'], 0);
+  const emailIdx = colIndex(['email', 'gmail', 'email_id'], 1);
+  const hsgIdx = colIndex(['hsg_id', 'id', 'staff_id'], 2);
+  const desigIdx = colIndex(['designation', 'role'], 3);
+  const schoolIdx = colIndex(
+    ['school', 'school_name', 'assigned_school', 'assigned_school_id'],
+    4
+  );
+
+  const validRows: ParsedStaffCsvRow[] = [];
+  const errors: Array<{ rowNumber: number; message: string }> = [];
+
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const rowNum = i + 1;
+    const cols = splitCsvLine(lines[i]);
+    const rawName = (nameIdx >= 0 ? cols[nameIdx] : '') ?? '';
+    const rawEmail = ((emailIdx >= 0 ? cols[emailIdx] : '') ?? '').toLowerCase();
+    const rawHsg = (hsgIdx >= 0 ? cols[hsgIdx] : '') ?? '';
+    const rawDesig = (desigIdx >= 0 ? cols[desigIdx] : '') ?? 'Scout Master';
+    const rawSchool = (schoolIdx >= 0 ? cols[schoolIdx] : '') ?? '';
+
+    if (!rawName || !rawEmail || !rawHsg) {
+      errors.push({
+        rowNumber: rowNum,
+        message: 'Missing required Full Name, Email, or HSG ID.',
+      });
+      continue;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      errors.push({
+        rowNumber: rowNum,
+        message: `Invalid email address "${rawEmail}".`,
+      });
+      continue;
+    }
+
+    const matchedDesig =
+      DESIGNATIONS.find(
+        (d) => d.toLowerCase() === rawDesig.trim().toLowerCase()
+      ) ?? null;
+    if (!matchedDesig) {
+      errors.push({
+        rowNumber: rowNum,
+        message: `Unknown designation "${rawDesig}".`,
+      });
+      continue;
+    }
+
+    let matchedSchool: School | undefined;
+    if (rawSchool) {
+      const needle = rawSchool.trim().toLowerCase();
+      matchedSchool = schools.find(
+        (s) =>
+          s.id.toLowerCase() === needle ||
+          s.name.trim().toLowerCase() === needle ||
+          s.name.trim().toLowerCase().includes(needle)
+      );
+    }
+
+    validRows.push({
+      rowNumber: rowNum,
+      full_name: rawName,
+      email: rawEmail,
+      hsg_id: rawHsg,
+      designation: matchedDesig,
+      assigned_school_id: matchedSchool?.id ?? null,
+      school_label: matchedSchool?.name ?? (rawSchool || 'Unassigned'),
+      approval_status: 'approved',
+    });
+  }
+
+  return { validRows, errors };
 }

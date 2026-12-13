@@ -158,7 +158,10 @@ export interface AppConfig {
   full_day_checkout_after_ist?: string;
   working_days_mode?: WorkingDaysMode;
   max_gps_accuracy_meters?: number;
+  enforce_assigned_school?: boolean;
   telemetry_retention_days?: 15 | 30;
+  selfie_retention_days?: 90 | 180 | 365;
+  nightly_digest_enabled?: boolean;
   updated_at: string;
 }
 
@@ -208,6 +211,22 @@ export interface MonthlyStaffRankEntry extends MonthlyStaffSummary {
   best_streak: number;
 }
 
+export interface PeerComparisonRow {
+  rank: number;
+  is_self: boolean;
+  peer_label: string;
+  district: string;
+  days_worked: number;
+  full_days: number;
+  half_days: number;
+  on_time_days: number;
+  attendance_pct: number;
+  score_points: number;
+  current_streak: number;
+  best_streak: number;
+  standout_tags: string[];
+}
+
 export interface EmployeeAttendanceStanding {
   available: boolean;
   month: string;
@@ -227,7 +246,31 @@ export interface EmployeeAttendanceStanding {
   score_points: number;
   current_streak: number;
   best_streak: number;
+  last_attended_date?: string | null;
+  bridged_holidays_count?: number;
+  peer_breakdown?: PeerComparisonRow[];
   error?: string;
+}
+
+export interface SelfieCleanupResult {
+  ok: boolean;
+  retention_days: number;
+  cutoff_date: string;
+  records_cleaned: number;
+  objects_deleted: number;
+}
+
+export interface NightlyDigestResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  ist_date: string;
+  recipients: string[];
+  approved_staff: number;
+  present_full: number;
+  present_half: number;
+  absent_count: number;
+  unresolved_alerts: number;
 }
 
 export type CalendarInspectMode = 'single' | 'all' | 'none';
