@@ -1,0 +1,193 @@
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+
+export interface RemoteAppVersionInfo {
+  versionCode: number;
+  versionName: string;
+  apkUrl: string;
+  releasePageUrl?: string;
+  notes?: string;
+  forceUpdate?: boolean;
+}
+
+export interface AvailableAppUpdate {
+  currentVersionName: string;
+  currentVersionCode: number;
+  latestVersionName: string;
+  latestVersionCode: number;
+  downloadUrl: string;
+  releasePageUrl: string;
+  notes: string;
+  forceUpdate: boolean;
+}
+
+const VOROA_VERSION_URL =
+  'https://hindusthanscoutsandguidestg.onvoroa.com/app-version.json';
+const GITHUB_RELEASES_API_URL =
+  'https://api.github.com/repos/siddarthpatelkama/hsg/releases/latest';
+const DEFAULT_RELEASE_PAGE_URL =
+  'https://github.com/siddarthpatelkama/hsg/releases/latest';
+
+export function parseVersionCodeFromTag(tag: string): number {
+  const plusMatch = tag.match(/\+(\d+)/);
+  if (plusMatch) {
+    return Number(plusMatch[1]) || 0;
+  }
+  const vMatch = tag.match(/(\d+)/g);
+  if (!vMatch || vMatch.length === 0) return 0;
+  if (vMatch.length === 1) return Number(vMatch[0]) || 0;
+  const major = Number(vMatch[0]) || 0;
+  const minor = Number(vMatch[1]) || 0;
+  const patch = Number(vMatch[2] ?? 0) || 0;
+  return major * 10000 + minor * 100 + patch;
+}
+
+export function isUpdateNewer(
+  currentCode: number,
+  currentName: string,
+  remoteCode: number,
+  remoteName: string
+): boolean {
+  if (Number.isFinite(remoteCode) && remoteCode > 0 && Number.isFinite(currentCode)) {
+    if (remoteCode > currentCode) return true;
+    if (remoteCode < currentCode) return false;
+  }
+  const cleanCurrent = currentName.replace(/^v/i, '').trim();
+  const cleanRemote = remoteName.replace(/^v/i, '').trim();
+  if (!cleanRemote || !cleanCurrent || cleanRemote === cleanCurrent) {
+    return false;
+  }
+  const a = cleanCurrent.split('.').map((n) => Number(n) || 0);
+  const b = cleanRemote.split('.').map((n) => Number(n) || 0);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (bv > av) return true;
+    if (bv < av) return false;
+  }
+  return false;
+}
+
+async function fetchVoroaManifest(
+  signal?: AbortSignal
+): Promise<RemoteAppVersionInfo | null> {
+  try {
+    const resp = await fetch(`${VOROA_VERSION_URL}?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal,
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as Partial<RemoteAppVersionInfo>;
+    if (!json.apkUrl || typeof json.versionCode !== 'number') {
+      return null;
+    }
+    return {
+      versionCode: json.versionCode,
+      versionName: String(json.versionName ?? json.versionCode),
+      apkUrl: json.apkUrl,
+      releasePageUrl: json.releasePageUrl || DEFAULT_RELEASE_PAGE_URL,
+      notes: json.notes ?? '',
+      forceUpdate: Boolean(json.forceUpdate),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGithubLatestRelease(
+  signal?: AbortSignal
+): Promise<RemoteAppVersionInfo | null> {
+  try {
+    const resp = await fetch(GITHUB_RELEASES_API_URL, {
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json' },
+      signal,
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      html_url?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const tag = json.tag_name ?? json.name ?? '';
+    const versionCode = parseVersionCodeFromTag(tag);
+    if (!versionCode) return null;
+
+    const apkAsset = (json.assets ?? []).find((a) =>
+      String(a.name ?? '').toLowerCase().endsWith('.apk')
+    );
+
+    return {
+      versionCode,
+      versionName: tag.replace(/^v/i, '').split('+')[0] || String(versionCode),
+      apkUrl:
+        apkAsset?.browser_download_url ||
+        json.html_url ||
+        DEFAULT_RELEASE_PAGE_URL,
+      releasePageUrl: json.html_url || DEFAULT_RELEASE_PAGE_URL,
+      notes: (json.body ?? '').trim(),
+      forceUpdate: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function checkForNativeAppUpdate(
+  signal?: AbortSignal
+): Promise<AvailableAppUpdate | null> {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+
+  let installedCode = 1;
+  let installedName = '1.0';
+  try {
+    const info = await App.getInfo();
+    installedCode = Number(info.build) || 1;
+    installedName = info.version || '1.0';
+  } catch {
+    // Default baseline when plugin metadata isn't readable
+  }
+
+  const [voroaInfo, githubInfo] = await Promise.all([
+    fetchVoroaManifest(signal),
+    fetchGithubLatestRelease(signal),
+  ]);
+
+  const candidates = [voroaInfo, githubInfo].filter(
+    (c): c is RemoteAppVersionInfo => c !== null
+  );
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  candidates.sort((a, b) => b.versionCode - a.versionCode);
+  const newest = candidates[0];
+
+  if (
+    !isUpdateNewer(
+      installedCode,
+      installedName,
+      newest.versionCode,
+      newest.versionName
+    )
+  ) {
+    return null;
+  }
+
+  return {
+    currentVersionName: installedName,
+    currentVersionCode: installedCode,
+    latestVersionName: newest.versionName,
+    latestVersionCode: newest.versionCode,
+    downloadUrl: newest.apkUrl,
+    releasePageUrl: newest.releasePageUrl || DEFAULT_RELEASE_PAGE_URL,
+    notes: newest.notes || 'A newer app update is ready to download.',
+    forceUpdate: Boolean(newest.forceUpdate),
+  };
+}

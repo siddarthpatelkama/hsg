@@ -1,13 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Edit3, Lock } from 'lucide-react';
+import {
+  CheckCircle2,
+  ClipboardList,
+  Edit3,
+  History,
+  Lock,
+  LogIn,
+  LogOut,
+} from 'lucide-react';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { AttendanceActionCard } from '../../components/employee/AttendanceActionCard';
 import { ProfileSetupCard } from '../../components/employee/ProfileSetupCard';
+import {
+  StaffHistoryPanel,
+  type StaffHistoryMode,
+} from '../../components/employee/StaffHistoryPanel';
 import { useAppTelemetry } from '../../hooks/useAppTelemetry';
 import { dataClient } from '../../services/dataClient';
+import { formatIstDateTime } from '../../services/monthlyReport';
 import type {
   AppConfig,
+  AttendanceActionType,
   AttendanceRecord,
   AuthSession,
   Employee,
@@ -33,22 +47,36 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const { trackEvent } = useAppTelemetry(session);
   const [schools, setSchools] = useState<School[]>([]);
   const [todayRecord, setTodayRecord] = useState<AttendanceRecord | null>(null);
+  const [historyRecords, setHistoryRecords] = useState<AttendanceRecord[]>([]);
   const [loadingData, setLoadingData] = useState<boolean>(true);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editDrawerOpen, setEditDrawerOpen] = useState<boolean>(false);
+
+  const [activeAction, setActiveAction] = useState<AttendanceActionType | null>(
+    null
+  );
+  const [activeHistory, setActiveHistory] = useState<StaffHistoryMode | null>(
+    null
+  );
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const loadPortalData = useCallback(async () => {
     setLoadingData(true);
     setLoadError(null);
     try {
-      const [activeSchools, today] = await Promise.all([
+      const [activeSchools, today, allMine] = await Promise.all([
         dataClient.listSchools(false),
         employee
           ? dataClient.getTodayAttendance(employee.id)
           : Promise.resolve(null),
+        employee
+          ? dataClient.listAttendanceRecords({ employeeId: employee.id })
+          : Promise.resolve([]),
       ]);
       setSchools(activeSchools);
       setTodayRecord(today);
+      setHistoryRecords(allMine);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -57,6 +85,19 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       );
     } finally {
       setLoadingData(false);
+    }
+  }, [employee]);
+
+  const refreshHistoryOnly = useCallback(async () => {
+    if (!employee) return;
+    setLoadingHistory(true);
+    try {
+      const allMine = await dataClient.listAttendanceRecords({
+        employeeId: employee.id,
+      });
+      setHistoryRecords(allMine);
+    } finally {
+      setLoadingHistory(false);
     }
   }, [employee]);
 
@@ -83,6 +124,48 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const assignedSchool = schools.find(
     (s) => s.id === employee?.assigned_school_id
   );
+  const hasCheckedInToday = Boolean(todayRecord?.checkin_at);
+  const hasCheckedOutToday = Boolean(todayRecord?.checkout_at);
+
+  const handlePressCheckin = () => {
+    setActionNotice(null);
+    setActiveHistory(null);
+    if (hasCheckedInToday) {
+      setActiveAction(null);
+      setActionNotice(
+        `Today's Check-In was already recorded at ${formatIstDateTime(todayRecord?.checkin_at)} IST.`
+      );
+      return;
+    }
+    setActiveAction('checkin');
+  };
+
+  const handlePressCheckout = () => {
+    setActionNotice(null);
+    setActiveHistory(null);
+    if (!hasCheckedInToday) {
+      setActiveAction(null);
+      setActionNotice(
+        'Please complete today\'s Check-In first before starting Check-Out.'
+      );
+      return;
+    }
+    if (hasCheckedOutToday) {
+      setActiveAction(null);
+      setActionNotice(
+        `Today's Check-Out was already recorded at ${formatIstDateTime(todayRecord?.checkout_at)} IST.`
+      );
+      return;
+    }
+    setActiveAction('checkout');
+  };
+
+  const handlePressHistory = (mode: StaffHistoryMode) => {
+    setActionNotice(null);
+    setActiveAction(null);
+    setActiveHistory((prev) => (prev === mode ? null : mode));
+    void refreshHistoryOnly();
+  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
@@ -173,17 +256,176 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                 Loading assigned school and attendance status...
               </div>
             ) : (
-              <AttendanceActionCard
-                session={session}
-                employee={employee}
-                schools={schools}
-                todayRecord={todayRecord}
-                onAttendanceUpdated={async (record) => {
-                  setTodayRecord(record);
-                  await loadPortalData();
-                }}
-                onTrackEvent={trackEvent}
-              />
+              <>
+                {/* Primary Scoutmaster Actions + 3 History Buttons */}
+                <section className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      data-testid="staff-checkin-btn"
+                      onClick={handlePressCheckin}
+                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition ${
+                        activeAction === 'checkin'
+                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                          : hasCheckedInToday
+                            ? 'border-emerald-200 bg-emerald-50 text-[#0F172A] hover:bg-emerald-100/70'
+                            : 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <LogIn className="h-5 w-5 shrink-0" />
+                        <div>
+                          <div className="text-sm font-bold">Check-In</div>
+                          <div
+                            className={`text-[11px] ${
+                              activeAction === 'checkin' || !hasCheckedInToday
+                                ? 'text-slate-200'
+                                : 'text-[#15803D]'
+                            }`}
+                          >
+                            {hasCheckedInToday
+                              ? `Recorded ${formatIstDateTime(todayRecord?.checkin_at)} IST`
+                              : 'Start camera + GPS check-in'}
+                          </div>
+                        </div>
+                      </div>
+                      {hasCheckedInToday && (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="staff-checkout-btn"
+                      onClick={handlePressCheckout}
+                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition ${
+                        activeAction === 'checkout'
+                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                          : hasCheckedOutToday
+                            ? 'border-emerald-200 bg-emerald-50 text-[#0F172A] hover:bg-emerald-100/70'
+                            : hasCheckedInToday
+                              ? 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <LogOut className="h-5 w-5 shrink-0" />
+                        <div>
+                          <div className="text-sm font-bold">Check-Out</div>
+                          <div
+                            className={`text-[11px] ${
+                              activeAction === 'checkout' ||
+                              (hasCheckedInToday && !hasCheckedOutToday)
+                                ? 'text-slate-200'
+                                : hasCheckedOutToday
+                                  ? 'text-[#15803D]'
+                                  : 'text-slate-500'
+                            }`}
+                          >
+                            {hasCheckedOutToday
+                              ? `Recorded ${formatIstDateTime(todayRecord?.checkout_at)} IST`
+                              : hasCheckedInToday
+                                ? 'Start camera + GPS check-out'
+                                : 'Complete Check-In first'}
+                          </div>
+                        </div>
+                      </div>
+                      {hasCheckedOutToday && (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#15803D]" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Three History Buttons Below Check-In / Check-Out */}
+                  <div className="grid grid-cols-1 gap-2 border-t border-[#E2E8F0] pt-3 sm:grid-cols-3">
+                    <button
+                      type="button"
+                      data-testid="staff-checkin-history-btn"
+                      onClick={() => handlePressHistory('checkin')}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                        activeHistory === 'checkin'
+                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      Check-In History
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="staff-checkout-history-btn"
+                      onClick={() => handlePressHistory('checkout')}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                        activeHistory === 'checkout'
+                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      Check-Out History
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="staff-full-history-btn"
+                      onClick={() => handlePressHistory('full')}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                        activeHistory === 'full'
+                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
+                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <ClipboardList className="h-3.5 w-3.5" />
+                      Full History
+                    </button>
+                  </div>
+
+                  {actionNotice && (
+                    <div
+                      role="status"
+                      className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900"
+                    >
+                      {actionNotice}
+                    </div>
+                  )}
+                </section>
+
+                {/* Active Check-In / Check-Out Process or Completed Summary */}
+                {(activeAction !== null ||
+                  (hasCheckedInToday && hasCheckedOutToday && !activeHistory)) && (
+                  <AttendanceActionCard
+                    key={activeAction ?? 'completed-today'}
+                    session={session}
+                    employee={employee}
+                    schools={schools}
+                    todayRecord={todayRecord}
+                    requestedAction={activeAction ?? undefined}
+                    onClose={
+                      activeAction !== null
+                        ? () => setActiveAction(null)
+                        : undefined
+                    }
+                    onAttendanceUpdated={async (record) => {
+                      setTodayRecord(record);
+                      setActiveAction(null);
+                      await loadPortalData();
+                    }}
+                    onTrackEvent={trackEvent}
+                  />
+                )}
+
+                {activeHistory !== null && (
+                  <StaffHistoryPanel
+                    mode={activeHistory}
+                    records={historyRecords}
+                    schools={schools}
+                    loading={loadingHistory}
+                    onRefresh={refreshHistoryOnly}
+                    onClose={() => setActiveHistory(null)}
+                  />
+                )}
+              </>
             )}
           </>
         )}

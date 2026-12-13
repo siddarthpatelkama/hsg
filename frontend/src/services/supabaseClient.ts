@@ -12,6 +12,10 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(rawUrl && rawAnonKey);
 }
 
+export function getSupabaseUrl(): string {
+  return rawUrl;
+}
+
 export function getConfiguredAdminEmails(): string[] {
   const raw = import.meta.env.VITE_ADMIN_EMAIL?.trim() || '';
   if (!raw) return [];

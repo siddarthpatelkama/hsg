@@ -19,9 +19,14 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest}'],
         navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/\/app-version\.json/],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/nominatim\.openstreetmap\.org\/.*/i,
+            urlPattern: /\/app-version\.json.*/i,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: /^https:\/\/(nominatim\.openstreetmap\.org|photon\.komoot\.io)\/.*/i,
             handler: 'NetworkOnly',
           },
           {

@@ -2,6 +2,7 @@ package in.hsgtelangana.attendance;
 
 import android.app.Activity;
 import android.content.ComponentName;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import androidx.activity.result.ActivityResult;
@@ -178,6 +179,50 @@ public class NativeGoogleAuthPlugin extends Plugin {
     private void authBoxCallback(PluginCall call, ActivityResult result) {
         if (call != null) {
             call.resolve();
+        }
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String urlString = call.getString("url");
+        if (urlString == null || urlString.trim().isEmpty()) {
+            call.reject("Missing URL.", "INVALID_URL");
+            return;
+        }
+        Uri uri;
+        try {
+            uri = Uri.parse(urlString.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme())) {
+                call.reject("Only HTTPS URLs are permitted.", "INVALID_SCHEME");
+                return;
+            }
+        } catch (Exception e) {
+            call.reject("Invalid URL.", "INVALID_URL", e);
+            return;
+        }
+
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Android Activity unavailable.", "NO_ACTIVITY");
+            return;
+        }
+
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            String chromePkg = CustomTabsClient.getPackageName(activity, CHROME_PACKAGES);
+            if (chromePkg != null) {
+                intent.setPackage(chromePkg);
+            }
+            activity.startActivity(intent);
+            call.resolve();
+        } catch (Exception primaryErr) {
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                call.resolve();
+            } catch (Exception fallbackErr) {
+                call.reject("No browser available to open download link.", fallbackErr);
+            }
         }
     }
 

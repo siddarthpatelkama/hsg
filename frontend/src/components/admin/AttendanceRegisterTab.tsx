@@ -52,8 +52,16 @@ interface SelfieModalState {
   schoolName: string;
   checkinUrl: string | null;
   checkoutUrl: string | null;
+  checkinError: string | null;
+  checkoutError: string | null;
   loading: boolean;
   error: string | null;
+}
+
+function revokeIfBlobUrl(url: string | null | undefined) {
+  if (url && url.startsWith('blob:') && typeof URL !== 'undefined') {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
@@ -129,51 +137,117 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const closeSelfieModal = () => {
+    setSelfieModal((prev) => {
+      if (prev) {
+        revokeIfBlobUrl(prev.checkinUrl);
+        revokeIfBlobUrl(prev.checkoutUrl);
+      }
+      return null;
+    });
+  };
+
   const handleOpenSelfieModal = async (rec: AttendanceRecord) => {
     const emp = employeesById[rec.employee_id];
     const sch = schoolsById[rec.school_id];
 
-    setSelfieModal({
-      record: rec,
-      employeeName: emp ? `${emp.full_name} (${emp.hsg_id})` : rec.employee_id,
-      schoolName: sch?.name ?? rec.school_id,
-      checkinUrl: null,
-      checkoutUrl: null,
-      loading: true,
-      error: null,
+    setSelfieModal((prev) => {
+      if (prev) {
+        revokeIfBlobUrl(prev.checkinUrl);
+        revokeIfBlobUrl(prev.checkoutUrl);
+      }
+      return {
+        record: rec,
+        employeeName: emp ? `${emp.full_name} (${emp.hsg_id})` : rec.employee_id,
+        schoolName: sch?.name ?? rec.school_id,
+        checkinUrl: null,
+        checkoutUrl: null,
+        checkinError: null,
+        checkoutError: null,
+        loading: true,
+        error: null,
+      };
     });
 
-    try {
-      const [checkinUrl, checkoutUrl] = await Promise.all([
-        rec.checkin_photo_path
-          ? dataClient.getSelfieSignedUrl(rec.checkin_photo_path)
-          : Promise.resolve(null),
-        rec.checkout_photo_path
-          ? dataClient.getSelfieSignedUrl(rec.checkout_photo_path)
-          : Promise.resolve(null),
-      ]);
+    const [checkinRes, checkoutRes] = await Promise.allSettled([
+      rec.checkin_photo_path
+        ? dataClient.resolveSelfieDisplayUrl(rec.checkin_photo_path)
+        : Promise.resolve(null),
+      rec.checkout_photo_path
+        ? dataClient.resolveSelfieDisplayUrl(rec.checkout_photo_path)
+        : Promise.resolve(null),
+    ]);
 
-      setSelfieModal((prev) =>
-        prev
-          ? {
-              ...prev,
-              checkinUrl,
-              checkoutUrl,
-              loading: false,
-            }
-          : null
-      );
+    const checkinUrl =
+      checkinRes.status === 'fulfilled' ? checkinRes.value : null;
+    const checkoutUrl =
+      checkoutRes.status === 'fulfilled' ? checkoutRes.value : null;
+    const checkinError =
+      checkinRes.status === 'rejected'
+        ? checkinRes.reason instanceof Error
+          ? checkinRes.reason.message
+          : 'Unable to load check-in photo.'
+        : null;
+    const checkoutError =
+      checkoutRes.status === 'rejected'
+        ? checkoutRes.reason instanceof Error
+          ? checkoutRes.reason.message
+          : 'Unable to load check-out photo.'
+        : null;
+
+    setSelfieModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            checkinUrl,
+            checkoutUrl,
+            checkinError,
+            checkoutError,
+            loading: false,
+            error:
+              checkinError && checkoutError
+                ? `${checkinError}`
+                : null,
+          }
+        : null
+    );
+  };
+
+  const handleSelfieImgFallback = async (
+    slot: 'checkin' | 'checkout',
+    photoPath: string | null
+  ) => {
+    if (!photoPath) return;
+    try {
+      const blobUrl = await dataClient.downloadSelfieObjectUrl(photoPath);
+      setSelfieModal((prev) => {
+        if (!prev) {
+          revokeIfBlobUrl(blobUrl);
+          return null;
+        }
+        if (slot === 'checkin') {
+          if (prev.checkinUrl?.startsWith('blob:')) {
+            revokeIfBlobUrl(blobUrl);
+            return prev;
+          }
+          return { ...prev, checkinUrl: blobUrl, checkinError: null };
+        }
+        if (prev.checkoutUrl?.startsWith('blob:')) {
+          revokeIfBlobUrl(blobUrl);
+          return prev;
+        }
+        return { ...prev, checkoutUrl: blobUrl, checkoutError: null };
+      });
     } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Selfie image could not be loaded (check Supabase Storage policy).';
       setSelfieModal((prev) =>
         prev
-          ? {
-              ...prev,
-              loading: false,
-              error:
-                err instanceof Error
-                  ? err.message
-                  : 'Unable to load selfie evidence.',
-            }
+          ? slot === 'checkin'
+            ? { ...prev, checkinUrl: null, checkinError: msg }
+            : { ...prev, checkoutUrl: null, checkoutError: msg }
           : null
       );
     }
@@ -515,7 +589,7 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setSelfieModal(null)}
+                onClick={closeSelfieModal}
                 className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
                 aria-label="Close selfie modal"
               >
@@ -556,8 +630,27 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       <img
                         src={selfieModal.checkinUrl}
                         alt="Check-in live selfie"
+                        onError={() =>
+                          void handleSelfieImgFallback(
+                            'checkin',
+                            selfieModal.record.checkin_photo_path
+                          )
+                        }
                         className="aspect-[4/3] w-full rounded-lg border border-slate-200 bg-slate-900 object-contain"
                       />
+                    ) : selfieModal.checkinError ? (
+                      <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-center text-xs text-red-700">
+                        <span>{selfieModal.checkinError}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleOpenSelfieModal(selfieModal.record)
+                          }
+                          className="rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-50"
+                        >
+                          Retry Photo
+                        </button>
+                      </div>
                     ) : (
                       <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-xs text-slate-400">
                         No Check-In photo recorded
@@ -597,8 +690,27 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       <img
                         src={selfieModal.checkoutUrl}
                         alt="Check-out live selfie"
+                        onError={() =>
+                          void handleSelfieImgFallback(
+                            'checkout',
+                            selfieModal.record.checkout_photo_path
+                          )
+                        }
                         className="aspect-[4/3] w-full rounded-lg border border-slate-200 bg-slate-900 object-contain"
                       />
+                    ) : selfieModal.checkoutError ? (
+                      <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-center text-xs text-red-700">
+                        <span>{selfieModal.checkoutError}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleOpenSelfieModal(selfieModal.record)
+                          }
+                          className="rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-800 hover:bg-red-50"
+                        >
+                          Retry Photo
+                        </button>
+                      </div>
                     ) : (
                       <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-xs text-slate-400">
                         No Check-Out photo recorded yet

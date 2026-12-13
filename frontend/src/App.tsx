@@ -4,6 +4,7 @@ import { useAuth } from './hooks/useAuth';
 import { LoginPage } from './pages/LoginPage';
 import { AdminPortal } from './pages/admin/AdminPortal';
 import { EmployeePortal } from './pages/employee/EmployeePortal';
+import { AppUpdateBanner } from './components/common/AppUpdateBanner';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
 export const App: React.FC = () => {
@@ -139,65 +140,77 @@ export const App: React.FC = () => {
 
   if (!session) {
     return (
-      <LoginPage
-        onGoogleSignIn={signInWithGoogle}
-        loading={loading}
-        error={error}
-      />
+      <>
+        <AppUpdateBanner />
+        <LoginPage
+          onGoogleSignIn={signInWithGoogle}
+          loading={loading}
+          error={error}
+        />
+      </>
     );
   }
 
   if (!appConfig) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
-        <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-4 text-center shadow-sm sm:p-6">
-          <p className="text-sm font-bold text-[#0B2545]">
-            {loading
-              ? 'Loading State HQ Configuration...'
-              : 'Unable to Load Portal Configuration'}
-          </p>
-          {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => void refreshProfile()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={() => void signOut()}
-              className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-slate-700"
-            >
-              Sign Out
-            </button>
+      <>
+        <AppUpdateBanner />
+        <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
+          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-4 text-center shadow-sm sm:p-6">
+            <p className="text-sm font-bold text-[#0B2545]">
+              {loading
+                ? 'Loading State HQ Configuration...'
+                : 'Unable to Load Portal Configuration'}
+            </p>
+            {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshProfile()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Sign Out
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      </>
     );
   }
 
   if (session.isAdmin === true) {
     return (
-      <AdminPortal
-        session={session}
-        appConfig={appConfig}
-        onRefreshConfig={refreshProfile}
-        onSignOut={() => void signOut()}
-      />
+      <>
+        <AppUpdateBanner />
+        <AdminPortal
+          session={session}
+          appConfig={appConfig}
+          onRefreshConfig={refreshProfile}
+          onSignOut={() => void signOut()}
+        />
+      </>
     );
   }
 
   return (
-    <EmployeePortal
-      session={session}
-      employee={employee}
-      appConfig={appConfig}
-      onRefreshProfile={refreshProfile}
-      onSignOut={() => void signOut()}
-    />
+    <>
+      <AppUpdateBanner />
+      <EmployeePortal
+        session={session}
+        employee={employee}
+        appConfig={appConfig}
+        onRefreshProfile={refreshProfile}
+        onSignOut={() => void signOut()}
+      />
+    </>
   );
 };
 

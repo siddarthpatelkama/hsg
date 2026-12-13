@@ -6,7 +6,14 @@ import {
   CameraSource,
 } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
-import { AlertCircle, Camera, CheckCircle2, RefreshCw, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  RefreshCw,
+  SwitchCamera,
+  X,
+} from 'lucide-react';
 import { formatIstDateTime } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
 
@@ -25,6 +32,8 @@ export interface LiveSelfieCameraProps {
     metadata?: Record<string, unknown>
   ) => void;
 }
+
+type FacingMode = 'user' | 'environment';
 
 function drawWatermarkedFrame(
   source: CanvasImageSource,
@@ -98,7 +107,7 @@ function drawWatermarkedFrame(
   return new Promise<{ blob: Blob; dataUrl: string }>((resolve) => {
     canvas.toBlob(
       (blob) => {
-        if (blob) {
+        if (blob && blob.size > 0) {
           resolve({ blob, dataUrl });
         } else {
           resolve({
@@ -128,7 +137,9 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const [facingMode, setFacingMode] = useState<FacingMode>('user');
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [streamReadySeq, setStreamReadySeq] = useState(0);
   const [starting, setStarting] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -149,18 +160,37 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
     };
   }, [stopStream]);
 
-  const openWebCamera = useCallback(async () => {
-    setCameraError(null);
+  // Attach active MediaStream whenever the <video> element mounts or swaps lens
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    const stream = streamRef.current;
+    if (!cameraOpen || !videoEl || !stream) return;
 
-    if (Capacitor.isNativePlatform()) {
+    if (videoEl.srcObject !== stream) {
+      videoEl.srcObject = stream;
+    }
+    void videoEl.play().catch(() => {
+      // Autoplay handled by user gesture on button press
+    });
+  }, [cameraOpen, streamReadySeq]);
+
+  const openNativeCameraFallback = useCallback(
+    async (mode: FacingMode) => {
       setStarting(true);
-      onTelemetry?.('camera_open', { source: 'capacitor_camera' });
+      onTelemetry?.('camera_open', {
+        source: 'capacitor_camera',
+        facingMode: mode,
+      });
       try {
         const photo = await CapacitorCamera.getPhoto({
           source: CameraSource.Camera,
           resultType: CameraResultType.DataUrl,
           quality: 80,
-          direction: CameraDirection.Front,
+          width: 960,
+          height: 1280,
+          correctOrientation: true,
+          direction:
+            mode === 'user' ? CameraDirection.Front : CameraDirection.Rear,
           allowEditing: false,
         });
         if (!photo.dataUrl) {
@@ -180,7 +210,10 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
           img.naturalHeight || 640,
           { employeeName, hsgId, schoolName, lat, lng }
         );
-        onTelemetry?.('photo_capture', { source: 'capacitor_camera' });
+        onTelemetry?.('photo_capture', {
+          source: 'capacitor_camera',
+          facingMode: mode,
+        });
         onCapture(result);
       } catch (err) {
         const msg =
@@ -193,53 +226,86 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
       } finally {
         setStarting(false);
       }
-      return;
-    }
+    },
+    [employeeName, hsgId, lat, lng, onCapture, onTelemetry, schoolName]
+  );
 
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
-    ) {
+  const openCamera = useCallback(
+    async (requestedMode: FacingMode = facingMode) => {
+      setCameraError(null);
+
+      // Prefer live in-app getUserMedia viewfinder (supports instant Camera Flip
+      // on both Android Capacitor WebView and desktop/mobile browsers).
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getUserMedia === 'function'
+      ) {
+        setStarting(true);
+        setCameraOpen(true);
+        onTelemetry?.('camera_open', {
+          source: Capacitor.isNativePlatform()
+            ? 'android_webview_getUserMedia'
+            : 'web_getUserMedia',
+          facingMode: requestedMode,
+        });
+
+        try {
+          stopStream();
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: requestedMode },
+              width: { ideal: 720 },
+              height: { ideal: 960 },
+            },
+            audio: false,
+          });
+          streamRef.current = stream;
+          setStreamReadySeq((n) => n + 1);
+          return;
+        } catch (err) {
+          stopStream();
+          setCameraOpen(false);
+
+          // On native Android, gracefully fall back to Capacitor Camera plugin
+          if (Capacitor.isNativePlatform()) {
+            setStarting(false);
+            await openNativeCameraFallback(requestedMode);
+            return;
+          }
+
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Camera permission denied or device camera unavailable.';
+          setCameraError(
+            `Live camera access is required (file upload is disabled): ${msg}`
+          );
+          return;
+        } finally {
+          setStarting(false);
+        }
+      }
+
+      if (Capacitor.isNativePlatform()) {
+        await openNativeCameraFallback(requestedMode);
+        return;
+      }
+
       setCameraError(
         'Live camera API (getUserMedia) is unavailable in this browser. Use Chrome, Safari, or the Android app.'
       );
-      return;
-    }
+    },
+    [facingMode, onTelemetry, openNativeCameraFallback, stopStream]
+  );
 
-    setStarting(true);
-    setCameraOpen(true);
-    onTelemetry?.('camera_open', { source: 'web_getUserMedia' });
-
-    try {
-      stopStream();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 720 },
-          height: { ideal: 960 },
-        },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-    } catch (err) {
-      stopStream();
-      setCameraOpen(false);
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Camera permission denied or device camera unavailable.';
-      setCameraError(
-        `Live camera access is required (file upload is disabled): ${msg}`
-      );
-    } finally {
-      setStarting(false);
+  const handleFlipCamera = useCallback(() => {
+    const nextMode: FacingMode = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(nextMode);
+    if (cameraOpen) {
+      void openCamera(nextMode);
     }
-  }, [employeeName, hsgId, lat, lng, onCapture, onTelemetry, schoolName, stopStream]);
+  }, [cameraOpen, facingMode, openCamera]);
 
   const handleCancelCamera = () => {
     stopStream();
@@ -266,7 +332,10 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
       stopStream();
       setCameraOpen(false);
       onTelemetry?.('photo_capture', {
-        source: 'web_getUserMedia',
+        source: Capacitor.isNativePlatform()
+          ? 'android_webview_getUserMedia'
+          : 'web_getUserMedia',
+        facingMode,
         width,
         height,
       });
@@ -289,7 +358,12 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
         <span className="text-xs font-bold uppercase tracking-wider text-[#0B2545]">
           Live Camera Verification
         </span>
-        <StatusBadge variant="success">Live Camera Only</StatusBadge>
+        <div className="flex items-center gap-2">
+          <StatusBadge variant="info">
+            {facingMode === 'user' ? 'Selfie (Front)' : 'Rear Camera'}
+          </StatusBadge>
+          <StatusBadge variant="success">Live Camera Only</StatusBadge>
+        </div>
       </div>
 
       {cameraError && (
@@ -314,20 +388,39 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D]">
               <CheckCircle2 className="h-4 w-4" />
-              Watermarked selfie ready
+              Watermarked photo ready
             </span>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => {
-                onClear();
-                void openWebCamera();
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Retake Selfie
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => {
+                  const nextMode: FacingMode =
+                    facingMode === 'user' ? 'environment' : 'user';
+                  setFacingMode(nextMode);
+                  onClear();
+                  void openCamera(nextMode);
+                }}
+                data-testid="flip-retake-camera-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
+              >
+                <SwitchCamera className="h-3.5 w-3.5" />
+                Flip &amp; Retake
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => {
+                  onClear();
+                  void openCamera(facingMode);
+                }}
+                data-testid="retake-photo-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retake Photo
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -340,24 +433,39 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
               autoPlay
               playsInline
               muted
-              className="mx-auto max-h-80 w-full object-cover"
+              className={`mx-auto max-h-80 w-full object-cover ${
+                facingMode === 'user' ? '-scale-x-100' : ''
+              }`}
             />
             {starting && (
               <div className="absolute inset-0 flex items-center justify-center bg-black/60 text-xs font-semibold text-white">
-                Starting front camera...
+                Starting {facingMode === 'user' ? 'front selfie' : 'rear'} camera...
               </div>
             )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={handleCancelCamera}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <X className="h-4 w-4" />
-              Cancel
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCancelCamera}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <X className="h-4 w-4" />
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                disabled={starting || capturing}
+                onClick={handleFlipCamera}
+                data-testid="flip-camera-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B2545]/25 bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
+              >
+                <SwitchCamera className="h-4 w-4" />
+                Flip Camera
+              </button>
+            </div>
 
             <button
               type="button"
@@ -367,7 +475,7 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
               className="inline-flex items-center gap-2 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#133560] disabled:opacity-60"
             >
               <Camera className="h-4 w-4" />
-              {capturing ? 'Watermarking...' : 'Capture Live Selfie'}
+              {capturing ? 'Watermarking...' : 'Capture Photo'}
             </button>
           </div>
         </div>
@@ -377,21 +485,33 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
         <div className="mt-3 flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white px-4 py-6 text-center">
           <Camera className="h-7 w-7 text-[#0B2545]" />
           <p className="mt-2 text-xs font-semibold text-[#0F172A]">
-            Capture a live front-camera selfie at the school premises
+            Capture a live selfie or campus verification photo
           </p>
           <p className="mt-1 text-[11px] text-slate-500">
             Stamps Name, HSG ID, School, IST Timestamp, and GPS coordinates.
           </p>
-          <button
-            type="button"
-            disabled={disabled || starting}
-            onClick={() => void openWebCamera()}
-            data-testid="open-camera-btn"
-            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#133560] disabled:opacity-60"
-          >
-            <Camera className="h-4 w-4" />
-            {starting ? 'Opening Camera...' : 'Open Live Camera'}
-          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={disabled || starting}
+              onClick={handleFlipCamera}
+              data-testid="toggle-camera-lens-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
+            >
+              <SwitchCamera className="h-4 w-4" />
+              {facingMode === 'user' ? 'Using Front (Flip)' : 'Using Rear (Flip)'}
+            </button>
+            <button
+              type="button"
+              disabled={disabled || starting}
+              onClick={() => void openCamera(facingMode)}
+              data-testid="open-camera-btn"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#133560] disabled:opacity-60"
+            >
+              <Camera className="h-4 w-4" />
+              {starting ? 'Opening Camera...' : 'Open Camera'}
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -19,12 +19,14 @@ import type {
 } from '../types/domain';
 import { getIstDateString } from './monthlyReport';
 import {
+  getSupabaseUrl,
   isSupabaseConfigured,
   supabase,
 } from './supabaseClient';
 
 interface NativeGoogleAuthPlugin {
   openAuthBox(options: { url: string }): Promise<void>;
+  openExternalUrl(options: { url: string }): Promise<void>;
   signIn(options: {
     serverClientId: string;
     nonce?: string;
@@ -701,11 +703,57 @@ export const dataClient = {
     const client = requireSupabase();
     const { data, error } = await client.storage
       .from('attendance-selfies')
-      .createSignedUrl(photoPath, 300);
+      .createSignedUrl(photoPath, 600);
     if (error) {
       throw toError(error);
     }
-    return data.signedUrl;
+    const rawSigned = data?.signedUrl ?? '';
+    if (!rawSigned) {
+      throw new Error('Supabase did not return a signed selfie URL.');
+    }
+    if (rawSigned.startsWith('/')) {
+      const base = getSupabaseUrl();
+      return base ? `${base}${rawSigned}` : rawSigned;
+    }
+    return rawSigned;
+  },
+
+  async downloadSelfieObjectUrl(photoPath: string): Promise<string> {
+    if (!photoPath) return '';
+    if (photoPath.startsWith('data:') || photoPath.startsWith('http')) {
+      return photoPath;
+    }
+    const client = requireSupabase();
+    const { data, error } = await client.storage
+      .from('attendance-selfies')
+      .download(photoPath);
+    if (error || !data) {
+      throw toError(error ?? new Error('Unable to download selfie photo.'));
+    }
+    return URL.createObjectURL(data);
+  },
+
+  async resolveSelfieDisplayUrl(photoPath: string): Promise<string> {
+    if (!photoPath) return '';
+    try {
+      return await dataClient.getSelfieSignedUrl(photoPath);
+    } catch {
+      return dataClient.downloadSelfieObjectUrl(photoPath);
+    }
+  },
+
+  async openExternalDownloadUrl(url: string): Promise<void> {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await getNativeGoogleAuth().openExternalUrl({ url });
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
   },
 
   async recordTelemetry(event: {

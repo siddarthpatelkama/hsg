@@ -35,6 +35,8 @@ export interface AttendanceActionCardProps {
   employee: Employee;
   schools: School[];
   todayRecord: AttendanceRecord | null;
+  requestedAction?: AttendanceActionType;
+  onClose?: () => void;
   onAttendanceUpdated: (record: AttendanceRecord | null) => Promise<void> | void;
   onTrackEvent: (
     eventType: TelemetryEventType,
@@ -69,6 +71,8 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   employee,
   schools,
   todayRecord,
+  requestedAction,
+  onClose,
   onAttendanceUpdated,
   onTrackEvent,
 }) => {
@@ -144,9 +148,8 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   const isCompletedToday = Boolean(
     todayRecord?.checkin_at && todayRecord?.checkout_at
   );
-  const nextAction: AttendanceActionType = todayRecord?.checkin_at
-    ? 'checkout'
-    : 'checkin';
+  const nextAction: AttendanceActionType =
+    requestedAction ?? (todayRecord?.checkin_at ? 'checkout' : 'checkin');
 
   const refreshGps = useCallback(async () => {
     if (isCompletedToday) return;
@@ -293,10 +296,10 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   ]);
 
   useEffect(() => {
-    if (!evaluation.allowedToRenderSubmit && capturedPhoto !== null) {
+    if (gps?.isMock && capturedPhoto !== null) {
       setCapturedPhoto(null);
     }
-  }, [capturedPhoto, evaluation.allowedToRenderSubmit]);
+  }, [capturedPhoto, gps?.isMock]);
 
   const handleCameraTelemetry = useCallback(
     (
@@ -484,11 +487,22 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
             </p>
           </div>
 
-          <StatusBadge variant={nextAction === 'checkin' ? 'info' : 'warning'}>
-            {nextAction === 'checkin'
-              ? 'Step 1 of 2: Check-In'
-              : 'Step 2 of 2: Check-Out'}
-          </StatusBadge>
+          <div className="flex items-center gap-2">
+            <StatusBadge variant={nextAction === 'checkin' ? 'info' : 'warning'}>
+              {nextAction === 'checkin'
+                ? 'Step 1 of 2: Check-In'
+                : 'Step 2 of 2: Check-Out'}
+            </StatusBadge>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            )}
+          </div>
         </div>
 
         {submitSuccess && (

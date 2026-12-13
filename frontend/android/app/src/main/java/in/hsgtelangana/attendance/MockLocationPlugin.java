@@ -43,8 +43,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 )
 public class MockLocationPlugin extends Plugin {
 
-    private static final long LOCATION_TIMEOUT_MS = 8000L;
+    private static final long LOCATION_TIMEOUT_MS = 6000L;
     private static final long MAX_LAST_KNOWN_AGE_MS = 5 * 60 * 1000L;
+    private static final float GOOD_GPS_ACCURACY_METERS = 50.0f;
+    private static final float GOOD_ANY_ACCURACY_METERS = 30.0f;
 
     @PluginMethod
     public void checkCurrentLocation(PluginCall call) {
@@ -78,11 +80,45 @@ public class MockLocationPlugin extends Plugin {
         final AtomicBoolean completed = new AtomicBoolean(false);
         final Handler mainHandler = new Handler(Looper.getMainLooper());
         final Runnable[] timeoutRef = new Runnable[1];
+        final Location[] bestFixRef = new Location[1];
+        final Object fixLock = new Object();
 
         final LocationListener listener = new LocationListener() {
             @Override
             public void onLocationChanged(Location location) {
-                if (completed.compareAndSet(false, true)) {
+                if (location == null || completed.get()) {
+                    return;
+                }
+
+                // Immediately deliver any mock-flagged fix without waiting
+                if (isLocationMarkedMock(location)) {
+                    if (completed.compareAndSet(false, true)) {
+                        if (timeoutRef[0] != null) {
+                            mainHandler.removeCallbacks(timeoutRef[0]);
+                        }
+                        try {
+                            locationManager.removeUpdates(this);
+                        } catch (Exception ignored) {
+                        }
+                        deliverLocationResult(call, location);
+                    }
+                    return;
+                }
+
+                boolean finishNow = false;
+                synchronized (fixLock) {
+                    Location currentBest = bestFixRef[0];
+                    if (isBetterLocationCandidate(location, currentBest)) {
+                        bestFixRef[0] = location;
+                    }
+                    float acc = location.hasAccuracy() ? location.getAccuracy() : 999f;
+                    boolean isGps = LocationManager.GPS_PROVIDER.equals(location.getProvider());
+                    if ((isGps && acc <= GOOD_GPS_ACCURACY_METERS) || acc <= GOOD_ANY_ACCURACY_METERS) {
+                        finishNow = true;
+                    }
+                }
+
+                if (finishNow && completed.compareAndSet(false, true)) {
                     if (timeoutRef[0] != null) {
                         mainHandler.removeCallbacks(timeoutRef[0]);
                     }
@@ -90,7 +126,11 @@ public class MockLocationPlugin extends Plugin {
                         locationManager.removeUpdates(this);
                     } catch (Exception ignored) {
                     }
-                    deliverLocationResult(call, location);
+                    Location finalLoc;
+                    synchronized (fixLock) {
+                        finalLoc = bestFixRef[0] != null ? bestFixRef[0] : location;
+                    }
+                    deliverLocationResult(call, finalLoc);
                 }
             }
 
@@ -152,7 +192,11 @@ public class MockLocationPlugin extends Plugin {
                     locationManager.removeUpdates(listener);
                 } catch (Exception ignored) {
                 }
-                Location fallback = getBestLastKnownLocation(locationManager);
+                Location bestFix;
+                synchronized (fixLock) {
+                    bestFix = bestFixRef[0];
+                }
+                Location fallback = bestFix != null ? bestFix : getBestLastKnownLocation(locationManager);
                 if (fallback != null) {
                     deliverLocationResult(call, fallback);
                 } else {
@@ -161,6 +205,20 @@ public class MockLocationPlugin extends Plugin {
             }
         };
         mainHandler.postDelayed(timeoutRef[0], LOCATION_TIMEOUT_MS);
+    }
+
+    private boolean isBetterLocationCandidate(Location candidate, Location currentBest) {
+        if (currentBest == null) {
+            return true;
+        }
+        float candAcc = candidate.hasAccuracy() ? candidate.getAccuracy() : 999f;
+        float bestAcc = currentBest.hasAccuracy() ? currentBest.getAccuracy() : 999f;
+        boolean candGps = LocationManager.GPS_PROVIDER.equals(candidate.getProvider());
+        boolean bestGps = LocationManager.GPS_PROVIDER.equals(currentBest.getProvider());
+        if (candAcc + 5.0f < bestAcc) {
+            return true;
+        }
+        return candGps && !bestGps && candAcc <= bestAcc + 15.0f;
     }
 
     @SuppressLint("MissingPermission")
