@@ -219,6 +219,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       },
     ]);
     vi.spyOn(dataClient, 'recordTelemetry').mockResolvedValue(undefined);
+    vi.spyOn(dataClient, 'getMyAttendanceStanding').mockResolvedValue(null);
     vi.spyOn(dataClient, 'createCheatAlert').mockResolvedValue({
       id: 'alert-1',
       employee_id: 'emp-1',
@@ -1263,5 +1264,175 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         name: 'Admin Camp Off',
       });
     });
+  });
+
+  it('EmployeePortal & AdminPortal: renders Anonymized Standing Card (#3 of 24), two-tone Full/Half greens, All/None Inspector Modes, Always-Visible Admin Buttons, and Monthly Cultural Themes', async () => {
+    const todayIst = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+    }).format(new Date());
+    const monthPrefix = todayIst.slice(0, 7);
+    const day01 = `${monthPrefix}-01`;
+    const day02 = `${monthPrefix}-02`;
+
+    const peerEmployee: Employee = {
+      ...EMPLOYEE_PROFILE,
+      id: 'emp-2',
+      auth_user_id: 'uid-staff-2',
+      email: 'peer2@example.org',
+      full_name: 'Deepa Reddy',
+      hsg_id: 'HSG/TS/000299/2026',
+    };
+
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listWorkingDayOverrides').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([
+      {
+        id: 'rec-full-01',
+        employee_id: EMPLOYEE_PROFILE.id,
+        school_id: 'sch-hq',
+        attendance_date: day01,
+        attendance_type: 'full_day',
+        checkin_at: `${day01}T03:30:00.000Z`,
+        checkin_lat: 17.4036,
+        checkin_lng: 78.5144,
+        checkin_accuracy: 10,
+        checkin_distance_m: 5,
+        checkin_photo_path: 'uid-staff-1/checkin.jpg',
+        checkin_geofence_status: 'inside',
+        checkout_at: `${day01}T11:30:00.000Z`,
+        checkout_lat: 17.4036,
+        checkout_lng: 78.5144,
+        checkout_accuracy: 10,
+        checkout_distance_m: 5,
+        checkout_photo_path: 'uid-staff-1/checkout.jpg',
+        checkout_geofence_status: 'inside',
+        risk_score: 0,
+        flags: {},
+      },
+      {
+        id: 'rec-half-02',
+        employee_id: EMPLOYEE_PROFILE.id,
+        school_id: 'sch-hq',
+        attendance_date: day02,
+        attendance_type: 'half_day',
+        checkin_at: `${day02}T04:00:00.000Z`,
+        checkin_lat: 17.4036,
+        checkin_lng: 78.5144,
+        checkin_accuracy: 10,
+        checkin_distance_m: 5,
+        checkin_photo_path: 'uid-staff-1/checkin2.jpg',
+        checkin_geofence_status: 'inside',
+        checkout_at: `${day02}T08:00:00.000Z`,
+        checkout_lat: 17.4036,
+        checkout_lng: 78.5144,
+        checkout_accuracy: 10,
+        checkout_distance_m: 5,
+        checkout_photo_path: 'uid-staff-1/checkout2.jpg',
+        checkout_geofence_status: 'inside',
+        risk_score: 0,
+        flags: {},
+      },
+    ]);
+    vi.spyOn(dataClient, 'getMyAttendanceStanding').mockResolvedValue({
+      available: true,
+      month: monthPrefix,
+      designation: 'Scout Master',
+      scope_mode: 'designation',
+      scope_label: 'Scout Master',
+      designation_peer_count: 24,
+      total_peers: 24,
+      rank: 3,
+      peer_avg_pct: 81.0,
+      top_peer_pct: 94.4,
+      working_days_in_scope: 18,
+      days_worked: 16,
+      full_days: 16,
+      half_days: 0,
+      attendance_pct: 88.9,
+      score_points: 32,
+      current_streak: 9,
+      best_streak: 14,
+    });
+
+    render(
+      React.createElement(EmployeePortal, {
+        session: STAFF_SESSION,
+        employee: EMPLOYEE_PROFILE,
+        appConfig: APP_CONFIG,
+        onRefreshProfile: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    // 1. Employee Standing Card shows Progress, Fail-Proof Streak & Anonymized Rank (#3 of 24 Scout Masters)
+    const standingCard = await screen.findByTestId('employee-standing-card');
+    expect(within(standingCard).getByTestId('employee-progress-headline').textContent).toContain('16 / 18');
+    expect(within(standingCard).getByTestId('employee-streak-headline').textContent).toContain('9');
+    expect(within(standingCard).getByTestId('employee-rank-headline').textContent).toContain('#3 of 24 Scout Masters');
+    // Colleague name must never appear in employee view
+    expect(standingCard.textContent).not.toContain('Deepa Reddy');
+
+    // 2. Two-tone green styling distinguishes Full Day vs Half Day
+    fireEvent.click(screen.getByTestId('staff-calendar-btn'));
+    const staffCal = await screen.findByTestId('attendance-calendar-panel');
+    const fullTile = within(staffCal).getByTestId(`cal-day-${day01}`);
+    const halfTile = within(staffCal).getByTestId(`cal-day-${day02}`);
+    expect(fullTile.getAttribute('data-status')).toBe('present_full');
+    expect(halfTile.getAttribute('data-status')).toBe('present_half');
+    expect(fullTile.className).toContain('#BBF7D0');
+    expect(halfTile.className).toContain('bg-emerald-50');
+    expect(fullTile.className).not.toBe(halfTile.className);
+    cleanup();
+
+    // 3. Admin Calendar Inspector: All / None modes + All action buttons visible simultaneously + Month Themes
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE, peerEmployee]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([
+      {
+        id: 'adm-1',
+        email: ADMIN_SESSION.email,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+
+    render(
+      React.createElement(AdminPortal, {
+        session: ADMIN_SESSION,
+        appConfig: APP_CONFIG,
+        onRefreshConfig: async () => {},
+        onSignOut: () => {},
+      })
+    );
+
+    fireEvent.click(await screen.findByTestId('admin-calendar-btn'));
+    const adminCal = await screen.findByTestId('attendance-calendar-panel');
+
+    // All Admin buttons are always visible together
+    expect(within(adminCal).getByTestId('calendar-inspect-all-btn')).toBeTruthy();
+    expect(within(adminCal).getByTestId('calendar-inspect-none-btn')).toBeTruthy();
+    expect(within(adminCal).getByTestId('cal-declare-holiday-btn')).toBeTruthy();
+    expect(within(adminCal).getByTestId('cal-set-working-btn')).toBeTruthy();
+    expect(within(adminCal).getByTestId('cal-remove-holiday-btn')).toBeTruthy();
+    expect(within(adminCal).getByTestId('cal-clear-working-btn')).toBeTruthy();
+    expect(within(adminCal).getByTestId('cal-reset-default-btn')).toBeTruthy();
+
+    // Switch to All mode -> aggregates team ratio 1/2
+    fireEvent.click(within(adminCal).getByTestId('calendar-inspect-all-btn'));
+    expect(within(adminCal).getByTestId(`cal-day-${day01}`).textContent).toContain('1/2');
+
+    // Switch to None mode -> removes red/green attendance status overlays
+    fireEvent.click(within(adminCal).getByTestId('calendar-inspect-none-btn'));
+    expect(within(adminCal).getByTestId(`cal-day-${day01}`).getAttribute('data-status')).toBe('schedule_working');
+
+    // Switching month changes theme badge (January -> Makar Sankranti, October -> Dasara & Bathukamma)
+    const monthInput = within(adminCal).getByLabelText('Calendar month') as HTMLInputElement;
+    fireEvent.change(monthInput, { target: { value: '2026-01' } });
+    expect(within(adminCal).getByTestId('calendar-month-theme-badge').textContent).toContain('Makar Sankranti');
+    fireEvent.change(monthInput, { target: { value: '2026-10' } });
+    expect(within(adminCal).getByTestId('calendar-month-theme-badge').textContent).toContain('Dasara & Bathukamma');
   });
 });

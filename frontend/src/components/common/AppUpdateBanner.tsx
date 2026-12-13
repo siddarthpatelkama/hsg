@@ -35,7 +35,7 @@ export const AppUpdateBanner: React.FC = () => {
       role="region"
       aria-label="App Update Available"
       data-testid="app-update-banner"
-      className="no-print border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950"
+      className="no-print safe-top-bar border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950"
     >
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-start gap-2">

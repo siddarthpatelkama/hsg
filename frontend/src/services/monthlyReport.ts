@@ -1,11 +1,14 @@
 import type {
   AttendanceRecord,
   DailyTelemetrySummary,
+  Designation,
   Employee,
   Holiday,
   MonthlyEmployeeSummary,
+  MonthlyStaffRankEntry,
   MonthlyStaffSummary,
   School,
+  StreakMetrics,
   TelemetryEvent,
   WorkingDayOverride,
   WorkingDaysMode,
@@ -506,4 +509,398 @@ export function buildMonthCalendarDays(params: {
   }
 
   return cells;
+}
+
+function parseIsoDateUtc(isoDate: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+function addDaysIso(isoDate: string, deltaDays: number): string {
+  const dt = parseIsoDateUtc(isoDate);
+  if (!dt) return isoDate;
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Computes an employee's current and best attendance streaks purely on read
+ * from live records, holidays, and working-day overrides. Because it evaluates
+ * holidays dynamically rather than mutating a stored integer counter, a
+ * holiday added days later automatically heals and restores unbroken streaks.
+ */
+export function computeEmployeeFailProofStreak(params: {
+  employee: Employee;
+  records: AttendanceRecord[];
+  holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
+  workingDaysMode?: WorkingDaysMode;
+  todayIso?: string;
+}): StreakMetrics {
+  const {
+    employee,
+    records,
+    holidays,
+    workingDayOverrides = [],
+    workingDaysMode = 'mon_sat',
+    todayIso = getIstDateString(),
+  } = params;
+
+  const empAttendedDates = new Set<string>();
+  let earliestAttended: string | null = null;
+  for (const rec of records) {
+    if (rec.employee_id === employee.id && rec.checkin_at !== null) {
+      empAttendedDates.add(rec.attendance_date);
+      if (!earliestAttended || rec.attendance_date < earliestAttended) {
+        earliestAttended = rec.attendance_date;
+      }
+    }
+  }
+
+  const holidayDates = new Set(holidays.map((h) => h.holiday_date));
+  const overrideDates = new Set(
+    workingDayOverrides.map((o) => o.override_date)
+  );
+
+  const createdIst = employee.created_at
+    ? getIstDateString(new Date(employee.created_at))
+    : todayIso;
+  const rawStart =
+    earliestAttended && earliestAttended < createdIst
+      ? earliestAttended
+      : createdIst;
+  const maxLookbackStart = addDaysIso(todayIso, -730);
+  const startDate =
+    rawStart > todayIso
+      ? todayIso
+      : rawStart < maxLookbackStart
+        ? maxLookbackStart
+        : rawStart;
+
+  let currentStreak = 0;
+  let bestStreak = 0;
+  let bridgedHolidaysCount = 0;
+  let lastAttendedDate: string | null = null;
+
+  let cursor = startDate;
+  while (cursor <= todayIso) {
+    const dt = parseIsoDateUtc(cursor);
+    if (!dt) break;
+    const dow = dt.getUTCDay();
+    const hasAttendance = empAttendedDates.has(cursor);
+    const isOverride = overrideDates.has(cursor);
+    const isOffDay =
+      dow === 0 ||
+      (workingDaysMode === 'mon_fri' && dow === 6) ||
+      holidayDates.has(cursor);
+
+    if (hasAttendance) {
+      currentStreak += 1;
+      if (currentStreak > bestStreak) {
+        bestStreak = currentStreak;
+      }
+      lastAttendedDate = cursor;
+    } else if (!isOverride && isOffDay) {
+      if (currentStreak > 0) {
+        bridgedHolidaysCount += 1;
+      }
+    } else if (cursor === todayIso) {
+      // Today is still open for check-in; keep active streak intact until day closes.
+    } else {
+      currentStreak = 0;
+      bridgedHolidaysCount = 0;
+    }
+
+    cursor = addDaysIso(cursor, 1);
+  }
+
+  return {
+    currentStreak,
+    bestStreak,
+    lastAttendedDate,
+    bridgedHolidaysCount,
+  };
+}
+
+export function computeEmployeeMonthlyProgress(params: {
+  year: number;
+  month1To12: number;
+  employee: Employee;
+  records: AttendanceRecord[];
+  holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
+  workingDaysMode?: WorkingDaysMode;
+  todayIso?: string;
+}) {
+  const {
+    year,
+    month1To12,
+    employee,
+    records,
+    holidays,
+    workingDayOverrides = [],
+    workingDaysMode = 'mon_sat',
+    todayIso = getIstDateString(),
+  } = params;
+
+  const workingDays = computeMonthlyWorkingDays(
+    year,
+    month1To12,
+    holidays,
+    undefined,
+    workingDaysMode,
+    workingDayOverrides
+  );
+  const monthPrefix = `${year}-${String(month1To12).padStart(2, '0')}-`;
+  const empMonthRecords = records.filter(
+    (r) =>
+      r.employee_id === employee.id &&
+      r.checkin_at !== null &&
+      r.attendance_date.startsWith(monthPrefix) &&
+      r.attendance_date <= todayIso
+  );
+
+  const distinctDates = new Set(empMonthRecords.map((r) => r.attendance_date));
+  const fullDays = empMonthRecords.filter(
+    (r) => r.attendance_type === 'full_day'
+  ).length;
+  const halfDays = empMonthRecords.filter(
+    (r) => r.attendance_type === 'half_day'
+  ).length;
+  const workingDaysInScope = workingDays.length;
+  const scorePoints = fullDays * 2 + halfDays;
+  const attendancePct =
+    workingDaysInScope > 0
+      ? Math.min(
+          100,
+          Math.round(((fullDays + halfDays * 0.5) / workingDaysInScope) * 1000) /
+            10
+        )
+      : 0;
+  const streak = computeEmployeeFailProofStreak({
+    employee,
+    records,
+    holidays,
+    workingDayOverrides,
+    workingDaysMode,
+    todayIso,
+  });
+
+  return {
+    workingDaysInScope,
+    daysWorked: distinctDates.size,
+    fullDays,
+    halfDays,
+    missedDays: workingDays.filter((d) => !distinctDates.has(d)).length,
+    scorePoints,
+    attendancePct,
+    streak,
+  };
+}
+
+export function computeStaffLeaderboard(params: {
+  year: number;
+  month1To12: number;
+  employees: Employee[];
+  records: AttendanceRecord[];
+  holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
+  telemetryEvents?: TelemetryEvent[];
+  dailyTelemetrySummaries?: DailyTelemetrySummary[];
+  monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
+  upToIsoDate?: string;
+  workingDaysMode?: WorkingDaysMode;
+  designationFilter?: Designation | 'ALL';
+  todayIso?: string;
+}): MonthlyStaffRankEntry[] {
+  const {
+    designationFilter = 'ALL',
+    todayIso = getIstDateString(),
+    ...rest
+  } = params;
+
+  const baseSummaries = computeMonthlyStaffReport(rest);
+  const empById = new Map(params.employees.map((e) => [e.id, e]));
+
+  const filtered =
+    designationFilter === 'ALL'
+      ? baseSummaries
+      : baseSummaries.filter((s) => s.designation === designationFilter);
+
+  const enriched: MonthlyStaffRankEntry[] = filtered.map((sum) => {
+    const emp = empById.get(sum.employee_id)!;
+    const streak = computeEmployeeFailProofStreak({
+      employee: emp,
+      records: params.records,
+      holidays: params.holidays,
+      workingDayOverrides: params.workingDayOverrides,
+      workingDaysMode: params.workingDaysMode,
+      todayIso,
+    });
+    const scorePoints = sum.full_days * 2 + sum.half_days;
+    const attendancePct =
+      sum.working_days_in_scope > 0
+        ? Math.min(
+            100,
+            Math.round(
+              ((sum.full_days + sum.half_days * 0.5) /
+                sum.working_days_in_scope) *
+                1000
+            ) / 10
+          )
+        : 0;
+
+    return {
+      ...sum,
+      rank: 1,
+      totalInScope: filtered.length,
+      score_points: scorePoints,
+      attendance_pct: attendancePct,
+      current_streak: streak.currentStreak,
+      best_streak: streak.bestStreak,
+    };
+  });
+
+  enriched.sort((a, b) => {
+    if (b.score_points !== a.score_points) {
+      return b.score_points - a.score_points;
+    }
+    if (b.current_streak !== a.current_streak) {
+      return b.current_streak - a.current_streak;
+    }
+    if (b.full_days !== a.full_days) {
+      return b.full_days - a.full_days;
+    }
+    if (a.geofence_violations_count !== b.geofence_violations_count) {
+      return a.geofence_violations_count - b.geofence_violations_count;
+    }
+    return a.full_name.localeCompare(b.full_name);
+  });
+
+  for (let i = 0; i < enriched.length; i += 1) {
+    if (i === 0) {
+      enriched[i].rank = 1;
+    } else {
+      const prev = enriched[i - 1];
+      const cur = enriched[i];
+      const tied =
+        prev.score_points === cur.score_points &&
+        prev.current_streak === cur.current_streak &&
+        prev.full_days === cur.full_days;
+      cur.rank = tied ? prev.rank : i + 1;
+    }
+  }
+
+  return enriched;
+}
+
+export interface AllStaffCalendarDaySummary {
+  isoDate: string;
+  presentFullEmployees: Employee[];
+  presentHalfEmployees: Employee[];
+  absentEmployees: Employee[];
+  totalApproved: number;
+  teamStatus:
+    | 'all_present'
+    | 'all_partial'
+    | 'all_absent'
+    | 'holiday'
+    | 'sunday'
+    | 'upcoming';
+}
+
+export function buildAllStaffCalendarDayMap(params: {
+  year: number;
+  month1To12: number;
+  employees: Employee[];
+  records: AttendanceRecord[];
+  holidays: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
+  workingDaysMode?: WorkingDaysMode;
+  todayIso?: string;
+}): Record<string, AllStaffCalendarDaySummary> {
+  const {
+    year,
+    month1To12,
+    employees,
+    records,
+    holidays,
+    workingDayOverrides = [],
+    workingDaysMode = 'mon_sat',
+    todayIso = getIstDateString(),
+  } = params;
+
+  const approved = employees.filter((e) => e.approval_status === 'approved');
+  const scheduleCells = buildMonthCalendarDays({
+    year,
+    month1To12,
+    records: [],
+    holidays,
+    workingDayOverrides,
+    workingDaysMode,
+    todayIso,
+  });
+
+  const recordsByDate = new Map<string, Map<string, AttendanceRecord>>();
+  records.forEach((rec) => {
+    if (!rec.checkin_at) return;
+    let empMap = recordsByDate.get(rec.attendance_date);
+    if (!empMap) {
+      empMap = new Map();
+      recordsByDate.set(rec.attendance_date, empMap);
+    }
+    empMap.set(rec.employee_id, rec);
+  });
+
+  const result: Record<string, AllStaffCalendarDaySummary> = {};
+  for (const cell of scheduleCells) {
+    const dayRecords = recordsByDate.get(cell.isoDate);
+    const presentFullEmployees: Employee[] = [];
+    const presentHalfEmployees: Employee[] = [];
+    const absentEmployees: Employee[] = [];
+
+    for (const emp of approved) {
+      const rec = dayRecords?.get(emp.id);
+      if (rec && rec.checkin_at) {
+        if (rec.attendance_type === 'half_day') {
+          presentHalfEmployees.push(emp);
+        } else {
+          presentFullEmployees.push(emp);
+        }
+      } else if (cell.status !== 'holiday' && cell.status !== 'sunday' && cell.isoDate <= todayIso) {
+        absentEmployees.push(emp);
+      }
+    }
+
+    const presentTotal =
+      presentFullEmployees.length + presentHalfEmployees.length;
+    let teamStatus: AllStaffCalendarDaySummary['teamStatus'];
+    if (cell.status === 'holiday') {
+      teamStatus = 'holiday';
+    } else if (cell.status === 'sunday') {
+      teamStatus = 'sunday';
+    } else if (cell.isoDate > todayIso) {
+      teamStatus = 'upcoming';
+    } else if (approved.length === 0) {
+      teamStatus = 'all_absent';
+    } else if (presentTotal >= approved.length) {
+      teamStatus = 'all_present';
+    } else if (presentTotal > 0) {
+      teamStatus = 'all_partial';
+    } else {
+      teamStatus = 'all_absent';
+    }
+
+    result[cell.isoDate] = {
+      isoDate: cell.isoDate,
+      presentFullEmployees,
+      presentHalfEmployees,
+      absentEmployees,
+      totalApproved: approved.length,
+      teamStatus,
+    };
+  }
+
+  return result;
 }

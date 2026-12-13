@@ -17,6 +17,7 @@ import {
   type AttendanceActionDraft,
 } from '../../components/employee/AttendanceActionCard';
 import { ProfileSetupCard } from '../../components/employee/ProfileSetupCard';
+import { EmployeeStandingCard } from '../../components/employee/EmployeeStandingCard';
 import {
   StaffHistoryPanel,
   type StaffHistoryMode,
@@ -24,6 +25,7 @@ import {
 import { useAppTelemetry } from '../../hooks/useAppTelemetry';
 import { dataClient } from '../../services/dataClient';
 import {
+  computeEmployeeMonthlyProgress,
   formatIstDateTime,
   getIstDateString,
   getTodayHolidayLockStatus,
@@ -34,6 +36,7 @@ import type {
   AttendanceRecord,
   AuthSession,
   Employee,
+  EmployeeAttendanceStanding,
   Holiday,
   School,
   WorkingDayOverride,
@@ -111,6 +114,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   >([]);
   const [todayRecord, setTodayRecord] = useState<AttendanceRecord | null>(null);
   const [historyRecords, setHistoryRecords] = useState<AttendanceRecord[]>([]);
+  const [standing, setStanding] = useState<EmployeeAttendanceStanding | null>(
+    null
+  );
   const [loadingData, setLoadingData] = useState<boolean>(true);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -164,25 +170,38 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setLoadingData(true);
     setLoadError(null);
     try {
-      const [activeSchools, today, allMine, holidayList, overrideList] =
-        await Promise.all([
-          dataClient.listSchools(false),
-          employee
-            ? dataClient.getTodayAttendance(employee.id)
-            : Promise.resolve(null),
-          employee
-            ? dataClient.listAttendanceRecords({ employeeId: employee.id })
-            : Promise.resolve([]),
-          dataClient.listHolidays().catch(() => [] as Holiday[]),
-          dataClient
-            .listWorkingDayOverrides()
-            .catch(() => [] as WorkingDayOverride[]),
-        ]);
+      const currentMonthIst = getIstDateString().slice(0, 7);
+      const [
+        activeSchools,
+        today,
+        allMine,
+        holidayList,
+        overrideList,
+        myStanding,
+      ] = await Promise.all([
+        dataClient.listSchools(false),
+        employee
+          ? dataClient.getTodayAttendance(employee.id)
+          : Promise.resolve(null),
+        employee
+          ? dataClient.listAttendanceRecords({ employeeId: employee.id })
+          : Promise.resolve([]),
+        dataClient.listHolidays().catch(() => [] as Holiday[]),
+        dataClient
+          .listWorkingDayOverrides()
+          .catch(() => [] as WorkingDayOverride[]),
+        employee && employee.approval_status === 'approved'
+          ? dataClient
+              .getMyAttendanceStanding(currentMonthIst)
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setSchools(activeSchools);
       setTodayRecord(today);
       setHistoryRecords(allMine);
       setHolidays(holidayList);
       setWorkingDayOverrides(overrideList);
+      setStanding(myStanding);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -238,6 +257,21 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     workingDayOverrides
   );
   const isHolidayLocked = todayHolidayStatus.isHolidayClosed;
+
+  const todayIso = getIstDateString();
+  const [curYearNum, curMonthNum] = todayIso.split('-').map(Number);
+  const monthlyProgress = employee
+    ? computeEmployeeMonthlyProgress({
+        year: curYearNum || new Date().getFullYear(),
+        month1To12: curMonthNum || 1,
+        employee,
+        records: historyRecords,
+        holidays,
+        workingDayOverrides,
+        workingDaysMode: appConfig.working_days_mode ?? 'mon_sat',
+        todayIso,
+      })
+    : null;
 
   const handlePressCheckin = () => {
     setActionNotice(null);
@@ -308,7 +342,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="min-h-screen bg-[#F8FAFC] pb-[env(safe-area-inset-bottom,0px)] text-[#0F172A]">
       <InstitutionalHeader
         session={session}
         subtitle="STATE HEADQUARTERS · FIELD STAFF"
@@ -316,7 +350,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         onSignOut={handleSignOutWithDraftClear}
       />
 
-      <main className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-3xl space-y-4 px-4 pb-8 pt-5 sm:px-6 sm:py-6">
         {loadError && (
           <div
             role="alert"
@@ -379,6 +413,20 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                 )}
               </div>
             </section>
+
+            {monthlyProgress && (
+              <EmployeeStandingCard
+                designation={employee.designation}
+                workingDaysInScope={monthlyProgress.workingDaysInScope}
+                daysWorked={monthlyProgress.daysWorked}
+                fullDays={monthlyProgress.fullDays}
+                halfDays={monthlyProgress.halfDays}
+                missedDays={monthlyProgress.missedDays}
+                attendancePct={monthlyProgress.attendancePct}
+                streak={monthlyProgress.streak}
+                standing={standing}
+              />
+            )}
 
             {appConfig.allow_field_profile_edit && editDrawerOpen && (
               <ProfileSetupCard

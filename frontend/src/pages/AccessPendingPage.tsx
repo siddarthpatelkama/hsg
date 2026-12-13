@@ -36,7 +36,7 @@ export const AccessPendingPage: React.FC<AccessPendingPageProps> = ({
     !employee && onboardingMode === 'pre_registered_only';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="min-h-screen bg-[#F8FAFC] pb-[env(safe-area-inset-bottom,0px)] text-[#0F172A]">
       <InstitutionalHeader
         session={session}
         badgeText={

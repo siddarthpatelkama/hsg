@@ -15,7 +15,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
   const isPrivacy = doc === 'privacy';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="safe-page-shell min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       <div className="h-[2px] w-full bg-[#0B2545]" />
 
       <header className="border-b border-[#E2E8F0] bg-white px-4 py-4 sm:px-6">

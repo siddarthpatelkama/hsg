@@ -1,26 +1,30 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Award,
   CalendarPlus,
   ChevronDown,
   ChevronUp,
   Download,
+  Flame,
   Printer,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import type {
-  AttendanceRecord,
-  DailyTelemetrySummary,
-  Employee,
-  Holiday,
-  MonthlyEmployeeSummary,
-  TelemetryEvent,
-  WorkingDayOverride,
-  WorkingDaysMode,
+import {
+  DESIGNATIONS,
+  type AttendanceRecord,
+  type DailyTelemetrySummary,
+  type Designation,
+  type Employee,
+  type Holiday,
+  type MonthlyEmployeeSummary,
+  type TelemetryEvent,
+  type WorkingDayOverride,
+  type WorkingDaysMode,
 } from '../../types/domain';
 import {
-  computeMonthlyStaffReport,
   computeMonthlyWorkingDays,
+  computeStaffLeaderboard,
   exportMonthlyReportCsv,
   getIstDateString,
 } from '../../services/monthlyReport';
@@ -71,6 +75,9 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   const [holidayBusy, setHolidayBusy] = useState(false);
   const [holidayError, setHolidayError] = useState<string | null>(null);
   const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<string, boolean>>({});
+  const [designationFilter, setDesignationFilter] = useState<
+    Designation | 'ALL'
+  >('ALL');
 
   const { year, month1To12 } = useMemo(() => {
     const [yStr, mStr] = selectedMonth.split('-');
@@ -95,7 +102,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
 
   const summaries = useMemo(
     () =>
-      computeMonthlyStaffReport({
+      computeStaffLeaderboard({
         year,
         month1To12,
         employees,
@@ -106,6 +113,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         dailyTelemetrySummaries,
         monthlyEmployeeSummaries,
         workingDaysMode,
+        designationFilter,
       }),
     [
       year,
@@ -118,6 +126,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       dailyTelemetrySummaries,
       monthlyEmployeeSummaries,
       workingDaysMode,
+      designationFilter,
     ]
   );
 
@@ -339,15 +348,51 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         </p>
       </div>
 
+      {/* Designation Peer Rank Filter Bar */}
+      <div className="no-print flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+        <span className="inline-flex items-center gap-1 px-2 text-[11px] font-bold uppercase tracking-wide text-[#0B2545]">
+          <Award className="h-3.5 w-3.5" />
+          Rank Scope:
+        </span>
+        <button
+          type="button"
+          onClick={() => setDesignationFilter('ALL')}
+          className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+            designationFilter === 'ALL'
+              ? 'bg-[#0B2545] text-white'
+              : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          All Designations
+        </button>
+        {DESIGNATIONS.map((desig) => (
+          <button
+            key={desig}
+            type="button"
+            onClick={() => setDesignationFilter(desig)}
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              designationFilter === desig
+                ? 'bg-[#0B2545] text-white'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {desig}
+          </button>
+        ))}
+      </div>
+
       {/* Monthly Report Table */}
       <div className="print-container overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
             <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
               <tr>
+                <th className="px-3 py-3 text-center">Rank</th>
                 <th className="px-3 py-3">Full Name</th>
                 <th className="px-3 py-3">HSG ID</th>
                 <th className="px-3 py-3">Designation</th>
+                <th className="px-3 py-3 text-center">Score %</th>
+                <th className="px-3 py-3 text-center">Streak</th>
                 <th className="px-3 py-3 text-center">Working Days</th>
                 <th className="px-3 py-3 text-center">Days Worked</th>
                 <th className="px-3 py-3 text-center">Full Days</th>
@@ -360,7 +405,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
             <tbody className="divide-y divide-slate-100">
               {summaries.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={13} className="px-4 py-8 text-center text-slate-500">
                     No approved staff members available for {selectedMonth}.
                   </td>
                 </tr>
@@ -370,6 +415,11 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
                   return (
                     <React.Fragment key={row.employee_id}>
                       <tr className="hover:bg-slate-50/70">
+                        <td className="px-3 py-3 text-center">
+                          <span className="inline-flex min-w-8 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-xs font-bold text-[#0B2545]">
+                            #{row.rank}
+                          </span>
+                        </td>
                         <td className="px-3 py-3">
                           <div className="font-semibold text-slate-900">
                             {row.full_name}
@@ -383,6 +433,15 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 text-slate-700">
                           {row.designation}
+                        </td>
+                        <td className="px-3 py-3 text-center font-bold tabular-nums text-[#0B2545]">
+                          {row.attendance_pct.toFixed(1)}%
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-center">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#14532D]">
+                            <Flame className="h-3 w-3 text-[#15803D]" />
+                            {row.current_streak}d / {row.best_streak}d
+                          </span>
                         </td>
                         <td className="px-3 py-3 text-center font-semibold text-slate-700">
                           {row.working_days_in_scope}
@@ -440,7 +499,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
 
                       {isExpanded && row.missing_dates.length > 0 && (
                         <tr className="bg-red-50/40">
-                          <td colSpan={10} className="px-4 py-3">
+                          <td colSpan={13} className="px-4 py-3">
                             <div className="text-[11px] font-semibold uppercase tracking-wide text-red-800">
                               Exact Missed Working Dates (Mon–Sat excl. holidays):
                             </div>

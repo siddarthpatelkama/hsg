@@ -30,10 +30,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const displayError = error || localError;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="safe-page-shell min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       <div className="h-[2px] w-full bg-[#0B2545]" />
 
-      <main className="mx-auto flex min-h-[calc(100dvh-2px)] w-full max-w-2xl flex-col items-center justify-center px-3 py-6 sm:px-6 sm:py-10">
+      <main className="mx-auto flex min-h-[calc(100dvh-2px)] w-full max-w-2xl flex-col items-center justify-center px-4 py-6 sm:px-6 sm:py-10">
         <div className="w-full max-w-md overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-sm">
           <div className="border-b border-[#E2E8F0] bg-white px-4 py-5 text-center sm:px-6 sm:py-6">
             <div className="mx-auto mb-4 inline-flex max-w-full items-center gap-3 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 sm:gap-3.5 sm:px-3.5 sm:py-2.5">

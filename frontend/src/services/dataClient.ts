@@ -11,6 +11,7 @@ import type {
   DailyTelemetrySummary,
   Designation,
   Employee,
+  EmployeeAttendanceStanding,
   Holiday,
   MonthlyEmployeeSummary,
   School,
@@ -1301,5 +1302,54 @@ export const dataClient = {
         'Admin email could not be deleted. Confirm your account has Admin RLS permission or refresh the list.'
       );
     }
+  },
+
+  async getMyAttendanceStanding(
+    month?: string
+  ): Promise<EmployeeAttendanceStanding | null> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('get_my_attendance_standing', {
+      p_month: month ?? null,
+    });
+
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (
+        error.code === '42883' ||
+        error.code === 'PGRST202' ||
+        /get_my_attendance_standing/i.test(msg)
+      ) {
+        return null;
+      }
+      throw toError(error, 'Failed to load attendance rank standing.');
+    }
+
+    if (!data || typeof data !== 'object') {
+      return null;
+    }
+
+    const row = data as Record<string, unknown>;
+    return {
+      available: Boolean(row.available),
+      month: String(row.month ?? month ?? getIstDateString().slice(0, 7)),
+      designation: (row.designation as Designation) ?? 'Scout Master',
+      scope_mode:
+        row.scope_mode === 'all_staff' ? 'all_staff' : 'designation',
+      scope_label: String(row.scope_label ?? ''),
+      designation_peer_count: Number(row.designation_peer_count ?? 0),
+      total_peers: Number(row.total_peers ?? 0),
+      rank: Number(row.rank ?? 1),
+      peer_avg_pct: Number(row.peer_avg_pct ?? 0),
+      top_peer_pct: Number(row.top_peer_pct ?? 0),
+      working_days_in_scope: Number(row.working_days_in_scope ?? 0),
+      days_worked: Number(row.days_worked ?? 0),
+      full_days: Number(row.full_days ?? 0),
+      half_days: Number(row.half_days ?? 0),
+      attendance_pct: Number(row.attendance_pct ?? 0),
+      score_points: Number(row.score_points ?? 0),
+      current_streak: Number(row.current_streak ?? 0),
+      best_streak: Number(row.best_streak ?? 0),
+      error: typeof row.error === 'string' ? row.error : undefined,
+    };
   },
 };

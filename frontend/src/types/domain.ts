@@ -192,6 +192,46 @@ export interface MonthlyStaffSummary {
   total_app_opens: number;
 }
 
+export interface StreakMetrics {
+  currentStreak: number;
+  bestStreak: number;
+  lastAttendedDate: string | null;
+  bridgedHolidaysCount: number;
+}
+
+export interface MonthlyStaffRankEntry extends MonthlyStaffSummary {
+  rank: number;
+  totalInScope: number;
+  score_points: number;
+  attendance_pct: number;
+  current_streak: number;
+  best_streak: number;
+}
+
+export interface EmployeeAttendanceStanding {
+  available: boolean;
+  month: string;
+  designation: Designation;
+  scope_mode: 'designation' | 'all_staff';
+  scope_label: string;
+  designation_peer_count: number;
+  total_peers: number;
+  rank: number;
+  peer_avg_pct: number;
+  top_peer_pct: number;
+  working_days_in_scope: number;
+  days_worked: number;
+  full_days: number;
+  half_days: number;
+  attendance_pct: number;
+  score_points: number;
+  current_streak: number;
+  best_streak: number;
+  error?: string;
+}
+
+export type CalendarInspectMode = 'single' | 'all' | 'none';
+
 export interface GpsSample {
   lat: number;
   lng: number;

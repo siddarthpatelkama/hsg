@@ -491,6 +491,16 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql11).toContain('v_dow = 0');
     expect(sql11).toContain('v_is_working_override');
     expect(sql11).toContain('Complete Holiday');
+
+    const sql12 = readFileSync(
+      resolve(migDir, '012_peer_rank_and_failproof_streak.sql'),
+      'utf8'
+    );
+    expect(sql12).toContain('CREATE OR REPLACE FUNCTION public.get_my_attendance_standing');
+    expect(sql12).toContain('REVOKE ALL ON FUNCTION public.get_my_attendance_standing');
+    expect(sql12).toContain('designation_peer_count');
+    expect(sql12).toContain('all_staff');
+    expect(sql12).not.toMatch(/\bDROP TABLE\b/i);
   });
 
   it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {
@@ -630,5 +640,65 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
         value: prevWindow,
       });
     }
+  });
+
+  it('calls get_my_attendance_standing RPC and degrades cleanly when migration 012 is not installed', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+    const rpcSpy = vi.spyOn(supa, 'rpc').mockResolvedValueOnce({
+      data: null,
+      error: {
+        code: '42883',
+        message: 'function public.get_my_attendance_standing(text) does not exist',
+        details: '',
+        hint: '',
+        name: 'PostgrestError',
+      },
+      count: null,
+      status: 404,
+      statusText: 'Not Found',
+    } as never);
+
+    expect(await client.getMyAttendanceStanding('2026-12')).toBeNull();
+
+    rpcSpy.mockResolvedValueOnce({
+      data: {
+        available: true,
+        month: '2026-12',
+        designation: 'Scout Master',
+        scope_mode: 'designation',
+        scope_label: 'Scout Master',
+        designation_peer_count: 24,
+        total_peers: 24,
+        rank: 3,
+        peer_avg_pct: 81.0,
+        top_peer_pct: 94.4,
+        working_days_in_scope: 18,
+        days_worked: 16,
+        full_days: 16,
+        half_days: 0,
+        attendance_pct: 88.9,
+        score_points: 32,
+        current_streak: 9,
+        best_streak: 14,
+      },
+      error: null,
+      count: null,
+      status: 200,
+      statusText: 'OK',
+    } as never);
+
+    const standing = await client.getMyAttendanceStanding('2026-12');
+    expect(standing).toMatchObject({
+      available: true,
+      rank: 3,
+      total_peers: 24,
+      scope_mode: 'designation',
+      current_streak: 9,
+      best_streak: 14,
+    });
   });
 });

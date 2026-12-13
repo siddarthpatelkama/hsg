@@ -23,7 +23,7 @@ const FrontendHealthPage: React.FC<{ onNavigateHome: () => void }> = ({
 }) => (
   <div
     data-testid="frontend-health-screen"
-    className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4"
+    className="safe-page-shell flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4"
   >
     <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-6 text-center shadow-sm">
       <div className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-[#15803D]">
@@ -117,7 +117,7 @@ const AuthenticatedApp: React.FC<{
   if (runtimeMode === 'misconfigured') {
     const diag = getEnvDiagnostics();
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
+      <div className="safe-page-shell flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
         <div
           data-testid="configuration-required-screen"
           className="w-full max-w-lg rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-7"
@@ -215,7 +215,7 @@ const AuthenticatedApp: React.FC<{
 
   if (loading && !session) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
+      <div className="safe-page-shell flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4 sm:p-6">
         <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-xl border border-[#E2E8F0] bg-white px-5 py-6 text-center shadow-sm sm:px-8">
           <img
             src="/logos/hsg-telangana-logo.png"

@@ -28,6 +28,20 @@
   }
 }
 
+/* Safe-area spacing utilities for notched / punch-hole PWA browsers and native shells */
+.safe-top-bar {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-page-shell {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
 @supports (min-height: 100dvh) {
   .min-h-screen {
     min-height: 100dvh;

@@ -861,6 +861,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         >
           <AttendanceCalendar
             employee={selectedEmployee}
+            employees={employees}
+            onSelectEmployeeId={setSelectedEmployeeId}
             records={records}
             schools={schools}
             holidays={holidays}

@@ -7,9 +7,12 @@ import type {
   TelemetryEvent,
 } from '../../types/domain';
 import {
+  buildAllStaffCalendarDayMap,
   buildMonthCalendarDays,
+  computeEmployeeFailProofStreak,
   computeMonthlyStaffReport,
   computeMonthlyWorkingDays,
+  computeStaffLeaderboard,
   escapeCsvCell,
   exportDailyRegisterCsv,
   exportMonthlyReportCsv,
@@ -17,6 +20,10 @@ import {
   getTodayHolidayLockStatus,
   isCheckinAfterCutoff,
 } from '../monthlyReport';
+import {
+  IMPORTANT_DAYS_CATALOG,
+  getMonthlyCalendarTheme,
+} from '../calendarThemes';
 
 function makeEmployee(overrides: Partial<Employee> = {}): Employee {
   return {
@@ -539,5 +546,131 @@ describe('CSV escaping and exports', () => {
     expect(statusOf('2026-12-13')).toBe('absent');       // overridden Sunday working day
     expect(statusOf('2026-12-20')).toBe('sunday');       // future Sunday stays gray holiday
     expect(statusOf('2026-12-21')).toBe('upcoming');     // future workday
+  });
+
+  it('computes fail-proof streaks that heal retroactively when Admin declares a holiday days later', () => {
+    const emp = makeEmployee({
+      id: 'emp-streak',
+      created_at: '2026-12-08T00:00:00.000Z',
+    });
+
+    // Attended Tue Dec 8, Wed Dec 9, Thu Dec 10, missed Fri Dec 11 initially, attended Sat Dec 12 & Mon Dec 14
+    const records: AttendanceRecord[] = [
+      makeRecord({ id: 's1', employee_id: emp.id, attendance_date: '2026-12-08' }),
+      makeRecord({ id: 's2', employee_id: emp.id, attendance_date: '2026-12-09' }),
+      makeRecord({ id: 's3', employee_id: emp.id, attendance_date: '2026-12-10' }),
+      makeRecord({ id: 's4', employee_id: emp.id, attendance_date: '2026-12-12' }),
+      makeRecord({ id: 's5', employee_id: emp.id, attendance_date: '2026-12-14' }),
+    ];
+
+    // Before retroactive holiday: Fri Dec 11 looks Absent so currentStreak = 2 (Sat Dec 12 + Mon Dec 14 across Sun Dec 13)
+    const beforeHeal = computeEmployeeFailProofStreak({
+      employee: emp,
+      records,
+      holidays: [],
+      todayIso: '2026-12-15', // Today Dec 15 hasn't checked in yet -> does not break active streak
+    });
+    expect(beforeHeal.currentStreak).toBe(2);
+    expect(beforeHeal.bestStreak).toBe(3);
+
+    // Three days later Admin declares Dec 11 a Holiday -> streak heals to 5 seamlessly!
+    const afterHeal = computeEmployeeFailProofStreak({
+      employee: emp,
+      records,
+      holidays: [
+        {
+          id: 'hol-retro',
+          holiday_date: '2026-12-11',
+          name: 'Local Holiday Declared Retroactively',
+          created_at: '2026-12-14T10:00:00.000Z',
+        },
+      ],
+      todayIso: '2026-12-15',
+    });
+    expect(afterHeal.currentStreak).toBe(5);
+    expect(afterHeal.bestStreak).toBe(5);
+    expect(afterHeal.bridgedHolidaysCount).toBe(2); // Fri holiday + Sun bridged
+  });
+
+  it('computes peer leaderboard ranks, designation filters, all-staff calendar map, and all 12 monthly themes', () => {
+    const sm1 = makeEmployee({
+      id: 'sm-1',
+      full_name: 'Arjun',
+      designation: 'Scout Master',
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
+    const sm2 = makeEmployee({
+      id: 'sm-2',
+      full_name: 'Bala',
+      designation: 'Scout Master',
+      email: 'bala@hsgtelangana.in',
+      hsg_id: 'HSG-TG-1002',
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
+    const gc1 = makeEmployee({
+      id: 'gc-1',
+      full_name: 'Kavya',
+      designation: 'Guide Captain',
+      email: 'kavya@hsgtelangana.in',
+      hsg_id: 'HSG-TG-1003',
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    const records: AttendanceRecord[] = [
+      makeRecord({ id: 'l1', employee_id: 'sm-1', attendance_date: '2026-12-01', attendance_type: 'full_day' }),
+      makeRecord({ id: 'l2', employee_id: 'sm-1', attendance_date: '2026-12-02', attendance_type: 'full_day' }),
+      makeRecord({ id: 'l3', employee_id: 'sm-2', attendance_date: '2026-12-01', attendance_type: 'half_day' }),
+      makeRecord({ id: 'l4', employee_id: 'gc-1', attendance_date: '2026-12-01', attendance_type: 'full_day' }),
+    ];
+
+    const scoutBoard = computeStaffLeaderboard({
+      year: 2026,
+      month1To12: 12,
+      employees: [sm1, sm2, gc1],
+      records,
+      holidays: [],
+      designationFilter: 'Scout Master',
+      upToIsoDate: '2026-12-02',
+      todayIso: '2026-12-02',
+    });
+
+    expect(scoutBoard).toHaveLength(2);
+    expect(scoutBoard[0].employee_id).toBe('sm-1');
+    expect(scoutBoard[0].rank).toBe(1);
+    expect(scoutBoard[1].employee_id).toBe('sm-2');
+    expect(scoutBoard[1].rank).toBe(2);
+
+    const teamMap = buildAllStaffCalendarDayMap({
+      year: 2026,
+      month1To12: 12,
+      employees: [sm1, sm2, gc1],
+      records,
+      holidays: [],
+      todayIso: '2026-12-02',
+    });
+    expect(teamMap['2026-12-01'].teamStatus).toBe('all_present');
+    expect(teamMap['2026-12-01'].presentFullEmployees).toHaveLength(2);
+    expect(teamMap['2026-12-01'].presentHalfEmployees).toHaveLength(1);
+    expect(teamMap['2026-12-02'].teamStatus).toBe('all_partial');
+    expect(teamMap['2026-12-02'].absentEmployees).toHaveLength(2);
+
+    const themeIds = new Set<string>();
+    for (let m = 1; m <= 12; m += 1) {
+      themeIds.add(getMonthlyCalendarTheme(m).id);
+    }
+    expect(themeIds.size).toBe(12);
+    expect(getMonthlyCalendarTheme(1).id).toBe('sankranti');
+    expect(getMonthlyCalendarTheme(10).id).toBe('dasara_bathukamma');
+    expect(getMonthlyCalendarTheme(12).id).toBe('christmas');
+    expect(
+      IMPORTANT_DAYS_CATALOG.some(
+        (d) => d.title.includes('World Thinking Day') && d.month === 2
+      )
+    ).toBe(true);
+    expect(
+      IMPORTANT_DAYS_CATALOG.some(
+        (d) => d.title.includes('Telangana Formation Day') && d.month === 6
+      )
+    ).toBe(true);
   });
 });

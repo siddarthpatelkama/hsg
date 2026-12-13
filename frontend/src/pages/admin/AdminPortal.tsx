@@ -14,6 +14,7 @@ import type {
   ApprovalStatus,
   AttendanceRecord,
   AuthSession,
+  CalendarInspectMode,
   CheatAlert,
   DailyTelemetrySummary,
   Designation,
@@ -78,6 +79,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [calendarDrawerOpen, setCalendarDrawerOpen] = useState(false);
   const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
+  const [calendarInspectMode, setCalendarInspectMode] =
+    useState<CalendarInspectMode>('single');
 
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
@@ -346,7 +349,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-hsg-surface">
+    <div className="min-h-screen bg-hsg-surface pb-[env(safe-area-inset-bottom,0px)]">
       <div className="no-print">
         <InstitutionalHeader
           session={session}
@@ -429,37 +432,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {calendarDrawerOpen && (
-          <div className="no-print mb-6 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-sm">
-              <label
-                htmlFor="admin-calendar-employee-select"
-                className="text-xs font-bold uppercase tracking-wide text-[#0B2545]"
-              >
-                Inspector Employee:
-              </label>
-              <select
-                id="admin-calendar-employee-select"
-                value={calendarEmployeeId || employees[0]?.id || ''}
-                onChange={(e) => setCalendarEmployeeId(e.target.value)}
-                className="w-full max-w-sm rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
-              >
-                {employees.length === 0 ? (
-                  <option value="">No staff available</option>
-                ) : (
-                  employees.map((emp) => (
-                    <option key={emp.id} value={emp.id}>
-                      {emp.full_name} ({emp.hsg_id})
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
+          <div className="no-print mb-6">
             <AttendanceCalendar
               employee={
                 employees.find(
                   (e) => e.id === (calendarEmployeeId || employees[0]?.id)
                 ) ?? null
               }
+              employees={employees}
+              inspectMode={calendarInspectMode}
+              onInspectModeChange={setCalendarInspectMode}
+              onSelectEmployeeId={setCalendarEmployeeId}
+              inspectorSelectId="admin-calendar-employee-select"
               records={records}
               schools={schools}
               holidays={holidays}
