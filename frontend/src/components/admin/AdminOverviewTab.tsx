@@ -271,7 +271,7 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
               </h3>
               <p className="text-xs text-slate-500">
                 Mock GPS detections, strict geofence bypass attempts, impossible
-                travel, short shifts &amp; rapid-toggle bursts
+                travel &amp; short shifts
               </p>
             </div>
           </div>

@@ -519,7 +519,23 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
     vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
     vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
-    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([
+      {
+        id: 'legacy-toggle-alert',
+        employee_id: EMPLOYEE_PROFILE.id,
+        email: EMPLOYEE_PROFILE.email,
+        alert_type: 'rapid_toggle_anomaly' as unknown as 'mock_gps_detected',
+        severity: 'high',
+        title: 'Rapid App / Camera Toggle Anomaly',
+        description: 'Legacy toggle alert',
+        school_id: null,
+        distance_meters: null,
+        metadata: {},
+        resolved: false,
+        resolved_at: null,
+        created_at: new Date().toISOString(),
+      },
+    ]);
     vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
     vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
     vi.spyOn(dataClient, 'listAdminEmails').mockImplementation(
@@ -551,9 +567,11 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
-    // Must not render Setup & Connectors anywhere
+    // Must not render Setup & Connectors or legacy rapid_toggle_anomaly anywhere
     expect(await screen.findByText(/State Headquarters Overview/i)).toBeTruthy();
     expect(screen.queryByText(/Setup & Connectors/i)).toBeNull();
+    expect(screen.queryByText(/rapid_toggle_anomaly/i)).toBeNull();
+    expect(screen.queryByText(/Rapid App \/ Camera Toggle Anomaly/i)).toBeNull();
     expect(screen.getByTestId('admin-tab-schools')).toBeTruthy();
     expect(screen.getByTestId('admin-tab-register')).toBeTruthy();
 

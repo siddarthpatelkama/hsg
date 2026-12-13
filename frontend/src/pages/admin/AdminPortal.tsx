@@ -90,7 +90,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setEmployees(empList);
       setSchools(schList);
       setRecords(recList);
-      setAlerts(alertList);
+      setAlerts(
+        alertList.filter(
+          (a) => (a.alert_type as string) !== 'rapid_toggle_anomaly'
+        )
+      );
       setHolidays(holList);
       setTelemetryEvents(telList);
       setAdminEmails(adminList);

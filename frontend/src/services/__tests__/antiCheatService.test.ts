@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { GpsSample, TelemetryEvent } from '../../types/domain';
+import type { GpsSample } from '../../types/domain';
 import {
   analyzeGpsSamples,
   detectImpossibleTravel,
-  detectRapidToggleBurst,
 } from '../antiCheatService';
 
 const BASE_LAT = 17.4036;
@@ -181,74 +180,5 @@ describe('detectImpossibleTravel', () => {
     expect(result.distanceMeters).toBeLessThanOrEqual(1000);
     expect(result.speedKmh).toBeGreaterThan(120);
     expect(result.isImpossible).toBe(false);
-  });
-});
-
-describe('detectRapidToggleBurst', () => {
-  function makeEvents(
-    types: TelemetryEvent['event_type'][],
-    stepMs = 10_000
-  ): Array<Pick<TelemetryEvent, 'event_type' | 'server_timestamp' | 'client_timestamp'>> {
-    return types.map((event_type, idx) => {
-      const iso = new Date(BASE_TS + idx * stepMs).toISOString();
-      return {
-        event_type,
-        server_timestamp: iso,
-        client_timestamp: iso,
-      };
-    });
-  }
-
-  it('returns isBurst: false for <= 8 toggle events within 3 minutes', () => {
-    const events = makeEvents([
-      'app_open',
-      'app_background',
-      'app_resume',
-      'camera_open',
-      'camera_cancel',
-      'camera_open',
-      'camera_cancel',
-      'app_close',
-    ]);
-    const res = detectRapidToggleBurst(events);
-    expect(res.count).toBe(8);
-    expect(res.isBurst).toBe(false);
-  });
-
-  it('returns isBurst: true for >= 9 open/close/camera_cancel events within 3 minutes', () => {
-    const events = makeEvents([
-      'app_open',
-      'app_close',
-      'app_open',
-      'camera_open',
-      'camera_cancel',
-      'camera_open',
-      'camera_cancel',
-      'app_background',
-      'app_resume',
-    ]);
-    const res = detectRapidToggleBurst(events);
-    expect(res.count).toBe(9);
-    expect(res.isBurst).toBe(true);
-  });
-
-  it('ignores non-toggle events and events spread beyond the 3-minute window', () => {
-    const nonToggle = makeEvents(
-      Array(12).fill('gps_acquire') as TelemetryEvent['event_type'][],
-      5_000
-    );
-    expect(detectRapidToggleBurst(nonToggle)).toEqual({
-      isBurst: false,
-      count: 0,
-    });
-
-    // 9 toggle events spaced 30 s apart -> spans 240 s (4 min), max inside 180 s is 7
-    const spreadOut = makeEvents(
-      Array(9).fill('camera_cancel') as TelemetryEvent['event_type'][],
-      30_000
-    );
-    const res = detectRapidToggleBurst(spreadOut);
-    expect(res.count).toBe(7);
-    expect(res.isBurst).toBe(false);
   });
 });

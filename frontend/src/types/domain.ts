@@ -53,7 +53,6 @@ export type AlertType =
   | 'geofence_outside_exception'
   | 'impossible_travel'
   | 'short_shift_anomaly'
-  | 'rapid_toggle_anomaly'
   | 'unusual_accuracy';
 
 export interface Employee {

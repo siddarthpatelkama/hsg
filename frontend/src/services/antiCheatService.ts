@@ -1,7 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
   GpsSample,
-  TelemetryEvent,
   VerifiedGpsResult,
 } from '../types/domain';
 import { computeHaversineMeters } from './geofence';
@@ -19,15 +18,6 @@ export interface MockLocationCheckPlugin {
 
 export const MockLocationCheck =
   registerPlugin<MockLocationCheckPlugin>('MockLocationCheck');
-
-const TOGGLE_BURST_EVENT_TYPES = new Set([
-  'app_open',
-  'app_close',
-  'app_background',
-  'app_resume',
-  'camera_open',
-  'camera_cancel',
-]);
 
 export function detectImpossibleTravel(
   prev: { lat: number; lng: number; timestampMs: number },
@@ -60,42 +50,6 @@ export function detectImpossibleTravel(
     distanceMeters,
     speedKmh,
     elapsedSeconds,
-  };
-}
-
-export function detectRapidToggleBurst(
-  events: Array<
-    Pick<TelemetryEvent, 'event_type' | 'server_timestamp' | 'client_timestamp'>
-  >,
-  windowMs = 180_000,
-  threshold = 8
-): { isBurst: boolean; count: number } {
-  const timestamps = events
-    .filter((ev) => TOGGLE_BURST_EVENT_TYPES.has(ev.event_type))
-    .map((ev) => Date.parse(ev.server_timestamp || ev.client_timestamp))
-    .filter((ts) => !Number.isNaN(ts))
-    .sort((a, b) => a - b);
-
-  if (timestamps.length === 0) {
-    return { isBurst: false, count: 0 };
-  }
-
-  let left = 0;
-  let maxCount = 0;
-
-  for (let right = 0; right < timestamps.length; right += 1) {
-    while (timestamps[right] - timestamps[left] > windowMs) {
-      left += 1;
-    }
-    const windowCount = right - left + 1;
-    if (windowCount > maxCount) {
-      maxCount = windowCount;
-    }
-  }
-
-  return {
-    isBurst: maxCount > threshold,
-    count: maxCount,
   };
 }
 
