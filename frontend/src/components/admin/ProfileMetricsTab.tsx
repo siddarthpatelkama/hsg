@@ -3,6 +3,7 @@ import {
   Activity,
   Camera,
   CheckCircle2,
+  Database,
   MapPin,
   Navigation,
   RefreshCw,
@@ -12,12 +13,15 @@ import {
 import type {
   AttendanceRecord,
   CheatAlert,
+  DailyTelemetrySummary,
   Employee,
   EmployeeMetricsSummary,
   Holiday,
+  MonthlyEmployeeSummary,
   School,
   TelemetryEvent,
   TelemetryEventType,
+  TelemetryRollupResult,
   WorkingDaysMode,
 } from '../../types/domain';
 import {
@@ -33,10 +37,14 @@ export interface ProfileMetricsTabProps {
   schools: School[];
   telemetryEvents: TelemetryEvent[];
   alerts: CheatAlert[];
+  dailyTelemetrySummaries?: DailyTelemetrySummary[];
+  monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
+  telemetryRetentionDays?: 15 | 30;
   holidays?: Holiday[];
   workingDaysMode?: WorkingDaysMode;
   onAddHoliday?: (input: { holiday_date: string; name: string }) => Promise<void>;
   onRemoveHoliday?: (id: string) => Promise<void>;
+  onRunTelemetryRollup?: () => Promise<TelemetryRollupResult | void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -76,10 +84,14 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   schools,
   telemetryEvents,
   alerts,
+  dailyTelemetrySummaries = [],
+  monthlyEmployeeSummaries = [],
+  telemetryRetentionDays = 30,
   holidays = [],
   workingDaysMode = 'mon_sat',
   onAddHoliday = noopAddHoliday,
   onRemoveHoliday = noopRemoveHoliday,
+  onRunTelemetryRollup,
   onRefresh,
   loading = false,
 }) => {
@@ -91,6 +103,9 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   const [selectedMonth, setSelectedMonth] = useState(todayIst.slice(0, 7));
   const [selectedDate, setSelectedDate] = useState(todayIst);
   const [timelineOrder, setTimelineOrder] = useState<'asc' | 'desc'>('desc');
+  const [rollingUp, setRollingUp] = useState(false);
+  const [rollupNotice, setRollupNotice] = useState<string | null>(null);
+  const [rollupError, setRollupError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedEmployeeId && employees.length > 0) {
@@ -130,6 +145,14 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
       return sameEmp && matchesScope(ev.event_date);
     });
 
+    const empDailySummaries = dailyTelemetrySummaries.filter((ds) => {
+      const sameEmp =
+        ds.employee_id === selectedEmployeeId ||
+        (selectedEmployee &&
+          ds.email.toLowerCase() === selectedEmployee.email.toLowerCase());
+      return sameEmp && matchesScope(ds.summary_date);
+    });
+
     const empRecords = records.filter(
       (r) => r.employee_id === selectedEmployeeId && matchesScope(r.attendance_date)
     );
@@ -144,28 +167,102 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
       return matchesScope(alertIstDate);
     });
 
-    const appOpens = empEvents.filter((e) => e.event_type === 'app_open').length;
-    const appClosesAndBackgrounds = empEvents.filter(
-      (e) => e.event_type === 'app_close' || e.event_type === 'app_background'
-    ).length;
-    const cameraOpens = empEvents.filter(
-      (e) => e.event_type === 'camera_open'
-    ).length;
-    const cameraCancels = empEvents.filter(
-      (e) => e.event_type === 'camera_cancel'
-    ).length;
-    const gpsAcquisitions = empEvents.filter(
-      (e) => e.event_type === 'gps_acquire'
-    ).length;
-    const geofenceBlocks = empEvents.filter(
-      (e) => e.event_type === 'geofence_blocked'
-    ).length;
+    // Merge raw telemetry per date with compacted daily summaries without double counting
+    const rawByDate = new Map<
+      string,
+      {
+        opens: number;
+        closesAndBg: number;
+        resumes: number;
+        camOpen: number;
+        camCancel: number;
+        gps: number;
+        blocks: number;
+        mockSus: number;
+      }
+    >();
+    empEvents.forEach((ev) => {
+      const bucket = rawByDate.get(ev.event_date) ?? {
+        opens: 0,
+        closesAndBg: 0,
+        resumes: 0,
+        camOpen: 0,
+        camCancel: 0,
+        gps: 0,
+        blocks: 0,
+        mockSus: 0,
+      };
+      if (ev.event_type === 'app_open') bucket.opens += 1;
+      else if (
+        ev.event_type === 'app_close' ||
+        ev.event_type === 'app_background'
+      ) {
+        bucket.closesAndBg += 1;
+      } else if (ev.event_type === 'app_resume') bucket.resumes += 1;
+      else if (ev.event_type === 'camera_open') bucket.camOpen += 1;
+      else if (ev.event_type === 'camera_cancel') bucket.camCancel += 1;
+      else if (ev.event_type === 'gps_acquire') bucket.gps += 1;
+      else if (ev.event_type === 'geofence_blocked') bucket.blocks += 1;
+      else if (
+        ev.event_type === 'mock_gps_detected' ||
+        ev.event_type === 'security_override_attempt'
+      ) {
+        bucket.mockSus += 1;
+      }
+      rawByDate.set(ev.event_date, bucket);
+    });
+
+    const summaryByDate = new Map(
+      empDailySummaries.map((ds) => [ds.summary_date, ds])
+    );
+    const mergedDates = new Set([
+      ...rawByDate.keys(),
+      ...summaryByDate.keys(),
+    ]);
+
+    let appOpens = 0;
+    let appClosesAndBackgrounds = 0;
+    let cameraOpens = 0;
+    let cameraCancels = 0;
+    let gpsAcquisitions = 0;
+    let geofenceBlocks = 0;
+    let mockEventsTotal = 0;
+
+    if (mergedDates.size > 0) {
+      mergedDates.forEach((d) => {
+        const raw = rawByDate.get(d);
+        const ds = summaryByDate.get(d);
+        appOpens += Math.max(ds?.app_opens ?? 0, raw?.opens ?? 0);
+        appClosesAndBackgrounds += Math.max(
+          (ds?.app_closes ?? 0) + (ds?.app_backgrounds ?? 0),
+          raw?.closesAndBg ?? 0
+        );
+        cameraOpens += Math.max(ds?.camera_opens ?? 0, raw?.camOpen ?? 0);
+        cameraCancels += Math.max(ds?.camera_cancels ?? 0, raw?.camCancel ?? 0);
+        gpsAcquisitions += Math.max(ds?.gps_acquisitions ?? 0, raw?.gps ?? 0);
+        geofenceBlocks += Math.max(ds?.geofence_blocks ?? 0, raw?.blocks ?? 0);
+        mockEventsTotal += Math.max(
+          (ds?.mock_gps_triggers ?? 0) + (ds?.security_override_attempts ?? 0),
+          raw?.mockSus ?? 0
+        );
+      });
+    } else if (scopeMode === 'month') {
+      const mSnap = monthlyEmployeeSummaries.find(
+        (m) => m.employee_id === selectedEmployeeId && m.summary_month === selectedMonth
+      );
+      if (mSnap) {
+        appOpens = mSnap.app_opens;
+        appClosesAndBackgrounds = mSnap.app_closes;
+        cameraOpens = mSnap.camera_opens;
+        cameraCancels = mSnap.camera_cancels;
+        gpsAcquisitions = mSnap.gps_acquisitions;
+        geofenceBlocks = mSnap.geofence_blocks;
+        mockEventsTotal = mSnap.mock_gps_triggers;
+      }
+    }
+
     const mockOrSuspiciousTriggers =
-      empEvents.filter(
-        (e) =>
-          e.event_type === 'mock_gps_detected' ||
-          e.event_type === 'security_override_attempt'
-      ).length +
+      mockEventsTotal +
       empAlerts.filter(
         (a) =>
           a.alert_type === 'mock_gps_detected' ||
@@ -205,22 +302,22 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     selectedDate,
     scopeValue,
     telemetryEvents,
+    dailyTelemetrySummaries,
+    monthlyEmployeeSummaries,
     records,
     alerts,
     timelineOrder,
   ]);
 
   const dailyActivityBars = useMemo(() => {
-    const byDate = new Map<
-      string,
-      { date: string; opens: number; closes: number }
-    >();
+    const matchesScope = (dateStr: string) =>
+      scopeMode === 'month'
+        ? dateStr.startsWith(selectedMonth)
+        : dateStr === selectedDate;
+
+    const rawByDate = new Map<string, { opens: number; closes: number }>();
     summary.events.forEach((ev) => {
-      const entry = byDate.get(ev.event_date) ?? {
-        date: ev.event_date,
-        opens: 0,
-        closes: 0,
-      };
+      const entry = rawByDate.get(ev.event_date) ?? { opens: 0, closes: 0 };
       if (ev.event_type === 'app_open' || ev.event_type === 'app_resume') {
         entry.opens += 1;
       } else if (
@@ -229,17 +326,73 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
       ) {
         entry.closes += 1;
       }
-      byDate.set(ev.event_date, entry);
+      rawByDate.set(ev.event_date, entry);
     });
-    const list = Array.from(byDate.values()).sort((a, b) =>
-      a.date.localeCompare(b.date)
-    );
+
+    const summaryByDate = new Map<string, { opens: number; closes: number }>();
+    dailyTelemetrySummaries.forEach((ds) => {
+      const sameEmp =
+        ds.employee_id === selectedEmployeeId ||
+        (selectedEmployee &&
+          ds.email.toLowerCase() === selectedEmployee.email.toLowerCase());
+      if (!sameEmp || !matchesScope(ds.summary_date)) return;
+      summaryByDate.set(ds.summary_date, {
+        opens: ds.app_opens + ds.app_resumes,
+        closes: ds.app_closes + ds.app_backgrounds,
+      });
+    });
+
+    const allDates = new Set([...rawByDate.keys(), ...summaryByDate.keys()]);
+    const list = Array.from(allDates)
+      .map((date) => {
+        const r = rawByDate.get(date);
+        const s = summaryByDate.get(date);
+        return {
+          date,
+          opens: Math.max(s?.opens ?? 0, r?.opens ?? 0),
+          closes: Math.max(s?.closes ?? 0, r?.closes ?? 0),
+        };
+      })
+      .sort((a, b) => a.date.localeCompare(b.date));
     const maxVal = Math.max(
       1,
       ...list.map((d) => Math.max(d.opens, d.closes))
     );
     return { list, maxVal };
-  }, [summary.events]);
+  }, [
+    summary.events,
+    dailyTelemetrySummaries,
+    selectedEmployeeId,
+    selectedEmployee,
+    scopeMode,
+    selectedMonth,
+    selectedDate,
+  ]);
+
+  const handleRunRollupClick = async () => {
+    if (!onRunTelemetryRollup || rollingUp) return;
+    setRollingUp(true);
+    setRollupNotice(null);
+    setRollupError(null);
+    try {
+      const res = await onRunTelemetryRollup();
+      if (res && typeof res === 'object' && 'daily_rows_upserted' in res) {
+        setRollupNotice(
+          `Summary refreshed (${res.daily_rows_upserted} daily, ${res.monthly_rows_upserted} monthly rows updated) · Pruned ${res.deleted_telemetry_rows} trace(s) older than ${res.retention_days} days.`
+        );
+      } else {
+        setRollupNotice('Daily & monthly telemetry summaries refreshed.');
+      }
+    } catch (err) {
+      setRollupError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to refresh daily telemetry summary.'
+      );
+    } finally {
+      setRollingUp(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -254,16 +407,56 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void onRefresh()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Telemetry
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] font-semibold text-slate-600">
+            <Database className="h-3.5 w-3.5 text-hsg-navy" />
+            {telemetryRetentionDays}d hot trace retention
+          </span>
+
+          {onRunTelemetryRollup && (
+            <button
+              type="button"
+              data-testid="refresh-daily-summary-btn"
+              onClick={() => void handleRunRollupClick()}
+              disabled={loading || rollingUp}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-hsg-navy/90 disabled:opacity-60"
+            >
+              <Database
+                className={`h-3.5 w-3.5 ${rollingUp ? 'animate-pulse' : ''}`}
+              />
+              {rollingUp ? 'Summarizing...' : 'Refresh Daily Summary'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh Telemetry
+          </button>
+        </div>
       </div>
+
+      {rollupNotice && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+        >
+          {rollupNotice}
+        </div>
+      )}
+
+      {rollupError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800"
+        >
+          {rollupError}
+        </div>
+      )}
 
       {/* Employee & Date/Month Picker */}
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-3">
@@ -661,6 +854,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             records={records}
             holidays={holidays}
             telemetryEvents={telemetryEvents}
+            dailyTelemetrySummaries={dailyTelemetrySummaries}
+            monthlyEmployeeSummaries={monthlyEmployeeSummaries}
             workingDaysMode={workingDaysMode}
             selectedMonth={selectedMonth}
             onSelectedMonthChange={setSelectedMonth}

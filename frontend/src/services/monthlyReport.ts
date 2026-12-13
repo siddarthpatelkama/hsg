@@ -1,7 +1,9 @@
 import type {
   AttendanceRecord,
+  DailyTelemetrySummary,
   Employee,
   Holiday,
+  MonthlyEmployeeSummary,
   MonthlyStaffSummary,
   School,
   TelemetryEvent,
@@ -107,6 +109,8 @@ export function computeMonthlyStaffReport(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   telemetryEvents?: TelemetryEvent[];
+  dailyTelemetrySummaries?: DailyTelemetrySummary[];
+  monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
   upToIsoDate?: string;
   workingDaysMode?: WorkingDaysMode;
 }): MonthlyStaffSummary[] {
@@ -117,6 +121,8 @@ export function computeMonthlyStaffReport(params: {
     records,
     holidays,
     telemetryEvents = [],
+    dailyTelemetrySummaries = [],
+    monthlyEmployeeSummaries = [],
     upToIsoDate,
     workingDaysMode = 'mon_sat',
   } = params;
@@ -128,7 +134,8 @@ export function computeMonthlyStaffReport(params: {
     upToIsoDate,
     workingDaysMode
   );
-  const monthPrefix = `${year}-${String(month1To12).padStart(2, '0')}-`;
+  const monthKey = `${year}-${String(month1To12).padStart(2, '0')}`;
+  const monthPrefix = `${monthKey}-`;
 
   const approvedEmployees = employees.filter(
     (emp) => emp.approval_status === 'approved'
@@ -162,15 +169,53 @@ export function computeMonthlyStaffReport(params: {
 
     const empTelemetry = telemetryEvents.filter(
       (ev) =>
-        ev.employee_id === emp.id && ev.event_date.startsWith(monthPrefix)
+        (ev.employee_id === emp.id ||
+          ev.email.trim().toLowerCase() === emp.email.trim().toLowerCase()) &&
+        ev.event_date.startsWith(monthPrefix)
+    );
+    const empDailySummaries = dailyTelemetrySummaries.filter(
+      (ds) =>
+        ds.employee_id === emp.id && ds.summary_date.startsWith(monthPrefix)
     );
 
-    const blockedEventsCount = empTelemetry.filter(
-      (ev) => ev.event_type === 'geofence_blocked'
-    ).length;
-    const totalAppOpens = empTelemetry.filter(
-      (ev) => ev.event_type === 'app_open'
-    ).length;
+    const rawByDate = new Map<string, { opens: number; blocks: number }>();
+    empTelemetry.forEach((ev) => {
+      const cur = rawByDate.get(ev.event_date) ?? { opens: 0, blocks: 0 };
+      if (ev.event_type === 'app_open') cur.opens += 1;
+      if (ev.event_type === 'geofence_blocked') cur.blocks += 1;
+      rawByDate.set(ev.event_date, cur);
+    });
+
+    const summaryByDate = new Map(
+      empDailySummaries.map((ds) => [ds.summary_date, ds])
+    );
+    const mergedDates = new Set([
+      ...rawByDate.keys(),
+      ...summaryByDate.keys(),
+    ]);
+
+    let blockedEventsCount = 0;
+    let totalAppOpens = 0;
+
+    if (mergedDates.size > 0) {
+      mergedDates.forEach((d) => {
+        const raw = rawByDate.get(d);
+        const daily = summaryByDate.get(d);
+        totalAppOpens += Math.max(daily?.app_opens ?? 0, raw?.opens ?? 0);
+        blockedEventsCount += Math.max(
+          daily?.geofence_blocks ?? 0,
+          raw?.blocks ?? 0
+        );
+      });
+    } else {
+      const monthSnap = monthlyEmployeeSummaries.find(
+        (ms) => ms.employee_id === emp.id && ms.summary_month === monthKey
+      );
+      if (monthSnap) {
+        totalAppOpens = monthSnap.app_opens;
+        blockedEventsCount = monthSnap.geofence_blocks;
+      }
+    }
 
     return {
       employee_id: emp.id,

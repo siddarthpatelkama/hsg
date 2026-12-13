@@ -5,7 +5,9 @@ import {
   getServerTimePayload,
   verifyGeofencePayload,
 } from '../geofenceValidator.js';
+import { executeTelemetryRollupJob } from '../jobs/telemetryRollupJob.js';
 import { createAppServer } from '../server.js';
+import { createSupabaseAdminClient } from '../supabaseAdminService.js';
 import {
   handleAlertNotifierWebhook,
   handleSheetsSyncWebhook,
@@ -546,5 +548,247 @@ describe('createAppServer HTTP endpoints', () => {
       maxAccuracyMeters: 250,
     });
     expect(customAccAllowed.allowedToSubmit).toBe(true);
+  });
+});
+
+describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron & monthly CSV', () => {
+  it('enforces strict CORS allowlist, HTTP 429 rate limiting, and Admin JWT / Cron guards cleanly', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/auth/v1/user')) {
+        const auth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+        if (auth === 'Bearer valid-admin-jwt') {
+          return new Response(
+            JSON.stringify({ id: 'uid-admin', email: 'hindustanscoutsandguidestg@gmail.com' }),
+            { status: 200 }
+          );
+        }
+        if (auth === 'Bearer valid-staff-jwt') {
+          return new Response(
+            JSON.stringify({ id: 'uid-staff', email: 'staff@example.com' }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401 });
+      }
+      if (url.includes('/rest/v1/admin_emails')) {
+        if (url.includes('hindustanscoutsandguidestg%40gmail.com')) {
+          return new Response(
+            JSON.stringify([{ email: 'hindustanscoutsandguidestg@gmail.com' }]),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/rest/v1/rpc/rollup_and_prune_telemetry')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            retention_days: 15,
+            cutoff_date: '2026-11-28',
+            target_month: '2026-12',
+            daily_rows_upserted: 4,
+            monthly_rows_upserted: 2,
+            deleted_telemetry_rows: 120,
+            remaining_telemetry_rows: 35,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/rest/v1/app_config')) {
+        return new Response(JSON.stringify([{ working_days_mode: 'mon_sat' }]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/employees')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'emp-1',
+              full_name: '=Ramesh Kumar',
+              hsg_id: 'HSG-TG-001',
+              email: 'ramesh@example.com',
+              designation: 'Scout Master',
+              approval_status: 'approved',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/rest/v1/attendance_records')) {
+        return new Response(
+          JSON.stringify([
+            {
+              employee_id: 'emp-1',
+              attendance_date: '2026-12-01',
+              attendance_type: 'full_day',
+              checkin_at: '2026-12-01T03:30:00.000Z',
+              checkin_geofence_status: 'inside',
+              checkout_geofence_status: 'inside',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/rest/v1/holidays')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/daily_telemetry_summaries')) {
+        return new Response(
+          JSON.stringify([
+            {
+              employee_id: 'emp-1',
+              summary_date: '2026-12-01',
+              app_opens: 3,
+              geofence_blocks: 1,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/rest/v1/monthly_employee_summaries')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('/rest/v1/telemetry_events')) {
+        return new Response(
+          JSON.stringify([
+            {
+              employee_id: 'emp-1',
+              email: 'ramesh@example.com',
+              event_type: 'app_open',
+              event_date: '2026-12-13',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const supaAdmin = createSupabaseAdminClient({
+      supabaseUrl: 'https://proj.supabase.co',
+      supabaseServiceRoleKey: 'service-role-secret-never-exposed',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const server = createAppServer({
+      corsOrigin: 'https://hindusthanscoutsandguidestg.onvoroa.com,capacitor://localhost',
+      cronSecret: 'nightly-cron-secret',
+      rateLimitMax: 9,
+      rateLimitWindowMs: 60_000,
+      supabaseAdminClient: supaAdmin,
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+
+    const addr = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // 1. Strict CORS never echoes arbitrary disallowed origin
+      const evilCors = await fetch(`${url}/health`, {
+        headers: { Origin: 'https://evil-site.example' },
+      });
+      expect(evilCors.headers.get('access-control-allow-origin')).toBe(
+        'https://hindusthanscoutsandguidestg.onvoroa.com'
+      );
+      expect(evilCors.headers.get('x-frame-options')).toBe('DENY');
+
+      const capCors = await fetch(`${url}/health`, {
+        headers: { Origin: 'capacitor://localhost' },
+      });
+      expect(capCors.headers.get('access-control-allow-origin')).toBe(
+        'capacitor://localhost'
+      );
+
+      // 2. Unauthenticated & non-admin callers blocked on admin routes (401 & 403)
+      const unauthSummary = await fetch(`${url}/api/admin/monthly-summary?month=2026-12`);
+      expect(unauthSummary.status).toBe(401);
+
+      const nonAdminSummary = await fetch(`${url}/api/admin/monthly-summary?month=2026-12`, {
+        headers: { Authorization: 'Bearer valid-staff-jwt' },
+      });
+      expect(nonAdminSummary.status).toBe(403);
+
+      // 3. Valid admin JWT succeeds & merges live + daily summaries without double-counting
+      const badMonth = await fetch(`${url}/api/admin/monthly-summary?month=2026-99-01`, {
+        headers: { Authorization: 'Bearer valid-admin-jwt' },
+      });
+      expect(badMonth.status).toBe(400);
+
+      const okSummary = await fetch(`${url}/api/admin/monthly-summary?month=2026-12`, {
+        headers: { Authorization: 'Bearer valid-admin-jwt' },
+      });
+      expect(okSummary.status).toBe(200);
+      const summaryJson = (await okSummary.json()) as {
+        month: string;
+        employees: Array<{
+          days_worked: number;
+          total_app_opens: number;
+          geofence_violations_count: number;
+        }>;
+      };
+      expect(summaryJson.month).toBe('2026-12');
+      expect(summaryJson.employees[0]).toMatchObject({
+        days_worked: 1,
+        total_app_opens: 4, // 3 from Dec-01 compacted + 1 from Dec-13 live
+        geofence_violations_count: 1,
+      });
+
+      // 4. Formula-safe CSV download endpoint requires admin JWT
+      const okCsv = await fetch(`${url}/api/admin/export-monthly.csv?month=2026-12`, {
+        headers: { Authorization: 'Bearer valid-admin-jwt' },
+      });
+      expect(okCsv.status).toBe(200);
+      expect(okCsv.headers.get('content-type')).toContain('text/csv');
+      const csvText = await okCsv.text();
+      expect(csvText).toContain("'=Ramesh Kumar");
+
+      // 5. Cron rollup works via x-cron-secret OR Admin JWT, blocks unauthorized
+      const unauthRollup = await fetch(`${url}/api/jobs/telemetry-rollup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retentionDays: 15 }),
+      });
+      expect(unauthRollup.status).toBe(401);
+
+      const cronRollup = await fetch(`${url}/api/jobs/telemetry-rollup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-cron-secret': 'nightly-cron-secret',
+        },
+        body: JSON.stringify({ retentionDays: 15, targetMonth: '2026-12' }),
+      });
+      expect(cronRollup.status).toBe(200);
+      const rollupBody = (await cronRollup.json()) as {
+        ok: boolean;
+        summary: { deleted_telemetry_rows: number; retention_days: number };
+      };
+      expect(rollupBody.ok).toBe(true);
+      expect(rollupBody.summary.deleted_telemetry_rows).toBe(120);
+
+      // 6. Rate limiting triggers 429 once limit reached (next API calls hit limit)
+      let hit429 = false;
+      for (let i = 0; i < 4; i += 1) {
+        const res = await fetch(`${url}/api/server-time`);
+        if (res.status === 429) {
+          hit429 = true;
+          expect(res.headers.get('retry-after')).toBeTruthy();
+          break;
+        }
+      }
+      expect(hit429).toBe(true);
+
+      // CLI job runner executes cleanly too
+      const jobRes = await executeTelemetryRollupJob(supaAdmin, {
+        retentionDays: 15,
+      });
+      expect(jobRes.success).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 });

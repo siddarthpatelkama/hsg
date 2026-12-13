@@ -158,6 +158,7 @@ export interface AppConfig {
   working_days_mode?: WorkingDaysMode;
   min_full_day_shift_minutes?: number;
   max_gps_accuracy_meters?: number;
+  telemetry_retention_days?: 15 | 30;
   updated_at: string;
 }
 
@@ -243,6 +244,60 @@ export interface GeofenceEvaluation {
   geofenceStatus: GeofenceStatus;
   blockingReason: string | null;
   requiresExceptionFlag: boolean;
+}
+
+export interface DailyTelemetrySummary {
+  id: string;
+  employee_id: string;
+  email: string;
+  summary_date: string;
+  app_opens: number;
+  app_closes: number;
+  app_resumes: number;
+  app_backgrounds: number;
+  camera_opens: number;
+  camera_cancels: number;
+  photo_captures: number;
+  gps_acquisitions: number;
+  geofence_blocks: number;
+  mock_gps_triggers: number;
+  security_override_attempts: number;
+  checkin_submits: number;
+  checkout_submits: number;
+  first_event_at: string | null;
+  last_event_at: string | null;
+  updated_at: string;
+}
+
+export interface MonthlyEmployeeSummary {
+  id: string;
+  employee_id: string;
+  email: string;
+  summary_month: string;
+  days_worked: number;
+  full_days: number;
+  half_days: number;
+  geofence_exceptions: number;
+  geofence_blocks: number;
+  app_opens: number;
+  app_closes: number;
+  camera_opens: number;
+  camera_cancels: number;
+  gps_acquisitions: number;
+  mock_gps_triggers: number;
+  completed_shifts: number;
+  last_refreshed_at: string;
+}
+
+export interface TelemetryRollupResult {
+  success: boolean;
+  retention_days: number;
+  cutoff_date: string;
+  target_month: string;
+  daily_rows_upserted: number;
+  monthly_rows_upserted: number;
+  deleted_telemetry_rows: number;
+  remaining_telemetry_rows: number;
 }
 
 export interface EmployeeMetricsSummary {

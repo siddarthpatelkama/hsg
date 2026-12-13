@@ -14,11 +14,14 @@ import type {
   AttendanceRecord,
   AuthSession,
   CheatAlert,
+  DailyTelemetrySummary,
   Designation,
   Employee,
   Holiday,
+  MonthlyEmployeeSummary,
   School,
   TelemetryEvent,
+  TelemetryRollupResult,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
@@ -59,6 +62,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [alerts, setAlerts] = useState<CheatAlert[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [telemetryEvents, setTelemetryEvents] = useState<TelemetryEvent[]>([]);
+  const [dailyTelemetrySummaries, setDailyTelemetrySummaries] = useState<
+    DailyTelemetrySummary[]
+  >([]);
+  const [monthlyEmployeeSummaries, setMonthlyEmployeeSummaries] = useState<
+    MonthlyEmployeeSummary[]
+  >([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmail[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -73,6 +82,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         alertList,
         holList,
         telList,
+        dailySumList,
+        monthlySumList,
         adminList,
       ] = await Promise.all([
         dataClient.listEmployees(),
@@ -81,6 +92,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient.listCheatAlerts(),
         dataClient.listHolidays(),
         dataClient.listTelemetryEvents(),
+        dataClient.listDailyTelemetrySummaries().catch(() => []),
+        dataClient.listMonthlyEmployeeSummaries().catch(() => []),
         dataClient.listAdminEmails(),
       ]);
 
@@ -94,6 +107,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       );
       setHolidays(holList);
       setTelemetryEvents(telList);
+      setDailyTelemetrySummaries(dailySumList);
+      setMonthlyEmployeeSummaries(monthlySumList);
       setAdminEmails(adminList);
     } catch (err) {
       setLoadError(
@@ -224,12 +239,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         | 'working_days_mode'
         | 'min_full_day_shift_minutes'
         | 'max_gps_accuracy_meters'
+        | 'telemetry_retention_days'
       >
     >
   ) => {
     await dataClient.updateAppConfig(patch);
     await onRefreshConfig();
     await loadAllAdminData();
+  };
+
+  const handleRunTelemetryRollup = async (
+    retentionDays?: 15 | 30
+  ): Promise<TelemetryRollupResult> => {
+    const res = await dataClient.runTelemetryRollup({
+      retentionDays: retentionDays ?? appConfig.telemetry_retention_days ?? 30,
+    });
+    await loadAllAdminData();
+    return res;
   };
 
   const handleAddAdminEmail = async (email: string) => {
@@ -391,10 +417,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             schools={schools}
             telemetryEvents={telemetryEvents}
             alerts={alerts}
+            dailyTelemetrySummaries={dailyTelemetrySummaries}
+            monthlyEmployeeSummaries={monthlyEmployeeSummaries}
+            telemetryRetentionDays={appConfig.telemetry_retention_days ?? 30}
             holidays={holidays}
             workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
             onAddHoliday={handleAddHoliday}
             onRemoveHoliday={handleRemoveHoliday}
+            onRunTelemetryRollup={() => handleRunTelemetryRollup()}
             onRefresh={loadAllAdminData}
             loading={loading}
           />
@@ -433,6 +463,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         appConfig={appConfig}
         adminEmails={adminEmails}
         onUpdateAppConfig={handleUpdateAppConfig}
+        onRunTelemetryRollup={handleRunTelemetryRollup}
         onAddAdminEmail={handleAddAdminEmail}
         onDeleteAdminEmail={handleDeleteAdminEmail}
         onRefresh={loadAllAdminData}

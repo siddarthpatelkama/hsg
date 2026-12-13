@@ -545,6 +545,45 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     ]);
     vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
     vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([
+      {
+        id: 'daily-1',
+        employee_id: EMPLOYEE_PROFILE.id,
+        email: EMPLOYEE_PROFILE.email,
+        summary_date: new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Kolkata',
+        }).format(new Date()),
+        app_opens: 7,
+        app_closes: 2,
+        app_resumes: 0,
+        app_backgrounds: 0,
+        camera_opens: 1,
+        camera_cancels: 0,
+        photo_captures: 1,
+        gps_acquisitions: 2,
+        geofence_blocks: 0,
+        mock_gps_triggers: 0,
+        security_override_attempts: 0,
+        checkin_submits: 1,
+        checkout_submits: 0,
+        first_event_at: new Date().toISOString(),
+        last_event_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    const rollupSpy = vi
+      .spyOn(dataClient, 'runTelemetryRollup')
+      .mockResolvedValue({
+        success: true,
+        retention_days: 30,
+        cutoff_date: '2026-11-13',
+        target_month: '2026-12',
+        daily_rows_upserted: 3,
+        monthly_rows_upserted: 1,
+        deleted_telemetry_rows: 18,
+        remaining_telemetry_rows: 4,
+      });
     vi.spyOn(dataClient, 'listAdminEmails').mockImplementation(
       async () => currentAdmins
     );
@@ -599,6 +638,16 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(
       screen.getByText(/Monthly Working-Day Attendance Report/i)
     ).toBeTruthy();
+
+    // Compacted daily telemetry keeps App Opens (7) intact and Refresh Daily Summary works cleanly
+    expect(screen.getAllByText('7').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByTestId('refresh-daily-summary-btn'));
+    await waitFor(() => {
+      expect(rollupSpy).toHaveBeenCalled();
+      expect(
+        screen.getByText(/Summary refreshed \(3 daily, 1 monthly rows updated\)/i)
+      ).toBeTruthy();
+    });
 
     // Switching to Specific IST Date must hide the monthly report
     fireEvent.click(screen.getByRole('button', { name: 'Specific IST Date' }));
@@ -665,7 +714,27 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       });
     });
 
-    // Switch to Section 3: Admin Access
+    // Switch to Section 3: Telemetry & Storage Retention
+    fireEvent.click(within(dialog).getByTestId('settings-nav-storage'));
+    expect(
+      await within(dialog).findByRole('heading', {
+        name: 'Telemetry & Storage',
+      })
+    ).toBeTruthy();
+    fireEvent.change(
+      within(dialog).getByLabelText(/Raw Telemetry Retention Window/i),
+      { target: { value: '15' } }
+    );
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /Save Retention Policy/i })
+    );
+    await waitFor(() => {
+      expect(updateCfgSpy).toHaveBeenCalledWith({
+        telemetry_retention_days: 15,
+      });
+    });
+
+    // Switch to Section 4: Admin Access
     fireEvent.click(within(dialog).getByTestId('settings-nav-access'));
     expect(
       await within(dialog).findByRole('heading', { name: 'Admin Access' })

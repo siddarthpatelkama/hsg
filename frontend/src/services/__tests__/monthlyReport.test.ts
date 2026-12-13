@@ -341,4 +341,137 @@ describe('CSV escaping and exports', () => {
     expect(afternoon).not.toContain('15:16:30');
     expect(formatIstDateTime(null)).toBe('');
   });
+
+  it('merges pruned dailyTelemetrySummaries with live telemetryEvents without double counting and falls back to monthlyEmployeeSummaries', () => {
+    const emp = makeEmployee();
+    const record = makeRecord({ attendance_date: '2025-01-20' });
+    const holidays: Holiday[] = [];
+
+    const merged = computeMonthlyStaffReport({
+      year: 2025,
+      month1To12: 1,
+      employees: [emp],
+      records: [record],
+      holidays,
+      dailyTelemetrySummaries: [
+        {
+          id: 'ds-1',
+          employee_id: emp.id,
+          email: emp.email,
+          summary_date: '2025-01-05', // already pruned from raw telemetryEvents
+          app_opens: 4,
+          app_closes: 2,
+          app_resumes: 1,
+          app_backgrounds: 1,
+          camera_opens: 2,
+          camera_cancels: 0,
+          photo_captures: 2,
+          gps_acquisitions: 3,
+          geofence_blocks: 1,
+          mock_gps_triggers: 0,
+          security_override_attempts: 0,
+          checkin_submits: 1,
+          checkout_submits: 1,
+          first_event_at: '2025-01-05T03:30:00.000Z',
+          last_event_at: '2025-01-05T11:30:00.000Z',
+          updated_at: '2025-01-05T12:00:00.000Z',
+        },
+        {
+          id: 'ds-2',
+          employee_id: emp.id,
+          email: emp.email,
+          summary_date: '2025-01-20', // overlaps raw telemetryEvents on same date
+          app_opens: 1,
+          app_closes: 0,
+          app_resumes: 0,
+          app_backgrounds: 0,
+          camera_opens: 1,
+          camera_cancels: 0,
+          photo_captures: 1,
+          gps_acquisitions: 1,
+          geofence_blocks: 0,
+          mock_gps_triggers: 0,
+          security_override_attempts: 0,
+          checkin_submits: 1,
+          checkout_submits: 0,
+          first_event_at: '2025-01-20T03:30:00.000Z',
+          last_event_at: '2025-01-20T03:35:00.000Z',
+          updated_at: '2025-01-20T04:00:00.000Z',
+        },
+      ],
+      telemetryEvents: [
+        {
+          id: 'te-1',
+          employee_id: emp.id,
+          email: emp.email,
+          session_id: 's1',
+          event_type: 'app_open',
+          event_date: '2025-01-20',
+          server_timestamp: '2025-01-20T03:30:00.000Z',
+          client_timestamp: '2025-01-20T03:30:00.000Z',
+          latitude: null,
+          longitude: null,
+          accuracy: null,
+          user_agent: '',
+          platform: 'web',
+          metadata: {},
+        },
+        {
+          id: 'te-2',
+          employee_id: emp.id,
+          email: emp.email,
+          session_id: 's2',
+          event_type: 'app_open',
+          event_date: '2025-01-20',
+          server_timestamp: '2025-01-20T08:00:00.000Z',
+          client_timestamp: '2025-01-20T08:00:00.000Z',
+          latitude: null,
+          longitude: null,
+          accuracy: null,
+          user_agent: '',
+          platform: 'web',
+          metadata: {},
+        },
+      ],
+      upToIsoDate: '2025-01-20',
+    });
+
+    // 4 from Jan-05 compacted + max(1 compacted, 2 live) on Jan-20 = 6 (never double-counted!)
+    expect(merged[0].total_app_opens).toBe(6);
+    expect(merged[0].geofence_violations_count).toBe(1);
+    expect(merged[0].days_worked).toBe(1);
+
+    // Fallback to monthlyEmployeeSummaries when neither raw nor daily rows exist
+    const fromMonthlySnap = computeMonthlyStaffReport({
+      year: 2025,
+      month1To12: 1,
+      employees: [emp],
+      records: [record],
+      holidays,
+      monthlyEmployeeSummaries: [
+        {
+          id: 'ms-1',
+          employee_id: emp.id,
+          email: emp.email,
+          summary_month: '2025-01',
+          days_worked: 1,
+          full_days: 1,
+          half_days: 0,
+          geofence_exceptions: 0,
+          geofence_blocks: 2,
+          app_opens: 11,
+          app_closes: 9,
+          camera_opens: 3,
+          camera_cancels: 0,
+          gps_acquisitions: 5,
+          mock_gps_triggers: 0,
+          completed_shifts: 1,
+          last_refreshed_at: '2025-01-21T00:00:00.000Z',
+        },
+      ],
+      upToIsoDate: '2025-01-20',
+    });
+    expect(fromMonthlySnap[0].total_app_opens).toBe(11);
+    expect(fromMonthlySnap[0].geofence_violations_count).toBe(2);
+  });
 });

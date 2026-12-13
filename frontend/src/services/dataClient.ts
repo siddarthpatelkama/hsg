@@ -8,14 +8,17 @@ import type {
   AttendanceRecord,
   AuthSession,
   CheatAlert,
+  DailyTelemetrySummary,
   Designation,
   Employee,
   Holiday,
+  MonthlyEmployeeSummary,
   School,
   SubmitAttendanceInput,
   SubmitAttendanceResult,
   TelemetryEvent,
   TelemetryEventType,
+  TelemetryRollupResult,
 } from '../types/domain';
 import { getIstDateString } from './monthlyReport';
 import {
@@ -173,6 +176,7 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
       : '09:30';
   const minShiftRaw = Number(raw.min_full_day_shift_minutes);
   const maxAccRaw = Number(raw.max_gps_accuracy_meters);
+  const retentionRaw = Number(raw.telemetry_retention_days);
 
   return {
     id: String(raw.id ?? ''),
@@ -190,8 +194,13 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
       Number.isFinite(maxAccRaw) && maxAccRaw >= 30 && maxAccRaw <= 1000
         ? Math.round(maxAccRaw)
         : 150,
+    telemetry_retention_days: retentionRaw === 15 ? 15 : 30,
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
+}
+
+export function getBackendUrl(): string {
+  return (import.meta.env.VITE_BACKEND_URL?.trim() || '').replace(/\/+$/, '');
 }
 
 export const dataClient = {
@@ -368,6 +377,7 @@ export const dataClient = {
         | 'working_days_mode'
         | 'min_full_day_shift_minutes'
         | 'max_gps_accuracy_meters'
+        | 'telemetry_retention_days'
       >
     >
   ): Promise<AppConfig> {
@@ -393,6 +403,11 @@ export const dataClient = {
 
     if (error) {
       const msg = `${error.code ?? ''} ${error.message ?? ''} ${error.details ?? ''}`;
+      if (/telemetry_retention_days/i.test(msg)) {
+        throw new Error(
+          'Telemetry retention settings column is not yet in Supabase. Run backend/supabase/migrations/009_telemetry_summaries_and_retention.sql in Supabase SQL Editor first.'
+        );
+      }
       if (
         error.code === 'PGRST204' ||
         error.code === '42703' ||
@@ -909,6 +924,118 @@ export const dataClient = {
       throw toError(error);
     }
     return (data ?? []) as TelemetryEvent[];
+  },
+
+  async listDailyTelemetrySummaries(filters?: {
+    employeeId?: string;
+    monthPrefix?: string;
+  }): Promise<DailyTelemetrySummary[]> {
+    const client = requireSupabase();
+    let query = client
+      .from('daily_telemetry_summaries')
+      .select('*')
+      .order('summary_date', { ascending: false });
+
+    if (filters?.employeeId) {
+      query = query.eq('employee_id', filters.employeeId);
+    }
+    if (filters?.monthPrefix) {
+      const { start, end } = getMonthDateRange(filters.monthPrefix);
+      query = query.gte('summary_date', start).lte('summary_date', end);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /daily_telemetry_summaries/i.test(error.message ?? '')
+      ) {
+        return [];
+      }
+      throw toError(error);
+    }
+    return (data ?? []) as DailyTelemetrySummary[];
+  },
+
+  async listMonthlyEmployeeSummaries(
+    monthKey?: string
+  ): Promise<MonthlyEmployeeSummary[]> {
+    const client = requireSupabase();
+    let query = client
+      .from('monthly_employee_summaries')
+      .select('*')
+      .order('summary_month', { ascending: false });
+
+    if (monthKey) {
+      query = query.eq('summary_month', monthKey.replace(/-$/, ''));
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /monthly_employee_summaries/i.test(error.message ?? '')
+      ) {
+        return [];
+      }
+      throw toError(error);
+    }
+    return (data ?? []) as MonthlyEmployeeSummary[];
+  },
+
+  async runTelemetryRollup(options?: {
+    retentionDays?: number;
+    targetMonth?: string;
+  }): Promise<TelemetryRollupResult> {
+    const client = requireSupabase();
+    const backendUrl = getBackendUrl();
+
+    if (backendUrl) {
+      const { data: sessionData } = await client.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (token) {
+        const resp = await fetch(`${backendUrl}/api/jobs/telemetry-rollup`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            retentionDays: options?.retentionDays,
+            targetMonth: options?.targetMonth,
+          }),
+        });
+        const payload = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          summary?: TelemetryRollupResult;
+          error?: string;
+        };
+        if (!resp.ok || !payload.ok || !payload.summary) {
+          throw new Error(
+            payload.error ||
+              `Backend telemetry rollup failed (HTTP ${resp.status}).`
+          );
+        }
+        return payload.summary;
+      }
+    }
+
+    const { data, error } = await client.rpc('rollup_and_prune_telemetry', {
+      p_retention_days: options?.retentionDays ?? null,
+      p_target_month: options?.targetMonth ?? null,
+    });
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (/rollup_and_prune_telemetry|PGRST202/i.test(msg)) {
+        throw new Error(
+          'Telemetry rollup RPC is not yet installed. Run backend/supabase/migrations/009_telemetry_summaries_and_retention.sql in Supabase SQL Editor.'
+        );
+      }
+      throw toError(error, 'Failed to summarize and prune telemetry.');
+    }
+    return data as TelemetryRollupResult;
   },
 
   async createCheatAlert(

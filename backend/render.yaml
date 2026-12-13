@@ -11,6 +11,12 @@ services:
       - key: NODE_ENV
         value: production
       - key: CORS_ORIGIN
+        value: https://hindusthanscoutsandguidestg.onvoroa.com,https://localhost,capacitor://localhost
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CRON_SECRET
         sync: false
       - key: WEBHOOK_SHARED_SECRET
         sync: false
@@ -31,4 +37,20 @@ services:
       - key: GMAIL_ALERT_WEBHOOK_URL
         sync: false
       - key: ADMIN_ALERT_EMAIL
+        sync: false
+
+  - type: cron
+    name: hsg-daily-telemetry-rollup
+    runtime: node
+    plan: free
+    rootDir: backend
+    schedule: "30 18 * * *"
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run job:telemetry-rollup
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false

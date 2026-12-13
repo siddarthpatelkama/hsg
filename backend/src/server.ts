@@ -9,6 +9,12 @@ import {
   getServerTimePayload,
   verifyGeofencePayload,
 } from './geofenceValidator.js';
+import { SlidingWindowRateLimiter } from './rateLimiter.js';
+import {
+  createSupabaseAdminClient,
+  formatMonthlyAdminReportCsv,
+  type SupabaseAdminClient,
+} from './supabaseAdminService.js';
 import type { GeofenceVerifyRequest } from './types.js';
 import {
   handleAlertNotifierWebhook,
@@ -20,23 +26,80 @@ import {
 export interface AppServerOptions {
   corsOrigin?: string;
   webhookSecret?: string;
+  cronSecret?: string;
+  rateLimitMax?: number;
+  rateLimitWindowMs?: number;
+  supabaseAdminClient?: SupabaseAdminClient;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const DEFAULT_PRODUCTION_ORIGINS = [
+  'https://hindusthanscoutsandguidestg.onvoroa.com',
+  'https://localhost',
+  'capacitor://localhost',
+];
+
+function parseAllowedOrigins(rawCorsOrigin: string | undefined): string[] {
+  const cleaned = (rawCorsOrigin ?? '').trim();
+  if (cleaned) {
+    return cleaned
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    return DEFAULT_PRODUCTION_ORIGINS;
+  }
+  return ['*'];
+}
+
+function buildSecurityHeaders(
+  req: IncomingMessage,
+  allowedOrigins: string[]
+): Record<string, string> {
+  const reqOrigin = String(req.headers.origin ?? '').trim();
+  let allowOriginHeader =
+    allowedOrigins[0] ?? 'https://hindusthanscoutsandguidestg.onvoroa.com';
+
+  if (allowedOrigins.includes('*')) {
+    allowOriginHeader = '*';
+  } else if (reqOrigin && allowedOrigins.includes(reqOrigin)) {
+    allowOriginHeader = reqOrigin;
+  }
+
+  return {
+    'Access-Control-Allow-Origin': allowOriginHeader,
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, x-webhook-secret, x-cron-secret',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    Vary: 'Origin',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+  };
+}
 
 function writeJson(
+  req: IncomingMessage,
   res: ServerResponse,
   statusCode: number,
   body: unknown,
-  corsOrigin: string
+  allowedOrigins: string[],
+  extraHeaders: Record<string, string> = {}
 ): void {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': corsOrigin,
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-webhook-secret',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    ...buildSecurityHeaders(req, allowedOrigins),
+    ...extraHeaders,
   });
   res.end(JSON.stringify(body));
+}
+
+function getClientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0]!.trim();
+  }
+  return req.socket?.remoteAddress ?? 'unknown';
 }
 
 async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
@@ -64,28 +127,34 @@ function isValidNumber(v: unknown): v is number {
 }
 
 export function createAppServer(options: AppServerOptions = {}): Server {
-  const corsOrigin = (
-    options.corsOrigin ??
-    process.env.CORS_ORIGIN ??
-    '*'
-  ).trim();
+  const allowedOrigins = parseAllowedOrigins(
+    options.corsOrigin ?? process.env.CORS_ORIGIN
+  );
   const webhookSecret = (
     options.webhookSecret ??
     process.env.WEBHOOK_SHARED_SECRET ??
     ''
   ).trim();
+  const cronSecret = (
+    options.cronSecret ??
+    process.env.CRON_SECRET ??
+    webhookSecret
+  ).trim();
+  const rateLimiter = new SlidingWindowRateLimiter({
+    maxRequests: options.rateLimitMax ?? 120,
+    windowMs: options.rateLimitWindowMs ?? 60_000,
+  });
+  const adminClient =
+    options.supabaseAdminClient ?? createSupabaseAdminClient();
 
   return createServer(async (req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
-    const urlPath = (req.url ?? '/').split('?')[0];
+    const rawUrl = req.url ?? '/';
+    const parsedUrl = new URL(rawUrl, 'http://localhost');
+    const urlPath = parsedUrl.pathname;
 
     if (method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers':
-          'Content-Type, Authorization, x-webhook-secret',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      });
+      res.writeHead(204, buildSecurityHeaders(req, allowedOrigins));
       res.end();
       return;
     }
@@ -93,6 +162,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
     if (method === 'GET' && urlPath === '/health') {
       const time = getServerTimePayload();
       writeJson(
+        req,
         res,
         200,
         {
@@ -101,13 +171,28 @@ export function createAppServer(options: AppServerOptions = {}): Server {
           serverTimeIso: time.serverTimeIso,
           istDate: time.istDate,
         },
-        corsOrigin
+        allowedOrigins
       );
       return;
     }
 
+    if (urlPath.startsWith('/api/')) {
+      const rl = rateLimiter.check(getClientIp(req));
+      if (!rl.allowed) {
+        writeJson(
+          req,
+          res,
+          429,
+          { error: 'Rate limit exceeded. Please retry shortly.' },
+          allowedOrigins,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+        return;
+      }
+    }
+
     if (method === 'GET' && urlPath === '/api/server-time') {
-      writeJson(res, 200, getServerTimePayload(), corsOrigin);
+      writeJson(req, res, 200, getServerTimePayload(), allowedOrigins);
       return;
     }
 
@@ -117,13 +202,14 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         body = await readJsonBody<Partial<GeofenceVerifyRequest>>(req);
       } catch (err) {
         writeJson(
+          req,
           res,
           400,
           {
             error:
               err instanceof Error ? err.message : 'Invalid JSON request body.',
           },
-          corsOrigin
+          allowedOrigins
         );
         return;
       }
@@ -135,13 +221,14 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         !isValidNumber(body.schoolLng)
       ) {
         writeJson(
+          req,
           res,
           400,
           {
             error:
               'Numeric lat, lng, schoolLat, and schoolLng fields are required.',
           },
-          corsOrigin
+          allowedOrigins
         );
         return;
       }
@@ -158,7 +245,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         maxAccuracyMeters: body.maxAccuracyMeters,
       });
 
-      writeJson(res, 200, result, corsOrigin);
+      writeJson(req, res, 200, result, allowedOrigins);
       return;
     }
 
@@ -171,10 +258,11 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         const provided = String(req.headers['x-webhook-secret'] ?? '').trim();
         if (provided !== webhookSecret) {
           writeJson(
+            req,
             res,
             401,
             { ok: false, error: 'Invalid or missing x-webhook-secret header.' },
-            corsOrigin
+            allowedOrigins
           );
           return;
         }
@@ -185,6 +273,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         body = await readJsonBody<Record<string, unknown>>(req);
       } catch (err) {
         writeJson(
+          req,
           res,
           400,
           {
@@ -192,7 +281,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
             error:
               err instanceof Error ? err.message : 'Invalid JSON request body.',
           },
-          corsOrigin
+          allowedOrigins
         );
         return;
       }
@@ -201,18 +290,163 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         const result = await handleSheetsSyncWebhook(
           body as SheetsSyncWebhookPayload
         );
-        writeJson(res, 200, result, corsOrigin);
+        writeJson(req, res, 200, result, allowedOrigins);
         return;
       }
 
       const result = await handleAlertNotifierWebhook(
         body as AlertNotifierWebhookPayload
       );
-      writeJson(res, 200, result, corsOrigin);
+      writeJson(req, res, 200, result, allowedOrigins);
       return;
     }
 
-    writeJson(res, 404, { error: 'Not found' }, corsOrigin);
+    if (method === 'POST' && urlPath === '/api/jobs/telemetry-rollup') {
+      const providedCron = String(
+        req.headers['x-cron-secret'] ?? req.headers['x-webhook-secret'] ?? ''
+      ).trim();
+      const hasValidCronSecret = Boolean(
+        cronSecret && providedCron && providedCron === cronSecret
+      );
+
+      if (!hasValidCronSecret) {
+        const authResult = await adminClient.verifyAdminJwt(
+          req.headers.authorization
+        );
+        if (!authResult.ok) {
+          writeJson(
+            req,
+            res,
+            authResult.statusCode,
+            { ok: false, error: authResult.error },
+            allowedOrigins
+          );
+          return;
+        }
+      }
+
+      let body: { retentionDays?: unknown; targetMonth?: unknown };
+      try {
+        body = await readJsonBody<{
+          retentionDays?: unknown;
+          targetMonth?: unknown;
+        }>(req);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          400,
+          {
+            ok: false,
+            error:
+              err instanceof Error ? err.message : 'Invalid JSON request body.',
+          },
+          allowedOrigins
+        );
+        return;
+      }
+
+      const retentionDays =
+        typeof body.retentionDays === 'number' &&
+        Number.isInteger(body.retentionDays)
+          ? body.retentionDays
+          : undefined;
+      const targetMonth =
+        typeof body.targetMonth === 'string' &&
+        /^\d{4}-\d{2}$/.test(body.targetMonth.trim())
+          ? body.targetMonth.trim()
+          : undefined;
+
+      try {
+        const summary = await adminClient.runTelemetryRollup({
+          retentionDays,
+          targetMonth,
+        });
+        writeJson(req, res, 200, { ok: true, summary }, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Telemetry rollup execution failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (
+      method === 'GET' &&
+      (urlPath === '/api/admin/monthly-summary' ||
+        urlPath === '/api/admin/export-monthly.csv')
+    ) {
+      const authResult = await adminClient.verifyAdminJwt(
+        req.headers.authorization
+      );
+      if (!authResult.ok) {
+        writeJson(
+          req,
+          res,
+          authResult.statusCode,
+          { error: authResult.error },
+          allowedOrigins
+        );
+        return;
+      }
+
+      const monthParam = (
+        parsedUrl.searchParams.get('month') ??
+        getServerTimePayload().istDate.slice(0, 7)
+      ).trim();
+
+      if (!/^\d{4}-\d{2}$/.test(monthParam)) {
+        writeJson(
+          req,
+          res,
+          400,
+          { error: 'Query parameter month must be formatted as YYYY-MM.' },
+          allowedOrigins
+        );
+        return;
+      }
+
+      try {
+        const report = await adminClient.fetchMonthlyAdminReport(monthParam);
+        if (urlPath === '/api/admin/export-monthly.csv') {
+          const csv = formatMonthlyAdminReportCsv(report);
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="hsg-telangana-monthly-report-${monthParam}.csv"`,
+            ...buildSecurityHeaders(req, allowedOrigins),
+          });
+          res.end(csv);
+          return;
+        }
+        writeJson(req, res, 200, report, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Failed to generate monthly admin report.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    writeJson(req, res, 404, { error: 'Not found' }, allowedOrigins);
   });
 }
 

@@ -437,6 +437,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       resolve(migDir, '008_checkout_attendance_type_and_cutoff.sql'),
       'utf8'
     );
+    const sql9 = readFileSync(
+      resolve(migDir, '009_telemetry_summaries_and_retention.sql'),
+      'utf8'
+    );
 
     expect(sql1).toContain('public.is_admin()');
     for (const role of [
@@ -465,6 +469,12 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql8).toContain('CREATE OR REPLACE FUNCTION public.submit_attendance_action');
     expect(sql8).toContain("p_attendance_type = 'full_day'");
     expect(sql8).toContain('attendance_type = p_attendance_type');
+    expect(sql9).toContain('daily_telemetry_summaries');
+    expect(sql9).toContain('monthly_employee_summaries');
+    expect(sql9).toContain('telemetry_retention_days');
+    expect(sql9).toContain('CREATE OR REPLACE FUNCTION public.rollup_and_prune_telemetry');
+    expect(sql9).toContain('DELETE FROM public.telemetry_events');
+    expect(sql9).not.toMatch(/DELETE FROM public\.cheat_alerts/i);
   });
 
   it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {
@@ -511,9 +521,52 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(cfg.working_days_mode).toBe('mon_sat');
     expect(cfg.min_full_day_shift_minutes).toBe(30);
     expect(cfg.max_gps_accuracy_meters).toBe(150);
+    expect(cfg.telemetry_retention_days).toBe(30);
 
     await expect(
       client.updateAppConfig({ checkin_cutoff_ist: '09:15' })
     ).rejects.toThrow(/007_settings_attendance_and_geofence\.sql/i);
+  });
+
+  it('invokes telemetry rollup RPC cleanly and surfaces 009 guidance if missing', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+
+    const rpcSpy = vi
+      .spyOn(supa, 'rpc')
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          retention_days: 15,
+          cutoff_date: '2026-11-28',
+          target_month: '2026-12',
+          daily_rows_upserted: 5,
+          monthly_rows_upserted: 3,
+          deleted_telemetry_rows: 42,
+          remaining_telemetry_rows: 10,
+        },
+        error: null,
+      } as never)
+      .mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: 'PGRST202',
+          message: 'Could not find function public.rollup_and_prune_telemetry',
+        },
+      } as never);
+
+    const res = await client.runTelemetryRollup({ retentionDays: 15 });
+    expect(res.deleted_telemetry_rows).toBe(42);
+    expect(rpcSpy).toHaveBeenCalledWith('rollup_and_prune_telemetry', {
+      p_retention_days: 15,
+      p_target_month: null,
+    });
+
+    await expect(client.runTelemetryRollup()).rejects.toThrow(
+      /009_telemetry_summaries_and_retention\.sql/i
+    );
   });
 });

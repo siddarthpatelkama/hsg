@@ -9,6 +9,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
+    "job:telemetry-rollup": "node dist/jobs/telemetryRollupJob.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

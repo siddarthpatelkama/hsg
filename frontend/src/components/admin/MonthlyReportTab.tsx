@@ -10,8 +10,10 @@ import {
 } from 'lucide-react';
 import type {
   AttendanceRecord,
+  DailyTelemetrySummary,
   Employee,
   Holiday,
+  MonthlyEmployeeSummary,
   TelemetryEvent,
   WorkingDaysMode,
 } from '../../types/domain';
@@ -28,6 +30,8 @@ export interface MonthlyReportTabProps {
   records: AttendanceRecord[];
   holidays: Holiday[];
   telemetryEvents: TelemetryEvent[];
+  dailyTelemetrySummaries?: DailyTelemetrySummary[];
+  monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
   workingDaysMode?: WorkingDaysMode;
   selectedMonth?: string;
   onSelectedMonthChange?: (month: string) => void;
@@ -43,6 +47,8 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   records,
   holidays,
   telemetryEvents,
+  dailyTelemetrySummaries = [],
+  monthlyEmployeeSummaries = [],
   workingDaysMode = 'mon_sat',
   selectedMonth: controlledMonth,
   onSelectedMonthChange,
@@ -92,6 +98,8 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         records,
         holidays,
         telemetryEvents,
+        dailyTelemetrySummaries,
+        monthlyEmployeeSummaries,
         workingDaysMode,
       }),
     [
@@ -101,6 +109,8 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       records,
       holidays,
       telemetryEvents,
+      dailyTelemetrySummaries,
+      monthlyEmployeeSummaries,
       workingDaysMode,
     ]
   );

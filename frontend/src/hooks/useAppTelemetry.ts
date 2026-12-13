@@ -23,18 +23,37 @@ export interface UseAppTelemetryResult {
   ) => Promise<void>;
 }
 
+function approxDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const dLat = (lat2 - lat1) * 111_139;
+  const dLng = (lng2 - lng1) * 111_139 * Math.cos((lat1 * Math.PI) / 180);
+  return Math.hypot(dLat, dLng);
+}
+
 export function useAppTelemetry(
   session: AuthSession | null
 ): UseAppTelemetryResult {
   const sessionIdRef = useRef<string>(createSessionId());
   const activeUserKeyRef = useRef<string | null>(null);
   const closeLoggedRef = useRef<boolean>(false);
+  const lastEventSentAtRef = useRef<Map<string, number>>(new Map());
+  const lastGpsSnapshotRef = useRef<{
+    lat: number | null;
+    lng: number | null;
+    status: string;
+  } | null>(null);
 
   const sessionKey = session ? `${session.mode}:${session.userId}` : null;
   if (sessionKey !== activeUserKeyRef.current) {
     activeUserKeyRef.current = sessionKey;
     sessionIdRef.current = createSessionId();
     closeLoggedRef.current = false;
+    lastEventSentAtRef.current.clear();
+    lastGpsSnapshotRef.current = null;
   }
 
   const trackEvent = useCallback(
@@ -48,6 +67,44 @@ export function useAppTelemetry(
       }
     ) => {
       if (!session) return;
+
+      const nowMs = Date.now();
+      const prevAt = lastEventSentAtRef.current.get(eventType) ?? 0;
+
+      // Coalesce rapid repeated lifecycle toggles (within 3s) cleanly
+      if (
+        (eventType === 'app_background' || eventType === 'app_resume') &&
+        nowMs - prevAt < 3000
+      ) {
+        return;
+      }
+
+      // Coalesce noisy identical GPS pings within 8s unless status or location shifted materially (> 20m)
+      if (eventType === 'gps_acquire') {
+        const nextStatus = String(metadata?.status ?? 'ok');
+        const nextLat = coords?.lat ?? null;
+        const nextLng = coords?.lng ?? null;
+        const prevGps = lastGpsSnapshotRef.current;
+
+        if (nowMs - prevAt < 8000 && prevGps && prevGps.status === nextStatus) {
+          const movedEnough =
+            nextLat !== null &&
+            nextLng !== null &&
+            prevGps.lat !== null &&
+            prevGps.lng !== null &&
+            approxDistanceMeters(prevGps.lat, prevGps.lng, nextLat, nextLng) > 20;
+          if (!movedEnough) {
+            return;
+          }
+        }
+        lastGpsSnapshotRef.current = {
+          lat: nextLat,
+          lng: nextLng,
+          status: nextStatus,
+        };
+      }
+
+      lastEventSentAtRef.current.set(eventType, nowMs);
 
       try {
         await dataClient.recordTelemetry({

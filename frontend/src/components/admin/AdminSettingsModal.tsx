@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Clock,
+  Database,
   Loader2,
   MailPlus,
   MapPin,
@@ -14,12 +15,13 @@ import type {
   AdminEmail,
   AppConfig,
   OnboardingMode,
+  TelemetryRollupResult,
   WorkingDaysMode,
 } from '../../types/domain';
 import { formatIstDateTime } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
 
-type SettingsSection = 'attendance' | 'geofence' | 'access';
+type SettingsSection = 'attendance' | 'geofence' | 'storage' | 'access';
 
 export interface AdminSettingsModalProps {
   isOpen: boolean;
@@ -38,9 +40,11 @@ export interface AdminSettingsModalProps {
         | 'working_days_mode'
         | 'min_full_day_shift_minutes'
         | 'max_gps_accuracy_meters'
+        | 'telemetry_retention_days'
       >
     >
   ) => Promise<void>;
+  onRunTelemetryRollup?: (retentionDays?: 15 | 30) => Promise<TelemetryRollupResult | void>;
   onAddAdminEmail: (email: string) => Promise<void>;
   onDeleteAdminEmail: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -54,6 +58,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   appConfig,
   adminEmails,
   onUpdateAppConfig,
+  onRunTelemetryRollup,
   onAddAdminEmail,
   onDeleteAdminEmail,
   onRefresh,
@@ -86,7 +91,13 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     appConfig.allow_field_profile_edit
   );
 
-  // Section 3: Admin Access
+  // Section 3: Telemetry & Storage Retention
+  const [telemetryRetentionDays, setTelemetryRetentionDays] = useState<15 | 30>(
+    appConfig.telemetry_retention_days === 15 ? 15 : 30
+  );
+  const [pruningNow, setPruningNow] = useState(false);
+
+  // Section 4: Admin Access
   const [newEmail, setNewEmail] = useState('');
   const [adding, setAdding] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -104,6 +115,9 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     setDefaultRadiusMeters(appConfig.default_geofence_radius_m ?? 200);
     setOnboardingMode(appConfig.onboarding_mode);
     setAllowFieldEdit(appConfig.allow_field_profile_edit);
+    setTelemetryRetentionDays(
+      appConfig.telemetry_retention_days === 15 ? 15 : 30
+    );
   }, [appConfig, isOpen]);
 
   useEffect(() => {
@@ -196,6 +210,52 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     }
   };
 
+  const handleSaveStorageSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSavingConfig(true);
+    try {
+      await onUpdateAppConfig({
+        telemetry_retention_days: telemetryRetentionDays,
+      });
+      setSuccessMsg(
+        `Telemetry retention policy set to ${telemetryRetentionDays} days. Alerts and attendance records remain permanent.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Failed to save telemetry retention policy.'
+      );
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleRunPruneNow = async () => {
+    if (!onRunTelemetryRollup || pruningNow) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPruningNow(true);
+    try {
+      const res = await onRunTelemetryRollup(telemetryRetentionDays);
+      if (res && typeof res === 'object' && 'deleted_telemetry_rows' in res) {
+        setSuccessMsg(
+          `Summarized ${res.daily_rows_upserted} daily / ${res.monthly_rows_upserted} monthly rows and deleted ${res.deleted_telemetry_rows} expired trace(s) older than ${res.retention_days} days.`
+        );
+      } else {
+        setSuccessMsg('Telemetry summaries updated and expired traces pruned.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Telemetry summarization failed.'
+      );
+    } finally {
+      setPruningNow(false);
+    }
+  };
+
   const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newEmail.trim().toLowerCase();
@@ -269,6 +329,12 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
       icon: <MapPin className="h-4 w-4 shrink-0" />,
     },
     {
+      id: 'storage',
+      group: 'SETTINGS',
+      label: 'Telemetry & Storage',
+      icon: <Database className="h-4 w-4 shrink-0" />,
+    },
+    {
       id: 'access',
       group: 'ACCESS',
       label: 'Admin Access',
@@ -281,7 +347,9 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
       ? 'Attendance & Schedule'
       : section === 'geofence'
         ? 'GPS & Geofence'
-        : 'Admin Access';
+        : section === 'storage'
+          ? 'Telemetry & Storage'
+          : 'Admin Access';
 
   return (
     <div
@@ -679,6 +747,74 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     )}
                     {savingConfig ? 'Saving...' : 'Save GPS & Geofence'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {section === 'storage' && (
+              <form
+                onSubmit={(e) => void handleSaveStorageSettings(e)}
+                className="space-y-4"
+              >
+                <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white">
+                  <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                    <div className="space-y-0.5 pr-4">
+                      <label
+                        htmlFor="setting-telemetry-retention"
+                        className="block text-sm font-semibold text-[#0F172A]"
+                      >
+                        Raw Telemetry Retention Window
+                      </label>
+                      <p className="text-xs text-slate-500">
+                        Keep every pin-to-pin telemetry trace for 15 or 30 days. Daily and monthly summaries are compacted before older traces are deleted; cheat alerts and attendance records are never deleted.
+                      </p>
+                    </div>
+                    <select
+                      id="setting-telemetry-retention"
+                      value={telemetryRetentionDays}
+                      onChange={(e) =>
+                        setTelemetryRetentionDays(
+                          Number(e.target.value) === 15 ? 15 : 30
+                        )
+                      }
+                      className="w-full shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none sm:w-48"
+                    >
+                      <option value={30}>30 Days (Full Month)</option>
+                      <option value={15}>15 Days (Compact Storage)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {onRunTelemetryRollup ? (
+                    <button
+                      type="button"
+                      data-testid="settings-prune-now-btn"
+                      onClick={() => void handleRunPruneNow()}
+                      disabled={pruningNow || savingConfig}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${pruningNow ? 'animate-spin' : ''}`}
+                      />
+                      {pruningNow
+                        ? 'Summarizing...'
+                        : 'Summarize & Prune Now'}
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white hover:bg-[#133560] disabled:opacity-60"
+                  >
+                    {savingConfig && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    {savingConfig ? 'Saving...' : 'Save Retention Policy'}
                   </button>
                 </div>
               </form>
