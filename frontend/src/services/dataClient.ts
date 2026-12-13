@@ -2,6 +2,7 @@ import type { Session } from '@supabase/supabase-js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import type {
+  AdminEmail,
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
@@ -873,6 +874,58 @@ export const dataClient = {
     const { error } = await client.from('holidays').delete().eq('id', id);
     if (error) {
       throw toError(error);
+    }
+  },
+
+  async listAdminEmails(): Promise<AdminEmail[]> {
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('admin_emails')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (error) {
+      throw toError(error, 'Failed to load authorized admin emails.');
+    }
+    return (data ?? []) as AdminEmail[];
+  },
+
+  async addAdminEmail(rawEmail: string): Promise<AdminEmail> {
+    const normalized = rawEmail.trim().toLowerCase();
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      throw new Error('Please enter a valid Gmail or email address.');
+    }
+
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('admin_emails')
+      .insert({ email: normalized })
+      .select('*')
+      .single();
+
+    if (error) {
+      if (error.code === '23505') {
+        throw new Error(`${normalized} is already an authorized admin.`);
+      }
+      throw toError(error, 'Failed to add admin email.');
+    }
+    return data as AdminEmail;
+  },
+
+  async deleteAdminEmail(id: string): Promise<void> {
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('admin_emails')
+      .delete()
+      .eq('id', id)
+      .select('id');
+
+    if (error) {
+      throw toError(error, 'Failed to delete admin email.');
+    }
+    if (!data || data.length === 0) {
+      throw new Error(
+        'Admin email could not be deleted. Confirm your account has Admin RLS permission or refresh the list.'
+      );
     }
   },
 };

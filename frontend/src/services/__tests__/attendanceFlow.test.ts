@@ -217,4 +217,61 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       'schools',
     ]);
   });
+
+  it('validates, adds, handles duplicate 23505, and deletes admin emails cleanly', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+
+    await expect(client.addAdminEmail('not-an-email')).rejects.toThrow(
+      /valid Gmail or email/i
+    );
+
+    vi.spyOn(supa, 'from').mockImplementation(() => ({
+      insert: (row: { email: string }) => ({
+        select: () => ({
+          single: async () => ({
+            data: {
+              id: 'adm-1',
+              email: row.email,
+              created_at: '2026-12-13T00:00:00Z',
+            },
+            error: null,
+          }),
+        }),
+      }),
+    }) as never);
+
+    const added = await client.addAdminEmail('  NewAdmin@Gmail.com ');
+    expect(added.email).toBe('newadmin@gmail.com');
+
+    vi.spyOn(supa, 'from').mockImplementation(() => ({
+      insert: () => ({
+        select: () => ({
+          single: async () => ({
+            data: null,
+            error: { code: '23505', message: 'duplicate key value' },
+          }),
+        }),
+      }),
+    }) as never);
+
+    await expect(client.addAdminEmail('newadmin@gmail.com')).rejects.toThrow(
+      /already an authorized admin/i
+    );
+
+    vi.spyOn(supa, 'from').mockImplementation(() => ({
+      delete: () => ({
+        eq: () => ({
+          select: async () => ({ data: [], error: null }),
+        }),
+      }),
+    }) as never);
+
+    await expect(client.deleteAdminEmail('adm-1')).rejects.toThrow(
+      /Admin email could not be deleted/i
+    );
+  });
 });

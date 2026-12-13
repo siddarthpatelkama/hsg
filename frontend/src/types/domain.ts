@@ -141,6 +141,12 @@ export interface CheatAlert {
   created_at: string;
 }
 
+export interface AdminEmail {
+  id: string;
+  email: string;
+  created_at: string;
+}
+
 export interface AppConfig {
   id: string;
   admin_email: string;

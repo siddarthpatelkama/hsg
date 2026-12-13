@@ -5,9 +5,11 @@ import {
   CalendarDays,
   ClipboardList,
   LayoutDashboard,
+  Settings,
   Users,
 } from 'lucide-react';
 import type {
+  AdminEmail,
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
@@ -21,6 +23,7 @@ import type {
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
+import { AdminSettingsModal } from '../../components/admin/AdminSettingsModal';
 import { AttendanceRegisterTab } from '../../components/admin/AttendanceRegisterTab';
 import { MonthlyReportTab } from '../../components/admin/MonthlyReportTab';
 import { ProfileMetricsTab } from '../../components/admin/ProfileMetricsTab';
@@ -59,20 +62,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [alerts, setAlerts] = useState<CheatAlert[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [telemetryEvents, setTelemetryEvents] = useState<TelemetryEvent[]>([]);
+  const [adminEmails, setAdminEmails] = useState<AdminEmail[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [empList, schList, recList, alertList, holList, telList] =
-        await Promise.all([
-          dataClient.listEmployees(),
-          dataClient.listSchools(true),
-          dataClient.listAttendanceRecords(),
-          dataClient.listCheatAlerts(),
-          dataClient.listHolidays(),
-          dataClient.listTelemetryEvents(),
-        ]);
+      const [
+        empList,
+        schList,
+        recList,
+        alertList,
+        holList,
+        telList,
+        adminList,
+      ] = await Promise.all([
+        dataClient.listEmployees(),
+        dataClient.listSchools(true),
+        dataClient.listAttendanceRecords(),
+        dataClient.listCheatAlerts(),
+        dataClient.listHolidays(),
+        dataClient.listTelemetryEvents(),
+        dataClient.listAdminEmails(),
+      ]);
 
       setEmployees(empList);
       setSchools(schList);
@@ -80,6 +93,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setAlerts(alertList);
       setHolidays(holList);
       setTelemetryEvents(telList);
+      setAdminEmails(adminList);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -213,6 +227,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     await loadAllAdminData();
   };
 
+  const handleAddAdminEmail = async (email: string) => {
+    await dataClient.addAdminEmail(email);
+    const updated = await dataClient.listAdminEmails();
+    setAdminEmails(updated);
+  };
+
+  const handleDeleteAdminEmail = async (id: string) => {
+    const target = adminEmails.find((a) => a.id === id);
+    if (
+      target &&
+      target.email.trim().toLowerCase() === session.email.trim().toLowerCase()
+    ) {
+      throw new Error(
+        'You cannot delete your own currently signed-in admin email.'
+      );
+    }
+    if (adminEmails.length <= 1) {
+      throw new Error(
+        'At least one State HQ Admin email must remain authorized.'
+      );
+    }
+    await dataClient.deleteAdminEmail(id);
+    const updated = await dataClient.listAdminEmails();
+    setAdminEmails(updated);
+  };
+
   const tabs: Array<{
     id: AdminTabId;
     label: string;
@@ -261,6 +301,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           subtitle="State Headquarters — Admin Command Portal"
           badgeText="State HQ Admin"
           onSignOut={onSignOut}
+          rightSlot={
+            <button
+              type="button"
+              data-testid="admin-settings-button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Settings
+            </button>
+          }
         />
 
         {/* 6-Tab Institutional Navigation */}
@@ -382,6 +433,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           />
         )}
       </main>
+
+      <AdminSettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        currentUserEmail={session.email}
+        adminEmails={adminEmails}
+        onAddAdminEmail={handleAddAdminEmail}
+        onDeleteAdminEmail={handleDeleteAdminEmail}
+        onRefresh={loadAllAdminData}
+        loading={loading}
+      />
     </div>
   );
 };
