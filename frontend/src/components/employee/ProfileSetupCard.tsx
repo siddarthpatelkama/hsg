@@ -40,6 +40,9 @@ export const ProfileSetupCard: React.FC<ProfileSetupCardProps> = ({
   const [assignedSchoolId, setAssignedSchoolId] = useState(
     employee?.assigned_school_id ?? schools[0]?.id ?? ''
   );
+  const [dpdpConsentAccepted, setDpdpConsentAccepted] = useState(
+    Boolean(employee?.dpdp_consent_at) || isEditMode
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -67,15 +70,26 @@ export const ProfileSetupCard: React.FC<ProfileSetupCardProps> = ({
       setError('Please select your assigned school / unit.');
       return;
     }
+    if (!isEditMode && !dpdpConsentAccepted) {
+      setError(
+        'Please acknowledge the DPDP Act 2023 attendance data notice to complete setup.'
+      );
+      return;
+    }
 
     setSaving(true);
     try {
-      const updated = await dataClient.upsertMyEmployeeProfile({
+      let updated = await dataClient.upsertMyEmployeeProfile({
         full_name: fullName.trim(),
         hsg_id: hsgId.trim().toUpperCase(),
         designation,
         assigned_school_id: assignedSchoolId,
       });
+      if (!isEditMode && dpdpConsentAccepted && !updated.dpdp_consent_at) {
+        updated = await dataClient.recordMyDpdpConsent('dpdp-2023-v1').catch(
+          () => updated
+        );
+      }
       setSavedSuccess(true);
       await onSaved(updated);
     } catch (err) {
@@ -238,6 +252,28 @@ export const ProfileSetupCard: React.FC<ProfileSetupCardProps> = ({
             </p>
           )}
         </div>
+
+        {!isEditMode && (
+          <label className="flex items-start gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs leading-relaxed text-slate-700">
+            <input
+              type="checkbox"
+              data-testid="profile-dpdp-consent-checkbox"
+              checked={dpdpConsentAccepted}
+              onChange={(e) => setDpdpConsentAccepted(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B2545]"
+            />
+            <span>
+              I consent to HSG Telangana processing my Google identity, live GPS
+              geofence check, and live camera selfie strictly for{' '}
+              <strong>employment/volunteer duty verification</strong> under India&apos;s{' '}
+              <strong>DPDP Act 2023</strong> (selfies purge on a shorter schedule than attendance logs; grievance contact:{' '}
+              <span className="font-semibold text-[#0B2545]">
+                hindustanscoutsandguidestg@gmail.com
+              </span>
+              ).
+            </span>
+          </label>
+        )}
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#E2E8F0] pt-4">
           {onCancel && (

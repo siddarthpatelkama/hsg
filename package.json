@@ -10,6 +10,8 @@
     "typecheck": "npm --prefix frontend run typecheck && npm --prefix backend run typecheck",
     "test": "npm --prefix frontend run test && npm --prefix backend run test",
     "build": "npm --prefix frontend run build && npm --prefix backend run build",
-    "cap:sync": "npm --prefix frontend run cap:sync"
+    "cap:sync": "npm --prefix frontend run cap:sync",
+    "version:sync": "node scripts/sync-version.mjs",
+    "version:check": "node scripts/sync-version.mjs --check"
   }
 }

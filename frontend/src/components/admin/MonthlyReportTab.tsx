@@ -23,10 +23,12 @@ import {
   type WorkingDayOverride,
   type WorkingDaysMode,
 } from '../../types/domain';
+import { buildMonthlyReportXlsxBytes } from '../../services/excelExport';
 import {
   computeMonthlyWorkingDays,
   computeStaffLeaderboard,
   exportMonthlyReportCsv,
+  formatIstDateTime,
   getIstDateString,
 } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
@@ -51,6 +53,7 @@ export interface MonthlyReportTabProps {
   }) => Promise<unknown>;
   onSeedAnnualHolidays?: (year: number) => Promise<unknown>;
   onRemoveHoliday: (id: string) => Promise<void>;
+  adminEmail?: string;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -71,6 +74,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   onAddHolidayRange,
   onSeedAnnualHolidays,
   onRemoveHoliday,
+  adminEmail = 'State HQ Admin',
   onRefresh,
   loading = false,
 }) => {
@@ -225,6 +229,29 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportMonthlyXlsx = () => {
+    const bytes = buildMonthlyReportXlsxBytes({
+      summaries,
+      holidays,
+      workingDayOverrides,
+      year,
+      month1To12,
+      workingDaysMode,
+      generatedBy: adminEmail,
+    });
+    const blob = new Blob([bytes.buffer as ArrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hsg-telangana-monthly-report-${selectedMonth}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-5">
       <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -275,11 +302,21 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
 
           <button
             type="button"
-            onClick={handleExportMonthlyCsv}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-hsg-green px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-hsg-green/90"
+            data-testid="export-monthly-xlsx-btn"
+            onClick={handleExportMonthlyXlsx}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D]"
           >
             <Download className="h-3.5 w-3.5" />
-            Export Monthly CSV
+            Export Excel (.xlsx)
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportMonthlyCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#15803D] bg-white px-3 py-2 text-xs font-semibold text-[#15803D] hover:bg-emerald-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            CSV
           </button>
 
           <button
@@ -615,22 +652,28 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       </div>
 
       {/* Print-only Institutional Signatory Block */}
-      <div className="print-only mt-8 grid grid-cols-2 gap-8 border-t border-slate-300 pt-6 text-xs text-slate-700">
-        <div>
-          <p className="font-semibold text-slate-900">
-            Prepared By: District / State HQ Attendance Coordinator
-          </p>
-          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
-            Signature &amp; Date (IST)
-          </p>
-        </div>
-        <div>
-          <p className="font-semibold text-slate-900">
-            Approved By: State Organizing Commissioner / State Secretary
-          </p>
-          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
-            Official Seal &amp; Signature — HSG Telangana
-          </p>
+      <div className="print-only mt-8 space-y-4 border-t border-slate-300 pt-4 text-xs text-slate-700">
+        <p className="text-[11px] font-semibold text-slate-600">
+          Generated at {formatIstDateTime(new Date().toISOString())} IST · Signed by{' '}
+          {adminEmail}
+        </p>
+        <div className="grid grid-cols-2 gap-8 pt-2">
+          <div>
+            <p className="font-semibold text-slate-900">
+              Prepared By: District / State HQ Attendance Coordinator
+            </p>
+            <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+              Signature &amp; Date (IST)
+            </p>
+          </div>
+          <div>
+            <p className="font-semibold text-slate-900">
+              Approved By: State Organizing Commissioner / State Secretary
+            </p>
+            <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+              Official Seal &amp; Signature — HSG Telangana
+            </p>
+          </div>
         </div>
       </div>
     </div>

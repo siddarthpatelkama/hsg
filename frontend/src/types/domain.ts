@@ -67,6 +67,8 @@ export interface Employee {
   assigned_school_id: string | null;
   approval_status: ApprovalStatus;
   profile_locked: boolean;
+  dpdp_consent_at?: string | null;
+  dpdp_consent_version?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -160,9 +162,52 @@ export interface AppConfig {
   max_gps_accuracy_meters?: number;
   enforce_assigned_school?: boolean;
   telemetry_retention_days?: 15 | 30;
-  selfie_retention_days?: 90 | 180 | 365;
+  selfie_retention_days?: 30 | 60 | 90 | 180 | 365;
   nightly_digest_enabled?: boolean;
   updated_at: string;
+}
+
+export type AuditActionType =
+  | 'staff_approved'
+  | 'staff_suspended'
+  | 'staff_updated'
+  | 'staff_pre_registered'
+  | 'school_created'
+  | 'school_pin_changed'
+  | 'school_updated'
+  | 'school_force_deleted'
+  | 'alert_resolved'
+  | 'holiday_added'
+  | 'holiday_removed'
+  | 'working_override_changed'
+  | 'config_updated'
+  | 'admin_email_added'
+  | 'admin_email_removed'
+  | 'selfie_cleanup_run'
+  | 'telemetry_rollup_run';
+
+export interface AdminAuditLog {
+  id: string;
+  created_at: string;
+  actor_user_id: string | null;
+  actor_email: string;
+  action_type: AuditActionType | string;
+  target_table: string;
+  target_id: string | null;
+  target_label: string;
+  summary: string;
+  before_state: Record<string, unknown> | null;
+  after_state: Record<string, unknown> | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface AuditMirrorResult {
+  ok: boolean;
+  scanned: number;
+  mirrored: number;
+  failed: number;
+  skipped: number;
+  provider: 'firestore' | 'webhook' | 'none';
 }
 
 export interface Holiday {

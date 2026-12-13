@@ -1,0 +1,65 @@
+name: CI — Typecheck, Unit Tests, E2E Smoke & SQL Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  version-and-schema-check:
+    name: Version Sync & SQL Schema Assertions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify single-source version alignment
+        run: node scripts/sync-version.mjs --check
+      - name: Verify SQL migrations and punch RPC test cases exist
+        run: |
+          test -f backend/supabase/migrations/015_immutable_audit_log_and_dpdp.sql
+          test -f backend/supabase/tests/punch_rpc_test.sql
+          grep -q "submit_attendance_action" backend/supabase/tests/punch_rpc_test.sql
+          grep -q "force_delete_school_cascade" backend/supabase/migrations/015_immutable_audit_log_and_dpdp.sql
+
+  backend-ci:
+    name: Backend Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  frontend-ci:
+    name: Frontend Typecheck, Tests, Build & Playwright Smoke
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium --with-deps
+      - name: Run Playwright Smoke Tests
+        run: npm run test:e2e

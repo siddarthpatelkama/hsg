@@ -1,0 +1,449 @@
+import { test, expect, type Page } from '@playwright/test';
+
+const SUPABASE_URL = 'https://e2e-mock.supabase.co';
+const AUTH_STORAGE_KEY = 'sb-e2e-mock-auth-token';
+
+function getTodayIstDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+interface MockScenarioOptions {
+  role: 'admin' | 'approved_staff' | 'pending_staff';
+  fullName?: string;
+  email?: string;
+  dpdpConsentAt?: string | null;
+  workingDayOverrideToday?: boolean;
+}
+
+async function setupMockSessionAndRoutes(
+  page: Page,
+  opts: MockScenarioOptions
+): Promise<{
+  submittedActions: Array<Record<string, unknown>>;
+  consentCalls: number[];
+}> {
+  const userId =
+    opts.role === 'admin'
+      ? '00000000-0000-0000-0000-000000000001'
+      : opts.role === 'pending_staff'
+        ? '00000000-0000-0000-0000-000000000002'
+        : '00000000-0000-0000-0000-000000000003';
+  const email =
+    opts.email ??
+    (opts.role === 'admin'
+      ? 'hsg.admin@telangana.gov.in'
+      : opts.role === 'pending_staff'
+        ? 'pending.staff@example.com'
+        : 'approved.scout@example.com');
+  const fullName =
+    opts.fullName ??
+    (opts.role === 'admin'
+      ? 'State HQ Administrator'
+      : opts.role === 'pending_staff'
+        ? 'Pending Guide Captain'
+        : 'R. Sai');
+
+  const todayIst = getTodayIstDate();
+  const schoolRow = {
+    id: 'sch-e2e-1',
+    name: 'Sage School Medipalli',
+    district: 'Medchal-Malkajgiri',
+    address: 'Medipally, Peerzadiguda',
+    latitude: 17.4071,
+    longitude: 78.6042,
+    geofence_radius_meters: 200,
+    is_active: true,
+    created_at: '2026-01-01T00:00:00Z',
+  };
+
+  let currentEmployee =
+    opts.role === 'admin'
+      ? null
+      : {
+          id: 'emp-e2e-1',
+          auth_user_id: userId,
+          email,
+          full_name: fullName,
+          hsg_id: opts.role === 'pending_staff' ? 'HSG/TS/9002/2026' : 'HSG/TS/9001/2026',
+          designation: 'Scout Master',
+          assigned_school_id: schoolRow.id,
+          approval_status: opts.role === 'pending_staff' ? 'pending' : 'approved',
+          profile_locked: true,
+          dpdp_consent_at: opts.dpdpConsentAt !== undefined ? opts.dpdpConsentAt : null,
+          dpdp_consent_version: '2026-12-v1',
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        };
+
+  let todayAttendance: Record<string, unknown> | null = null;
+  const submittedActions: Array<Record<string, unknown>> = [];
+  const consentCalls: number[] = [];
+
+  await page.addInitScript(
+    ({ key, uid, userEmail, name }) => {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          access_token: 'e2e-mock-access-token',
+          token_type: 'bearer',
+          expires_in: 3600,
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          refresh_token: 'e2e-mock-refresh-token',
+          user: {
+            id: uid,
+            aud: 'authenticated',
+            role: 'authenticated',
+            email: userEmail,
+            user_metadata: { full_name: name },
+          },
+        })
+      );
+    },
+    {
+      key: AUTH_STORAGE_KEY,
+      uid: userId,
+      userEmail: email,
+      name: fullName,
+    }
+  );
+
+  await page.route(`${SUPABASE_URL}/**`, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const pathname = url.pathname;
+    const acceptHeader = req.headers()['accept'] ?? '';
+    const wantsSingleObject = acceptHeader.includes('application/vnd.pgrst.object+json');
+
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      });
+
+    if (pathname === '/auth/v1/user') {
+      return json({
+        id: userId,
+        aud: 'authenticated',
+        role: 'authenticated',
+        email,
+        user_metadata: { full_name: fullName },
+      });
+    }
+
+    if (pathname === '/rest/v1/rpc/is_admin') {
+      return json(opts.role === 'admin');
+    }
+
+    if (pathname === '/rest/v1/admin_emails') {
+      const rows = [
+        {
+          id: 'adm-1',
+          email: 'hsg.admin@telangana.gov.in',
+          added_by: 'system',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ];
+      if (opts.role !== 'admin') {
+        return json(wantsSingleObject ? { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } : [], wantsSingleObject ? 406 : 200);
+      }
+      return json(wantsSingleObject ? rows[0] : rows);
+    }
+
+    if (pathname === '/rest/v1/app_config') {
+      const cfg = {
+        id: 'cfg-1',
+        admin_email: 'hsg.admin@telangana.gov.in',
+        onboarding_mode: 'approval_required',
+        allow_field_profile_edit: false,
+        default_geofence_radius_m: 200,
+        checkin_cutoff_ist: '09:30',
+        full_day_checkout_after_ist: '15:30',
+        working_days_mode: 'mon_sat',
+        max_gps_accuracy_meters: 150,
+        enforce_assigned_school: true,
+        telemetry_retention_days: 30,
+        selfie_retention_days: 90,
+        nightly_digest_enabled: false,
+        updated_at: '2026-12-01T00:00:00Z',
+      };
+      return json(wantsSingleObject ? cfg : [cfg]);
+    }
+
+    if (pathname === '/rest/v1/rpc/get_or_link_my_employee') {
+      return json(currentEmployee);
+    }
+
+    if (pathname === '/rest/v1/rpc/record_my_dpdp_consent') {
+      consentCalls.push(Date.now());
+      if (currentEmployee) {
+        currentEmployee = {
+          ...currentEmployee,
+          dpdp_consent_at: new Date().toISOString(),
+          dpdp_consent_version: '2026-12-v1',
+        };
+      }
+      return json(currentEmployee);
+    }
+
+    if (pathname === '/rest/v1/schools') {
+      return json([schoolRow]);
+    }
+
+    if (pathname === '/rest/v1/employees') {
+      return json(currentEmployee ? [currentEmployee] : [
+        {
+          id: 'emp-e2e-99',
+          auth_user_id: '00000000-0000-0000-0000-000000000099',
+          email: 'staff@example.com',
+          full_name: 'Sri Venkata Subrahmanyeshwara Rao Nadendla',
+          hsg_id: 'HSG/TS/0001/2026',
+          designation: 'Scout Master',
+          assigned_school_id: schoolRow.id,
+          approval_status: 'approved',
+          profile_locked: true,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ]);
+    }
+
+    if (pathname === '/rest/v1/holidays') {
+      return json([]);
+    }
+
+    if (pathname === '/rest/v1/working_day_overrides') {
+      return json(
+        opts.workingDayOverrideToday !== false
+          ? [
+              {
+                id: 'wdo-today',
+                override_date: todayIst,
+                reason: 'State HQ E2E Active Day',
+                created_by: 'hsg.admin@telangana.gov.in',
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ]
+          : []
+      );
+    }
+
+    if (pathname === '/rest/v1/attendance_records') {
+      const rows = todayAttendance ? [todayAttendance] : [];
+      if (wantsSingleObject) {
+        return json(rows[0] ?? null);
+      }
+      return json(rows);
+    }
+
+    if (pathname === '/rest/v1/rpc/get_employee_attendance_standing') {
+      return json({
+        available: true,
+        month: todayIst.slice(0, 7),
+        scope_mode: 'designation',
+        scope_label: 'Scout Master',
+        designation: 'Scout Master',
+        rank: 1,
+        total_peers: 3,
+        working_days_in_scope: 10,
+        days_worked: todayAttendance ? 1 : 0,
+        full_days: todayAttendance ? 1 : 0,
+        half_days: 0,
+        attendance_pct: todayAttendance ? 10 : 0,
+        peer_avg_pct: 50,
+        top_peer_pct: 90,
+        current_streak: todayAttendance ? 1 : 0,
+        best_streak: 5,
+        last_attended_date: todayAttendance ? todayIst : null,
+        bridged_holidays_count: 0,
+        peers_rows: [],
+      });
+    }
+
+    if (pathname === '/rest/v1/cheat_alerts' || pathname === '/rest/v1/telemetry_events' || pathname === '/rest/v1/daily_telemetry_summaries' || pathname === '/rest/v1/monthly_employee_summaries' || pathname === '/rest/v1/admin_audit_logs') {
+      return json([]);
+    }
+
+    if (pathname.startsWith('/storage/v1/object/attendance-selfies/')) {
+      return json({ Key: pathname.replace('/storage/v1/object/', '') });
+    }
+
+    if (pathname === '/rest/v1/rpc/submit_attendance_action') {
+      const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      submittedActions.push(payload);
+      const nowIso = new Date().toISOString();
+      if (payload.p_action === 'checkin') {
+        todayAttendance = {
+          id: 'att-e2e-1',
+          employee_id: 'emp-e2e-1',
+          school_id: payload.p_school_id,
+          attendance_date: todayIst,
+          attendance_type: payload.p_attendance_type,
+          checkin_at: nowIso,
+          checkin_lat: payload.p_lat,
+          checkin_lng: payload.p_lng,
+          checkin_accuracy: payload.p_accuracy,
+          checkin_distance_m: 12,
+          checkin_geofence_status: 'inside',
+          checkin_photo_path: payload.p_photo_path,
+          checkout_at: null,
+          checkout_lat: null,
+          checkout_lng: null,
+          checkout_accuracy: null,
+          checkout_distance_m: null,
+          checkout_geofence_status: null,
+          checkout_photo_path: null,
+          is_mock_gps_flagged: false,
+          risk_score: 0,
+          anti_cheat_flags: [],
+          submitted_by_email: email,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+      }
+      return json({
+        success: true,
+        record: todayAttendance,
+        distance_meters: 12,
+        geofence_status: 'inside',
+        error: null,
+        alert_triggered: false,
+      });
+    }
+
+    return json({});
+  });
+
+  return { submittedActions, consentCalls };
+}
+
+test.describe('HSG Telangana E2E Flows', () => {
+  test('1. Login gate renders Google Sign-In cleanly without top dark bar', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(
+      page.getByText('HINDUSTAN SCOUTS & GUIDES — TELANGANA')
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /Sign in with Google/i })
+    ).toBeVisible();
+    // Verify Privacy & Terms links are reachable
+    await expect(page.getByRole('link', { name: /Privacy/i }).first()).toBeVisible();
+  });
+
+  test('2. Pending staff sees AccessPendingPage gate and cannot access check-in', async ({
+    page,
+  }) => {
+    await setupMockSessionAndRoutes(page, { role: 'pending_staff' });
+    await page.goto('/');
+
+    await expect(
+      page.getByText(/Approval Pending|Pending State HQ Review/i).first()
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('staff-checkin-btn')).toHaveCount(0);
+  });
+
+  test('3. Approved staff: DPDP consent -> checkout-before-check-in blocked -> Check-In punch happy path', async ({
+    page,
+    context,
+  }) => {
+    await context.setGeolocation({
+      latitude: 17.4071,
+      longitude: 78.6042,
+      accuracy: 12,
+    });
+
+    const { submittedActions, consentCalls } = await setupMockSessionAndRoutes(
+      page,
+      {
+        role: 'approved_staff',
+        fullName: 'R. Sai',
+        dpdpConsentAt: null,
+      }
+    );
+
+    await page.goto('/');
+
+    // DPDP first-login consent prompt shows and persists
+    await expect(page.getByTestId('dpdp-first-login-banner')).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.getByTestId('dpdp-consent-accept-btn').click();
+    await expect.poll(() => consentCalls.length).toBeGreaterThan(0);
+    await expect(page.getByTestId('dpdp-first-login-banner')).toBeHidden();
+
+    // Checkout before Check-In is cleanly blocked
+    await page.getByTestId('staff-checkout-btn').click();
+    await expect(
+      page.getByText(/Please complete today's Check-In first/i)
+    ).toBeVisible();
+    expect(submittedActions).toHaveLength(0);
+
+    // Check-In happy path: open camera -> capture synthetic video frame -> submit punch
+    await page.getByTestId('staff-checkin-btn').click();
+    await expect(page.getByTestId('geofence-blocking-error')).toHaveCount(0);
+
+    await page.getByTestId('open-camera-btn').click();
+    await expect(page.getByTestId('capture-selfie-btn')).toBeEnabled({
+      timeout: 15_000,
+    });
+    await page.getByTestId('capture-selfie-btn').click();
+
+    await expect(page.getByTestId('submit-attendance-btn')).toBeEnabled({
+      timeout: 10_000,
+    });
+    await page.getByTestId('submit-attendance-btn').click();
+
+    await expect(
+      page.getByText(/Thank you for your coordination\./i).first()
+    ).toBeVisible({ timeout: 15_000 });
+    expect(submittedActions).toHaveLength(1);
+    expect(submittedActions[0].p_action).toBe('checkin');
+  });
+
+  test('4. Mobile viewports: Admin Concept 1 & Scoutmaster Concept A stay aligned without horizontal overflow', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const longName = 'Sri Venkata Subrahmanyeshwara Rao Nadendla';
+    await setupMockSessionAndRoutes(page, {
+      role: 'approved_staff',
+      fullName: longName,
+      dpdpConsentAt: '2026-12-01T00:00:00Z',
+    });
+
+    await page.goto('/');
+    await expect(page.getByTestId('scoutmaster-mobile-bottom-nav')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('scoutmaster-profile-name')).toContainText(
+      longName
+    );
+    const staffOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth
+    );
+    expect(staffOverflow).toBe(false);
+
+    // Verify Admin mobile layout + Today (IST) Register default
+    await setupMockSessionAndRoutes(page, { role: 'admin' });
+    await page.goto('/');
+    await expect(page.getByTestId('admin-mobile-bottom-nav')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('admin-mobile-overview-bento')).toBeVisible();
+    await page.getByTestId('admin-mobile-tab-register').click();
+    await expect(page.getByTestId('register-window-today')).toHaveClass(
+      /bg-hsg-navy/
+    );
+    const adminOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth
+    );
+    expect(adminOverflow).toBe(false);
+  });
+});

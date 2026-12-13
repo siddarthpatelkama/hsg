@@ -4,6 +4,8 @@ import {
   Camera,
   CheckCircle2,
   Database,
+  Download,
+  Lock,
   MapPin,
   Navigation,
   RefreshCw,
@@ -11,7 +13,9 @@ import {
   Smartphone,
 } from 'lucide-react';
 import type {
+  AdminAuditLog,
   AttendanceRecord,
+  AuditMirrorResult,
   CheatAlert,
   DailyTelemetrySummary,
   Employee,
@@ -25,6 +29,7 @@ import type {
   WorkingDayOverride,
   WorkingDaysMode,
 } from '../../types/domain';
+import { exportAuditLogsCsv } from '../../services/excelExport';
 import {
   formatIstDateTime,
   getIstDateString,
@@ -59,6 +64,9 @@ export interface ProfileMetricsTabProps {
   }) => Promise<void>;
   onRemoveWorkingOverride?: (id: string) => Promise<void>;
   onRunTelemetryRollup?: () => Promise<TelemetryRollupResult | void>;
+  auditLogs?: AdminAuditLog[];
+  onTriggerAuditMirror?: () => Promise<AuditMirrorResult | void>;
+  adminEmail?: string;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -111,6 +119,9 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   onDeclareWorkingDay,
   onRemoveWorkingOverride,
   onRunTelemetryRollup,
+  auditLogs = [],
+  onTriggerAuditMirror,
+  adminEmail = 'State HQ Admin',
   onRefresh,
   loading = false,
 }) => {
@@ -125,6 +136,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   const [timelinePage, setTimelinePage] = useState(1);
   const [timelinePageSize, setTimelinePageSize] = useState<25 | 50>(25);
   const [rollingUp, setRollingUp] = useState(false);
+  const [mirroringAudit, setMirroringAudit] = useState(false);
   const [rollupNotice, setRollupNotice] = useState<string | null>(null);
   const [rollupError, setRollupError] = useState<string | null>(null);
 
@@ -972,11 +984,120 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             onAddHolidayRange={onAddHolidayRange}
             onSeedAnnualHolidays={onSeedAnnualHolidays}
             onRemoveHoliday={onRemoveHoliday}
+            adminEmail={adminEmail}
             onRefresh={onRefresh}
             loading={loading}
           />
         </div>
       )}
+
+      {/* Immutable Governance Audit Trail (Read-Only + CSV Export + Optional Firestore Mirror) */}
+      <section
+        data-testid="immutable-audit-log-panel"
+        className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-sm"
+      >
+        <div className="flex flex-col gap-3 border-b border-[#E2E8F0] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-[#0B2545]" />
+              <h3 className="text-sm font-bold text-[#0B2545]">
+                Immutable Governance Audit Log ({auditLogs.length})
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500">
+              Append-only trail of staff approvals, school pin updates, alert resolutions &amp; force-deletions (exportable; cannot be edited or deleted)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onTriggerAuditMirror && (
+              <button
+                type="button"
+                data-testid="sync-audit-mirror-btn"
+                disabled={mirroringAudit}
+                onClick={async () => {
+                  setMirroringAudit(true);
+                  setRollupError(null);
+                  setRollupNotice(null);
+                  try {
+                    const res = await onTriggerAuditMirror();
+                    if (res) {
+                      setRollupNotice(
+                        `External audit sync (${res.provider}): ${res.mirrored} mirrored, ${res.skipped} skipped, ${res.failed} isolated.`
+                      );
+                    }
+                  } catch (err) {
+                    setRollupError(
+                      err instanceof Error
+                        ? err.message
+                        : 'External audit mirror sync failed.'
+                    );
+                  } finally {
+                    setMirroringAudit(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+              >
+                <Database className="h-3.5 w-3.5" />
+                {mirroringAudit ? 'Syncing Dual-DB...' : 'Sync Dual-DB Mirror'}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="export-audit-csv-btn"
+              onClick={() => {
+                const csv = exportAuditLogsCsv(auditLogs, adminEmail);
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `hsg-telangana-immutable-audit-${getIstDateString()}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#133560]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Audit CSV
+            </button>
+          </div>
+        </div>
+
+        {auditLogs.length === 0 ? (
+          <p className="px-5 py-6 text-center text-xs text-slate-500">
+            No governance audit entries recorded yet (run migration 015 in Supabase SQL Editor to enable automatic audit triggers).
+          </p>
+        ) : (
+          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+            {auditLogs.slice(0, 50).map((entry) => (
+              <div
+                key={entry.id}
+                className="flex flex-col gap-1 px-5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge variant="neutral">{entry.action_type}</StatusBadge>
+                    <span className="font-semibold text-[#0F172A]">
+                      {entry.target_label || entry.target_table}
+                    </span>
+                  </div>
+                  <p className="text-slate-600">{entry.summary}</p>
+                </div>
+                <div className="shrink-0 text-left sm:text-right">
+                  <p className="font-mono text-[11px] font-semibold text-[#0B2545]">
+                    {entry.actor_email}
+                  </p>
+                  <p className="font-mono text-[10px] tabular-nums text-slate-400">
+                    {formatIstDateTime(entry.created_at)} IST
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

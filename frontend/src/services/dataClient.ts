@@ -2,10 +2,12 @@ import type { Session } from '@supabase/supabase-js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import type {
+  AdminAuditLog,
   AdminEmail,
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
+  AuditMirrorResult,
   AuthSession,
   CheatAlert,
   DailyTelemetrySummary,
@@ -210,9 +212,13 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
     enforce_assigned_school: Boolean(raw.enforce_assigned_school),
     telemetry_retention_days: retentionRaw === 15 ? 15 : 30,
     selfie_retention_days:
-      selfieRetentionRaw === 90 || selfieRetentionRaw === 365
+      selfieRetentionRaw === 30 ||
+      selfieRetentionRaw === 60 ||
+      selfieRetentionRaw === 90 ||
+      selfieRetentionRaw === 180 ||
+      selfieRetentionRaw === 365
         ? selfieRetentionRaw
-        : 180,
+        : 90,
     nightly_digest_enabled: Boolean(raw.nightly_digest_enabled),
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
@@ -392,6 +398,19 @@ export const dataClient = {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, nextRawSession) => {
+      if (
+        nextRawSession?.user &&
+        typeof window !== 'undefined' &&
+        !Capacitor.isNativePlatform() &&
+        (window.location.search.includes('code=') ||
+          window.location.hash.includes('access_token='))
+      ) {
+        try {
+          window.history.replaceState({}, '', window.location.pathname || '/');
+        } catch {
+          // Ignore restricted history contexts
+        }
+      }
       // Defer async PostgREST RPC outside Supabase's auth lock callback
       setTimeout(() => {
         void resolveAuthSession(nextRawSession)
@@ -540,6 +559,33 @@ export const dataClient = {
     return data as Employee;
   },
 
+  async recordMyDpdpConsent(version = 'dpdp-2023-v1'): Promise<Employee> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('record_my_dpdp_consent', {
+      p_version: version,
+    });
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (
+        error.code === '42883' ||
+        error.code === 'PGRST202' ||
+        /record_my_dpdp_consent/i.test(msg)
+      ) {
+        const current = await dataClient.getMyEmployeeProfile();
+        if (!current) {
+          throw new Error('Employee profile not found.');
+        }
+        return {
+          ...current,
+          dpdp_consent_at: new Date().toISOString(),
+          dpdp_consent_version: version,
+        };
+      }
+      throw toError(error, 'Failed to record DPDP data protection consent.');
+    }
+    return data as Employee;
+  },
+
   async listEmployees(): Promise<Employee[]> {
     const client = requireSupabase();
     const { data, error } = await client
@@ -658,11 +704,31 @@ export const dataClient = {
 
   async deleteSchool(
     id: string,
-    options?: { force?: boolean }
+    options?: { force?: boolean; confirmPhrase?: string }
   ): Promise<void> {
     const client = requireSupabase();
 
     if (options?.force) {
+      const phrase = (options.confirmPhrase ?? 'DELETE').trim().toUpperCase();
+      if (phrase !== 'DELETE') {
+        throw new Error('Typed confirmation "DELETE" is required to permanently remove a school and its attendance records.');
+      }
+      const { error: rpcErr } = await client.rpc('force_delete_school_cascade', {
+        p_school_id: id,
+        p_confirm_phrase: phrase,
+      });
+      if (!rpcErr) {
+        return;
+      }
+      const msg = `${rpcErr.code ?? ''} ${rpcErr.message ?? ''}`;
+      if (
+        rpcErr.code !== '42883' &&
+        rpcErr.code !== 'PGRST202' &&
+        !/force_delete_school_cascade/i.test(msg)
+      ) {
+        throw toError(rpcErr, 'Failed to force-delete school and linked attendance logs.');
+      }
+
       const { error: empErr } = await client
         .from('employees')
         .update({ assigned_school_id: null })
@@ -891,9 +957,10 @@ export const dataClient = {
       .replace(/^attendance-selfies\//, '');
     if (!cleanPath) return '';
     const client = requireSupabase();
+    // Strictly short 120s signed URL TTL for sensitive live selfie evidence; never logged.
     const { data, error } = await client.storage
       .from('attendance-selfies')
-      .createSignedUrl(cleanPath, 600);
+      .createSignedUrl(cleanPath, 120);
     if (error) {
       throw toError(error);
     }
@@ -1495,5 +1562,42 @@ export const dataClient = {
       peer_breakdown,
       error: typeof row.error === 'string' ? row.error : undefined,
     };
+  },
+
+  async listAdminAuditLogs(options?: {
+    limit?: number;
+    offset?: number;
+    actionType?: string;
+  }): Promise<AdminAuditLog[]> {
+    const client = requireSupabase();
+    const limit = Math.min(500, Math.max(1, options?.limit ?? 100));
+    const offset = Math.max(0, options?.offset ?? 0);
+    let query = client
+      .from('admin_audit_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (options?.actionType && options.actionType !== 'all') {
+      query = query.eq('action_type', options.actionType);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /admin_audit_logs/i.test(msg)
+      ) {
+        return [];
+      }
+      throw toError(error, 'Failed to load immutable admin audit log.');
+    }
+    return (data ?? []) as AdminAuditLog[];
+  },
+
+  async triggerAuditMirror(): Promise<AuditMirrorResult> {
+    return postBackendAdminJob<AuditMirrorResult>('/api/jobs/audit-mirror', {});
   },
 };

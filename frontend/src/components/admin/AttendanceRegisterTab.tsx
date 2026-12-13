@@ -36,6 +36,11 @@ export interface AttendanceRegisterTabProps {
   schools: School[];
   checkinCutoffIst?: string;
   fullDayCheckoutAfterIst?: string;
+  adminEmail?: string;
+  onLoadDateRange?: (opts: {
+    fromDate?: string;
+    toDate?: string;
+  }) => Promise<AttendanceRecord[]>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -79,13 +84,19 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
   schools,
   checkinCutoffIst = '09:30',
   fullDayCheckoutAfterIst = '15:30',
+  adminEmail = 'State HQ Admin',
+  onLoadDateRange,
   onRefresh,
   loading = false,
 }) => {
+  const todayIst = getIstDateString();
   const [search, setSearch] = useState('');
-  const [windowMode, setWindowMode] = useState<'last30' | 'all'>('last30');
-  const [fromDate, setFromDate] = useState(() => computeLastNDaysIso(30));
-  const [toDate, setToDate] = useState('');
+  const [windowMode, setWindowMode] = useState<
+    'today' | 'last7' | 'last30' | 'all'
+  >('today');
+  const [fromDate, setFromDate] = useState(() => todayIst);
+  const [toDate, setToDate] = useState(() => todayIst);
+  const [loadingArchive, setLoadingArchive] = useState(false);
   const [schoolId, setSchoolId] = useState('all');
   const [designation, setDesignation] = useState<'all' | Designation>('all');
   const [attendanceType, setAttendanceType] = useState<'all' | AttendanceType>('all');
@@ -159,6 +170,21 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
     [filteredRecords, safePage, pageSize]
   );
 
+  const handleSelectToday = () => {
+    const today = getIstDateString();
+    setWindowMode('today');
+    setFromDate(today);
+    setToDate(today);
+    setPage(1);
+  };
+
+  const handleSelectLast7 = () => {
+    setWindowMode('last7');
+    setFromDate(computeLastNDaysIso(7, getIstDateString()));
+    setToDate('');
+    setPage(1);
+  };
+
   const handleSelectLast30 = () => {
     setWindowMode('last30');
     setFromDate(computeLastNDaysIso(30, getIstDateString()));
@@ -166,11 +192,19 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
     setPage(1);
   };
 
-  const handleSelectAllTime = () => {
+  const handleSelectAllTime = async () => {
     setWindowMode('all');
     setFromDate('');
     setToDate('');
     setPage(1);
+    if (onLoadDateRange) {
+      setLoadingArchive(true);
+      try {
+        await onLoadDateRange({});
+      } finally {
+        setLoadingArchive(false);
+      }
+    }
   };
 
   const handleExportCsv = () => {
@@ -463,19 +497,46 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
         </div>
       </div>
 
-      {/* Print-only Institutional Header */}
-      <div className="print-only mb-4 border-b-2 border-slate-800 pb-2">
-        <h1 className="text-lg font-bold">
-          HINDUSTAN SCOUTS &amp; GUIDES — TELANGANA STATE HEADQUARTERS
-        </h1>
-        <p className="text-xs">
-          Daily Staff Attendance Register • Records: {filteredRecords.length} •
-          Date Range: {fromDate || 'All'} to {toDate || 'Latest'}
-        </p>
+      {/* Print-only Institutional Letterhead Header */}
+      <div className="print-only mb-4 border-b-2 border-slate-800 pb-3">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <img
+              src="/logos/hsg-telangana-logo.png"
+              alt="HSG Telangana Crest"
+              className="h-12 w-12 object-contain"
+            />
+            <img
+              src="/logos/wfis-emblem.png"
+              alt="WFIS Emblem"
+              className="h-11 w-11 object-contain"
+            />
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-slate-900">
+                HINDUSTAN SCOUTS &amp; GUIDES — TELANGANA STATE HEADQUARTERS
+              </h1>
+              <p className="text-xs font-semibold text-slate-700">
+                Official Daily Staff Attendance Register
+              </p>
+            </div>
+          </div>
+          <div className="text-right text-[11px] text-slate-600">
+            <p>
+              <strong>Records:</strong> {filteredRecords.length}
+            </p>
+            <p>
+              <strong>Date Range:</strong> {fromDate || 'All'} to{' '}
+              {toDate || 'Latest'}
+            </p>
+            <p>
+              <strong>Generated at:</strong> {formatIstDateTime(new Date().toISOString())} IST
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Register Table */}
-      {loading && records.length === 0 ? (
+      {(loading || loadingArchive) && records.length === 0 ? (
         <TableRowsSkeleton rows={6} />
       ) : (
       <div className="print-container overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -483,14 +544,44 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
           <span>
             Showing <strong className="text-slate-800">{filteredRecords.length}</strong>{' '}
             of {records.length} attendance records
-            {windowMode === 'last30' ? ' (Last 30 Days)' : ''}
+            {windowMode === 'today'
+              ? ' (Today IST)'
+              : windowMode === 'last7'
+                ? ' (Last 7 Days)'
+                : windowMode === 'last30'
+                  ? ' (Last 30 Days)'
+                  : ''}
           </span>
 
           <div
             data-testid="register-window-toggle"
             className="flex flex-wrap items-center gap-2"
           >
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                data-testid="register-window-today"
+                onClick={handleSelectToday}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  windowMode === 'today'
+                    ? 'bg-hsg-navy text-white'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Today (IST)
+              </button>
+              <button
+                type="button"
+                data-testid="register-window-last7"
+                onClick={handleSelectLast7}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  windowMode === 'last7'
+                    ? 'bg-hsg-navy text-white'
+                    : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Last 7 Days
+              </button>
               <button
                 type="button"
                 data-testid="register-window-last30"
@@ -506,14 +597,15 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
               <button
                 type="button"
                 data-testid="register-window-all"
-                onClick={handleSelectAllTime}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                onClick={() => void handleSelectAllTime()}
+                disabled={loadingArchive}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
                   windowMode === 'all'
                     ? 'bg-hsg-navy text-white'
                     : 'text-slate-600 hover:bg-white'
                 }`}
               >
-                All Time
+                {loadingArchive ? 'Loading...' : 'All Archive'}
               </button>
             </div>
 
@@ -720,22 +812,28 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
       )}
 
       {/* Print-only Institutional Signatory Block */}
-      <div className="print-only mt-8 grid grid-cols-2 gap-8 border-t border-slate-300 pt-6 text-xs text-slate-700">
-        <div>
-          <p className="font-semibold text-slate-900">
-            Prepared By: District / State HQ Attendance Coordinator
-          </p>
-          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
-            Signature &amp; Date (IST)
-          </p>
-        </div>
-        <div>
-          <p className="font-semibold text-slate-900">
-            Approved By: State Organizing Commissioner / State Secretary
-          </p>
-          <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
-            Official Seal &amp; Signature — HSG Telangana
-          </p>
+      <div className="print-only mt-8 space-y-4 border-t border-slate-300 pt-4 text-xs text-slate-700">
+        <p className="text-[11px] font-semibold text-slate-600">
+          Generated at {formatIstDateTime(new Date().toISOString())} IST · Signed by{' '}
+          {adminEmail}
+        </p>
+        <div className="grid grid-cols-2 gap-8 pt-2">
+          <div>
+            <p className="font-semibold text-slate-900">
+              Prepared By: District / State HQ Attendance Coordinator
+            </p>
+            <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+              Signature &amp; Date (IST)
+            </p>
+          </div>
+          <div>
+            <p className="font-semibold text-slate-900">
+              Approved By: State Organizing Commissioner / State Secretary
+            </p>
+            <p className="mt-8 border-t border-slate-400 pt-1 text-[11px] text-slate-500">
+              Official Seal &amp; Signature — HSG Telangana
+            </p>
+          </div>
         </div>
       </div>
 

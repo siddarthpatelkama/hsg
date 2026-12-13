@@ -9,10 +9,12 @@ import {
   Users,
 } from 'lucide-react';
 import type {
+  AdminAuditLog,
   AdminEmail,
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
+  AuditMirrorResult,
   AuthSession,
   CalendarInspectMode,
   CheatAlert,
@@ -29,6 +31,10 @@ import type {
   WorkingDayOverride,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
+import {
+  computeLastNDaysIso,
+  getIstDateString,
+} from '../../services/monthlyReport';
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
 import { AdminSettingsModal } from '../../components/admin/AdminSettingsModal';
 import { AttendanceRegisterTab } from '../../components/admin/AttendanceRegisterTab';
@@ -80,6 +86,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     MonthlyEmployeeSummary[]
   >([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmail[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [calendarDrawerOpen, setCalendarDrawerOpen] = useState(false);
   const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
@@ -89,6 +96,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    const todayIst = getIstDateString();
+    const boundedFromDate = computeLastNDaysIso(45, todayIst);
     try {
       const [
         empList,
@@ -101,10 +110,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dailySumList,
         monthlySumList,
         adminList,
+        auditList,
       ] = await Promise.all([
         dataClient.listEmployees(),
         dataClient.listSchools(true),
-        dataClient.listAttendanceRecords(),
+        dataClient.listAttendanceRecords({
+          fromDate: boundedFromDate,
+          limit: 500,
+        }),
         dataClient.listCheatAlerts(),
         dataClient.listHolidays(),
         dataClient
@@ -114,6 +127,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient.listDailyTelemetrySummaries().catch(() => []),
         dataClient.listMonthlyEmployeeSummaries().catch(() => []),
         dataClient.listAdminEmails(),
+        dataClient
+          .listAdminAuditLogs({ limit: 150 })
+          .catch(() => [] as AdminAuditLog[]),
       ]);
 
       setEmployees(empList);
@@ -130,6 +146,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setDailyTelemetrySummaries(dailySumList);
       setMonthlyEmployeeSummaries(monthlySumList);
       setAdminEmails(adminList);
+      setAuditLogs(auditList);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -255,10 +272,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const handleDeleteSchool = async (
     id: string,
-    options?: { force?: boolean }
+    options?: { force?: boolean; confirmPhrase?: string }
   ) => {
     await dataClient.deleteSchool(id, options);
     await loadAllAdminData();
+  };
+
+  const handleLoadArchiveRange = async (opts: {
+    fromDate?: string;
+    toDate?: string;
+  }) => {
+    return dataClient.listAttendanceRecords({
+      fromDate: opts.fromDate,
+      toDate: opts.toDate,
+      limit: 1000,
+    });
+  };
+
+  const handleTriggerAuditMirror = async (): Promise<AuditMirrorResult> => {
+    const res = await dataClient.triggerAuditMirror();
+    showToast({
+      variant: res.provider === 'none' ? 'info' : 'success',
+      title:
+        res.provider === 'none'
+          ? 'Dual-DB Audit Mirror Notice'
+          : 'Dual-DB Audit Mirrored',
+      description:
+        res.provider === 'none'
+          ? 'External Firestore/Webhook audit sink is not configured yet.'
+          : `Mirrored ${res.mirrored} immutable log row(s) via ${res.provider} (${res.failed} queued for retry).`,
+    });
+    return res;
   };
 
   const handlePreRegister = async (input: {
@@ -334,7 +378,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     retentionDays?: number
   ): Promise<SelfieCleanupResult> => {
     const res = await dataClient.triggerSelfieCleanup(
-      retentionDays ?? appConfig.selfie_retention_days ?? 180
+      retentionDays ?? appConfig.selfie_retention_days ?? 90
     );
     await loadAllAdminData();
     showToast({
@@ -386,33 +430,39 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const tabs: Array<{
     id: AdminTabId;
     label: string;
+    mobileLabel: string;
     icon: React.ReactNode;
     badge?: number;
   }> = [
     {
       id: 'overview',
       label: 'Overview',
+      mobileLabel: 'Overview',
       icon: <LayoutDashboard className="h-4 w-4" />,
       badge: unresolvedAlertsCount > 0 ? unresolvedAlertsCount : undefined,
     },
     {
       id: 'register',
       label: 'Daily Register',
+      mobileLabel: 'Register',
       icon: <ClipboardList className="h-4 w-4" />,
     },
     {
       id: 'metrics',
       label: 'Profile Metrics',
+      mobileLabel: 'Metrics',
       icon: <Activity className="h-4 w-4" />,
     },
     {
       id: 'schools',
       label: 'Schools Manager',
+      mobileLabel: 'Schools',
       icon: <Building2 className="h-4 w-4" />,
     },
     {
       id: 'staff',
       label: 'Staff Directory',
+      mobileLabel: 'Staff',
       icon: <Users className="h-4 w-4" />,
       badge: pendingStaffCount > 0 ? pendingStaffCount : undefined,
     },
@@ -427,39 +477,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           badgeText="State HQ Admin"
           onSignOut={onSignOut}
           rightSlot={
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 data-testid="admin-calendar-btn"
+                aria-label="Calendar"
                 onClick={() => setCalendarDrawerOpen((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] ${
+                className={`inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs ${
                   calendarDrawerOpen
                     ? 'border-[#0B2545] bg-[#0B2545] text-white'
                     : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
                 }`}
               >
                 <CalendarDays className="h-3.5 w-3.5" />
-                Calendar
+                <span className="hidden sm:inline">Calendar</span>
               </button>
               <button
                 type="button"
                 data-testid="admin-settings-button"
+                aria-label="Settings"
                 onClick={() => setSettingsOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs"
               >
                 <Settings className="h-3.5 w-3.5" />
-                Settings
+                <span className="hidden sm:inline">Settings</span>
               </button>
             </div>
           }
         />
 
-        {/* 5-Tab Institutional Navigation */}
+        {/* Desktop 5-Tab Institutional Navigation */}
         <nav
           aria-label="Admin portal sections"
-          className="border-b border-slate-200 bg-white"
+          className="hidden border-b border-slate-200 bg-white sm:block"
         >
-          <div className="mx-auto grid max-w-7xl grid-cols-2 gap-1.5 px-3 py-2.5 sm:flex sm:gap-1 sm:overflow-x-auto sm:px-6">
+          <div className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-6 py-2.5">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -468,7 +520,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   type="button"
                   data-testid={`admin-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex min-w-0 items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-semibold leading-tight transition sm:shrink-0 sm:px-3.5 sm:py-2 ${
+                  className={`inline-flex min-w-0 shrink-0 items-center gap-2 rounded-lg px-3.5 py-2 text-left text-xs font-semibold leading-tight transition ${
                     active
                       ? 'bg-hsg-navy text-white shadow-sm'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-hsg-navy'
@@ -494,7 +546,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </nav>
       </div>
 
-      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
+      <main className="mx-auto max-w-7xl px-3 py-4 pb-24 sm:px-6 sm:py-6 sm:pb-6">
         {loadError && (
           <div className="no-print mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             {loadError}
@@ -552,6 +604,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             fullDayCheckoutAfterIst={
               appConfig.full_day_checkout_after_ist ?? '15:30'
             }
+            adminEmail={session.email}
+            onLoadDateRange={handleLoadArchiveRange}
             onRefresh={loadAllAdminData}
             loading={loading}
           />
@@ -577,6 +631,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onDeclareWorkingDay={handleDeclareWorkingDay}
             onRemoveWorkingOverride={handleRemoveWorkingOverride}
             onRunTelemetryRollup={() => handleRunTelemetryRollup()}
+            auditLogs={auditLogs}
+            onTriggerAuditMirror={handleTriggerAuditMirror}
+            adminEmail={session.email}
             onRefresh={loadAllAdminData}
             loading={loading}
           />
@@ -623,6 +680,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onRefresh={loadAllAdminData}
         loading={loading}
       />
+
+      {/* Mobile Concept 1: Fixed Pure-White 5-Tab Bottom Navigation Bar (<640px) */}
+      <nav
+        aria-label="Mobile admin navigation"
+        data-testid="admin-mobile-bottom-nav"
+        className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[#E2E8F0] bg-white pb-[env(safe-area-inset-bottom,0px)] sm:hidden"
+      >
+        <div className="grid grid-cols-5">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={`mobile-${tab.id}`}
+                type="button"
+                data-testid={`admin-mobile-tab-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
+                  active
+                    ? 'border-[#0B2545] text-[#0B2545]'
+                    : 'border-transparent text-slate-500 hover:text-[#0B2545]'
+                }`}
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  {tab.icon}
+                  {tab.badge !== undefined && (
+                    <span className="absolute -right-2 -top-1.5 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-bold leading-4 text-white tabular-nums">
+                      {tab.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="max-w-full truncate px-1">{tab.mobileLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 };

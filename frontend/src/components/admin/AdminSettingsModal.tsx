@@ -108,10 +108,16 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [telemetryRetentionDays, setTelemetryRetentionDays] = useState<15 | 30>(
     appConfig.telemetry_retention_days === 15 ? 15 : 30
   );
-  const [selfieRetentionDays, setSelfieRetentionDays] = useState<90 | 180 | 365>(
-    appConfig.selfie_retention_days === 90 || appConfig.selfie_retention_days === 365
+  const [selfieRetentionDays, setSelfieRetentionDays] = useState<
+    30 | 60 | 90 | 180 | 365
+  >(
+    appConfig.selfie_retention_days === 30 ||
+      appConfig.selfie_retention_days === 60 ||
+      appConfig.selfie_retention_days === 90 ||
+      appConfig.selfie_retention_days === 180 ||
+      appConfig.selfie_retention_days === 365
       ? appConfig.selfie_retention_days
-      : 180
+      : 90
   );
   const [nightlyDigestEnabled, setNightlyDigestEnabled] = useState<boolean>(
     appConfig.nightly_digest_enabled ?? false
@@ -145,9 +151,13 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
       appConfig.telemetry_retention_days === 15 ? 15 : 30
     );
     setSelfieRetentionDays(
-      appConfig.selfie_retention_days === 90 || appConfig.selfie_retention_days === 365
+      appConfig.selfie_retention_days === 30 ||
+        appConfig.selfie_retention_days === 60 ||
+        appConfig.selfie_retention_days === 90 ||
+        appConfig.selfie_retention_days === 180 ||
+        appConfig.selfie_retention_days === 365
         ? appConfig.selfie_retention_days
-        : 180
+        : 90
     );
     setNightlyDigestEnabled(appConfig.nightly_digest_enabled ?? false);
   }, [appConfig, isOpen]);
@@ -903,10 +913,10 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                         htmlFor="setting-selfie-retention"
                         className="block text-sm font-semibold text-[#0F172A]"
                       >
-                        Selfie Photo Retention Window
+                        Selfie Photo Retention Window (DPDP Separation)
                       </label>
                       <p className="text-xs text-slate-500">
-                        Automatically purges old verification photos from private storage after 90, 180, or 365 days while keeping attendance rows intact.
+                        Biometric-adjacent selfies auto-expire separately after 30–365 days (shorter than attendance register dates/times) and are accessed strictly via 120s signed URLs.
                       </p>
                     </div>
                     <select
@@ -914,11 +924,23 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       value={selfieRetentionDays}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        setSelfieRetentionDays(v === 90 ? 90 : v === 365 ? 365 : 180);
+                        setSelfieRetentionDays(
+                          v === 30
+                            ? 30
+                            : v === 60
+                              ? 60
+                              : v === 180
+                                ? 180
+                                : v === 365
+                                  ? 365
+                                  : 90
+                        );
                       }}
                       className="w-full shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none sm:w-48"
                     >
-                      <option value={90}>90 Days (Quarter)</option>
+                      <option value={30}>30 Days (Minimum Biometric)</option>
+                      <option value={60}>60 Days (2 Months)</option>
+                      <option value={90}>90 Days (Quarter · Default)</option>
                       <option value={180}>180 Days (6 Months)</option>
                       <option value={365}>365 Days (1 Year)</option>
                     </select>

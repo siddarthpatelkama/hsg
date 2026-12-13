@@ -12,6 +12,9 @@ dist-ssr/
 
 # Agent & Tooling State
 .agents/
+**/test-results/
+**/playwright-report/
+**/blob-report/
 
 # Android / Gradle Build Artifacts & IDE State
 frontend/android/app/build/

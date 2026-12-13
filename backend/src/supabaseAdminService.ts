@@ -1,3 +1,7 @@
+import {
+  mirrorRecordToExternalStore,
+  type ExternalAuditRecord,
+} from './externalAuditSink.js';
 import { getServerTimePayload } from './geofenceValidator.js';
 import {
   defaultSmtpSender,
@@ -72,6 +76,15 @@ export interface NightlyDigestResult {
   unresolved_alerts: number;
 }
 
+export interface AuditMirrorResult {
+  ok: boolean;
+  scanned: number;
+  mirrored: number;
+  failed: number;
+  skipped: number;
+  provider: 'firestore' | 'webhook' | 'none';
+}
+
 export interface SupabaseAdminClient {
   verifyAuthenticatedJwt: (
     authorizationHeader: string | undefined
@@ -87,6 +100,7 @@ export interface SupabaseAdminClient {
   sendNightlyHqDigest: (input?: {
     force?: boolean;
   }) => Promise<NightlyDigestResult>;
+  mirrorPendingAuditLogs: (limit?: number) => Promise<AuditMirrorResult>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
 }
 
@@ -781,12 +795,87 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const mirrorPendingAuditLogs = async (
+    limit = 100
+  ): Promise<AuditMirrorResult> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const batchSize = Math.max(1, Math.min(200, Math.round(limit)));
+    const [logs, receipts] = await Promise.all([
+      restGet<ExternalAuditRecord[]>(
+        `admin_audit_logs?select=id,created_at,actor_email,action_type,target_table,target_id,target_label,summary,before_state,after_state,metadata&order=created_at.desc&limit=${batchSize}`
+      ),
+      restGet<Array<{ audit_log_id: string; status: string }>>(
+        `external_audit_mirror_receipts?select=audit_log_id,status&status=eq.mirrored&limit=1000`
+      ).catch(() => []),
+    ]);
+
+    const doneIds = new Set(receipts.map((r) => r.audit_log_id));
+    const pending = logs.filter((l) => !doneIds.has(l.id));
+
+    let mirrored = 0;
+    let failed = 0;
+    let skipped = 0;
+    let provider: AuditMirrorResult['provider'] = 'none';
+
+    for (const row of pending) {
+      const outcome = await mirrorRecordToExternalStore(row, { fetchImpl });
+      if (outcome.provider !== 'none') {
+        provider = outcome.provider;
+      }
+
+      if (outcome.status === 'skipped') {
+        skipped += 1;
+        continue;
+      }
+
+      if (outcome.status === 'mirrored') {
+        mirrored += 1;
+      } else {
+        failed += 1;
+      }
+
+      await fetchImpl(`${url}/rest/v1/external_audit_mirror_receipts`, {
+        method: 'POST',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          audit_log_id: row.id,
+          provider: outcome.provider,
+          remote_ref: outcome.remoteRef ?? null,
+          status: outcome.status,
+          last_error: outcome.error ?? null,
+          mirrored_at: new Date().toISOString(),
+        }),
+      }).catch(() => undefined);
+    }
+
+    return {
+      ok: true,
+      scanned: pending.length,
+      mirrored,
+      failed,
+      skipped,
+      provider,
+    };
+  };
+
   return {
     verifyAuthenticatedJwt,
     verifyAdminJwt,
     runTelemetryRollup,
     cleanupExpiredSelfies,
     sendNightlyHqDigest,
+    mirrorPendingAuditLogs,
     fetchMonthlyAdminReport,
   };
 }

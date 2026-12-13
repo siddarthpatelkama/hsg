@@ -22,9 +22,14 @@ import type {
 import { dataClient } from '../../services/dataClient';
 import * as antiCheat from '../../services/antiCheatService';
 import * as appUpdater from '../../services/appUpdater';
+import {
+  buildMonthlyReportXlsxBytes,
+  exportAuditLogsCsv,
+} from '../../services/excelExport';
 import { getIstDateString } from '../../services/monthlyReport';
 import { App } from '../../App';
 import { EmployeePortal } from '../../pages/employee/EmployeePortal';
+import { ProfileSetupCard } from '../employee/ProfileSetupCard';
 import { LegalPage } from '../../pages/LegalPages';
 import { LoginPage } from '../../pages/LoginPage';
 import { AdminPortal } from '../../pages/admin/AdminPortal';
@@ -222,6 +227,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     ]);
     vi.spyOn(dataClient, 'recordTelemetry').mockResolvedValue(undefined);
     vi.spyOn(dataClient, 'getMyAttendanceStanding').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAdminAuditLogs').mockResolvedValue([]);
     vi.spyOn(dataClient, 'createCheatAlert').mockResolvedValue({
       id: 'alert-1',
       employee_id: 'emp-1',
@@ -850,7 +856,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     });
   });
 
-  it('AttendanceRegisterTab: defaults to Last 30 Days with All Time & pagination controls, recovers broken selfie URL + Retry', async () => {
+  it('AttendanceRegisterTab: defaults to Today (IST) with All Archive & pagination controls, letterhead PDF, and recovers broken selfie URL + Retry', async () => {
     const todayRecDate = getIstDateString();
     const rec: AttendanceRecord = {
       id: 'att-reg-1',
@@ -901,11 +907,14 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
-    // Last 30 Days is active by default so old 2025 record is excluded until All Time is clicked
+    // Today (IST) is active by default so old 2025 record is excluded until All Archive is clicked
     expect(screen.getByText(/Showing/i).textContent).toContain('1');
+    expect(
+      screen.getByText(/Official Daily Staff Attendance Register/i)
+    ).toBeTruthy();
     fireEvent.click(screen.getByTestId('register-window-all'));
     expect(screen.getByText(/Showing/i).textContent).toContain('2');
-    fireEvent.click(screen.getByTestId('register-window-last30'));
+    fireEvent.click(screen.getByTestId('register-window-today'));
     expect(screen.getByText(/Showing/i).textContent).toContain('1');
 
     // 04:15 UTC is 09:45 IST (> 09:30 cutoff), so Late badge must display cleanly
@@ -967,11 +976,21 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       name: /Delete \+ Logs/i,
     });
     expect(screen.getByRole('button', { name: /Deactivate/i })).toBeTruthy();
+    expect((forceDeleteBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // Must type DELETE before force delete unlocks
+    fireEvent.change(screen.getByTestId('force-delete-confirm-input'), {
+      target: { value: 'DELETE' },
+    });
+    expect((forceDeleteBtn as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(forceDeleteBtn);
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenNthCalledWith(1, 'sch-sage', undefined);
-      expect(deleteSpy).toHaveBeenNthCalledWith(2, 'sch-sage', { force: true });
+      expect(deleteSpy).toHaveBeenNthCalledWith(2, 'sch-sage', {
+        force: true,
+        confirmPhrase: 'DELETE',
+      });
     });
   });
 
@@ -1792,5 +1811,247 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         approval_status: 'approved',
       });
     });
+  });
+
+  it('Excel & Immutable Audit Exports: builds valid multi-sheet .xlsx ZIP archive and signed audit CSV', () => {
+    const xlsxBytes = buildMonthlyReportXlsxBytes({
+      year: 2026,
+      month1To12: 12,
+      summaries: [
+        {
+          employee_id: EMPLOYEE_PROFILE.id,
+          full_name: EMPLOYEE_PROFILE.full_name,
+          hsg_id: EMPLOYEE_PROFILE.hsg_id,
+          email: EMPLOYEE_PROFILE.email,
+          designation: EMPLOYEE_PROFILE.designation,
+          working_days_in_scope: 10,
+          days_worked: 9,
+          full_days: 8,
+          half_days: 1,
+          missing_checkins_count: 1,
+          missing_dates: ['2026-12-09'],
+          geofence_violations_count: 0,
+          total_app_opens: 12,
+          rank: 1,
+          totalInScope: 5,
+          score_points: 17,
+          attendance_pct: 90,
+          current_streak: 4,
+          best_streak: 9,
+        },
+      ],
+      holidays: [
+        {
+          id: 'hol-1',
+          holiday_date: '2026-12-25',
+          name: 'Christmas',
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      workingDayOverrides: [],
+      workingDaysMode: 'mon_sat',
+      generatedBy: 'admin@telangana.gov.in',
+    });
+
+    // Valid PKZIP local file header (PK\x03\x04) & workbook/worksheet OpenXML filenames
+    expect(xlsxBytes[0]).toBe(0x50);
+    expect(xlsxBytes[1]).toBe(0x4b);
+    const decodedText = new TextDecoder('latin1').decode(xlsxBytes);
+    expect(decodedText).toContain('xl/workbook.xml');
+    expect(decodedText).toContain('xl/worksheets/sheet1.xml');
+    expect(decodedText).toContain('xl/worksheets/sheet2.xml');
+    expect(decodedText).toContain('Generated at');
+    expect(decodedText).toContain('Christmas');
+
+    const auditCsv = exportAuditLogsCsv(
+      [
+        {
+          id: 'aud-1',
+          actor_user_id: null,
+          actor_email: 'admin@telangana.gov.in',
+          action_type: 'school_force_deleted',
+          target_table: 'schools',
+          target_id: 'sch-old',
+          target_label: 'Old Campus',
+          summary: 'Force deleted inactive campus with typed confirmation',
+          before_state: null,
+          after_state: null,
+          metadata: { confirm_phrase: 'DELETE' },
+          created_at: '2026-12-13T10:00:00.000Z',
+        },
+      ],
+      'admin@telangana.gov.in'
+    );
+    expect(auditCsv).toContain('school_force_deleted');
+    expect(auditCsv).toContain('Generated at');
+  });
+
+  it('EmployeePortal: shows DPDP first-login consent gate when unset and aligns long Scoutmaster names with mobile nav', async () => {
+    const consentSpy = vi
+      .spyOn(dataClient, 'recordMyDpdpConsent')
+      .mockResolvedValue({
+        ...EMPLOYEE_PROFILE,
+        dpdp_consent_at: '2026-12-13T10:00:00.000Z',
+      });
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listWorkingDayOverrides').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'getMyAttendanceStanding').mockResolvedValue(null);
+
+    const refreshSpy = vi.fn(async () => {});
+    const longName = 'Sri Venkata Subrahmanyeshwara Rao Nadendla';
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(EmployeePortal, {
+          session: {
+            userId: 'uid-staff-1',
+            email: 'longname@gmail.com',
+            displayName: longName,
+            isAdmin: false,
+            mode: 'supabase',
+          },
+          employee: {
+            ...EMPLOYEE_PROFILE,
+            full_name: longName,
+            dpdp_consent_at: null,
+          },
+          appConfig: APP_CONFIG,
+          onRefreshProfile: refreshSpy,
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    expect(
+      await screen.findByTestId('dpdp-first-login-banner')
+    ).toBeTruthy();
+    expect(screen.getByTestId('scoutmaster-profile-name').textContent).toBe(
+      longName
+    );
+    expect(screen.getByTestId('scoutmaster-mobile-bottom-nav')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('dpdp-consent-accept-btn'));
+    await waitFor(() => {
+      expect(consentSpy).toHaveBeenCalledWith('2026-12-v1');
+      expect(refreshSpy).toHaveBeenCalled();
+    });
+  });
+
+  it('ProfileSetupCard: requires DPDP consent acknowledgment before saving initial staff profile', async () => {
+    const saveSpy = vi
+      .spyOn(dataClient, 'upsertMyEmployeeProfile')
+      .mockResolvedValue(EMPLOYEE_PROFILE);
+
+    render(
+      React.createElement(ProfileSetupCard, {
+        session: {
+          userId: 'uid-new',
+          email: 'new.scout@gmail.com',
+          displayName: 'New Scout Master',
+          isAdmin: false,
+          mode: 'supabase',
+        },
+        employee: null,
+        schools: SAMPLE_SCHOOLS,
+        onboardingMode: 'auto_lock',
+        onSaved: async () => {},
+      })
+    );
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), {
+      target: { value: 'Kiran Kumar' },
+    });
+    fireEvent.change(screen.getByLabelText(/HSG ID/i), {
+      target: { value: 'HSG/TS/0010/2026' },
+    });
+    fireEvent.change(screen.getByLabelText(/Assigned School/i), {
+      target: { value: 'sch-hq' },
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Lock Profile/i })
+    );
+    expect(
+      await screen.findByText(/acknowledge the DPDP Act 2023/i)
+    ).toBeTruthy();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('profile-dpdp-consent-checkbox'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Lock Profile/i })
+    );
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('AdminPortal: bounds initial attendance fetch to 45d window, loads immutable audit logs, and renders mobile Concept 1 nav', async () => {
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    const listRecSpy = vi
+      .spyOn(dataClient, 'listAttendanceRecords')
+      .mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listHolidays').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listWorkingDayOverrides').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([]);
+    const listAuditSpy = vi
+      .spyOn(dataClient, 'listAdminAuditLogs')
+      .mockResolvedValue([
+        {
+          id: 'aud-99',
+          actor_user_id: null,
+          actor_email: ADMIN_SESSION.email,
+          action_type: 'employee_approved',
+          target_table: 'employees',
+          target_id: EMPLOYEE_PROFILE.id,
+          target_label: EMPLOYEE_PROFILE.full_name,
+          summary: 'Approved R. Sai',
+          before_state: null,
+          after_state: null,
+          metadata: {},
+          created_at: '2026-12-13T09:00:00.000Z',
+        },
+      ]);
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(AdminPortal, {
+          session: ADMIN_SESSION,
+          appConfig: APP_CONFIG,
+          onRefreshConfig: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    await waitFor(() => {
+      expect(listRecSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          limit: 500,
+          fromDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        })
+      );
+      expect(listAuditSpy).toHaveBeenCalledWith({ limit: 150 });
+    });
+
+    expect(screen.getByTestId('admin-mobile-bottom-nav')).toBeTruthy();
+    expect(screen.getByTestId('admin-mobile-overview-bento')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('admin-mobile-tab-metrics'));
+    const auditPanel = await screen.findByTestId('immutable-audit-log-panel');
+    expect(auditPanel.textContent).toContain('Approved R. Sai');
+    expect(within(auditPanel).getByTestId('export-audit-csv-btn')).toBeTruthy();
+    expect(within(auditPanel).getByTestId('sync-audit-mirror-btn')).toBeTruthy();
   });
 });

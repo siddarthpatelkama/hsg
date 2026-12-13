@@ -182,7 +182,23 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       /School could not be deleted/i
     );
 
-    // 3. Force delete unlinks employees & cheat_alerts, removes attendance_records, and deletes school
+    // 3. Force delete invokes force_delete_school_cascade RPC with typed phrase, and falls back to multi-table unlink/cascade on SQL 42883
+    const rpcSpy = vi
+      .spyOn(supa, 'rpc')
+      .mockResolvedValueOnce({ data: null, error: null } as never)
+      .mockResolvedValueOnce({
+        data: null,
+        error: { code: '42883', message: 'function does not exist' },
+      } as never);
+
+    await expect(
+      client.deleteSchool('sch-1', { force: true, confirmPhrase: 'DELETE' })
+    ).resolves.toBeUndefined();
+    expect(rpcSpy).toHaveBeenCalledWith('force_delete_school_cascade', {
+      p_school_id: 'sch-1',
+      p_confirm_phrase: 'DELETE',
+    });
+
     const calls: string[] = [];
     vi.spyOn(supa, 'from').mockImplementation(((table: string) => {
       calls.push(table);
@@ -352,7 +368,7 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     );
 
     await client.getSelfieSignedUrl('/attendance-selfies/u1/2026-12-13/ci.jpg');
-    expect(createSignedUrl).toHaveBeenCalledWith('u1/2026-12-13/ci.jpg', 600);
+    expect(createSignedUrl).toHaveBeenCalledWith('u1/2026-12-13/ci.jpg', 120);
 
     const createObjMock = vi.fn(() => 'blob:test');
     const urlCtor = URL as unknown as {

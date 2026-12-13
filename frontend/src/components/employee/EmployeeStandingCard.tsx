@@ -195,22 +195,22 @@ export const EmployeeStandingCard: React.FC<EmployeeStandingCardProps> = ({
           onClick={() =>
             setActiveDetail((prev) => (prev === 'rank' ? null : 'rank'))
           }
-          className={`flex flex-col justify-between rounded-xl border p-4 text-left shadow-sm transition ${
+          className={`flex min-w-0 flex-col justify-between rounded-xl border p-4 text-left shadow-sm transition ${
             activeDetail === 'rank'
               ? 'border-[#0B2545] bg-[#F8FAFC]'
               : 'border-[#E2E8F0] bg-white hover:border-[#0B2545]'
           }`}
         >
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-slate-500">
               <span>Rank</span>
-              <Award className="h-4 w-4 text-[#0B2545]" />
+              <Award className="h-4 w-4 shrink-0 text-[#0B2545]" />
             </div>
             {standing?.available ? (
               <>
                 <p
                   data-testid="employee-rank-headline"
-                  className="mt-2 text-lg font-bold tabular-nums text-[#0B2545]"
+                  className="mt-2 break-words text-lg font-bold tabular-nums text-[#0B2545]"
                 >
                   #{standing.rank} of {standing.total_peers}{' '}
                   <span className="text-xs font-semibold text-slate-600">
@@ -230,7 +230,7 @@ export const EmployeeStandingCard: React.FC<EmployeeStandingCardProps> = ({
               </>
             ) : (
               <>
-                <p className="mt-2 text-sm font-bold text-[#0B2545]">
+                <p className="mt-2 break-words text-sm font-bold text-[#0B2545]">
                   {designation}
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">

@@ -34,7 +34,7 @@ export interface SchoolsManagerTabProps {
   ) => Promise<void>;
   onDeleteSchool: (
     id: string,
-    options?: { force?: boolean }
+    options?: { force?: boolean; confirmPhrase?: string }
   ) => Promise<void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
@@ -162,6 +162,7 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
   const [forceDeletePromptId, setForceDeletePromptId] = useState<string | null>(
     null
   );
+  const [forceDeleteConfirmText, setForceDeleteConfirmText] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [directorySuccess, setDirectorySuccess] = useState<string | null>(null);
@@ -671,19 +672,29 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
     school: School,
     force = false
   ) => {
+    if (force && forceDeleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setDirectoryError('Type DELETE to permanently remove this school and its linked attendance records.');
+      return;
+    }
     setDeletingId(school.id);
     setDirectoryError(null);
     setDirectorySuccess(null);
     try {
-      await onDeleteSchool(school.id, force ? { force: true } : undefined);
+      await onDeleteSchool(
+        school.id,
+        force
+          ? { force: true, confirmPhrase: forceDeleteConfirmText.trim().toUpperCase() }
+          : undefined
+      );
       setConfirmDeleteId(null);
       setForceDeletePromptId(null);
+      setForceDeleteConfirmText('');
       if (editingSchoolId === school.id) {
         resetForm();
       }
       setDirectorySuccess(
         force
-          ? `Deleted "${school.name}" and its linked attendance logs.`
+          ? `Deleted "${school.name}" and its linked attendance logs (logged to immutable audit trail).`
           : `Deleted "${school.name}".`
       );
     } catch (err) {
@@ -696,8 +707,9 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
       if (!force && (code === 'SCHOOL_HAS_ATTENDANCE' || msg.includes('SCHOOL_HAS_ATTENDANCE'))) {
         setConfirmDeleteId(null);
         setForceDeletePromptId(school.id);
+        setForceDeleteConfirmText('');
         setDirectoryError(
-          `"${school.name}" has recorded attendance history. Use "Deactivate" on its row to keep history, or "Delete + Logs" to permanently remove it.`
+          `"${school.name}" has recorded attendance history. Use "Deactivate" to preserve logs, or type DELETE to permanently delete this school and its attendance records.`
         );
       } else {
         setDirectoryError(msg);
@@ -1281,12 +1293,24 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                       </button>
 
                       {forceDeletePromptId === sch.id ? (
-                        <>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <input
+                            type="text"
+                            data-testid="force-delete-confirm-input"
+                            aria-label="Type DELETE to confirm"
+                            value={forceDeleteConfirmText}
+                            onChange={(e) =>
+                              setForceDeleteConfirmText(e.target.value)
+                            }
+                            placeholder="Type DELETE"
+                            className="w-24 rounded-lg border border-red-300 bg-white px-2 py-1 text-[11px] font-mono uppercase text-red-900 placeholder:normal-case focus:border-red-500 focus:outline-none"
+                          />
                           <button
                             type="button"
                             disabled={deletingId === sch.id}
                             onClick={() => {
                               setForceDeletePromptId(null);
+                              setForceDeleteConfirmText('');
                               void handleToggleSchoolPatch(sch.id, {
                                 is_active: false,
                               }).then(() =>
@@ -1301,11 +1325,16 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                           </button>
                           <button
                             type="button"
-                            disabled={deletingId === sch.id}
+                            data-testid="force-delete-execute-btn"
+                            disabled={
+                              deletingId === sch.id ||
+                              forceDeleteConfirmText.trim().toUpperCase() !==
+                                'DELETE'
+                            }
                             onClick={() =>
                               void handleExecuteDeleteSchool(sch, true)
                             }
-                            className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {deletingId === sch.id && (
                               <Loader2 className="h-3 w-3 animate-spin" />
@@ -1317,13 +1346,14 @@ export const SchoolsManagerTab: React.FC<SchoolsManagerTabProps> = ({
                             disabled={deletingId === sch.id}
                             onClick={() => {
                               setForceDeletePromptId(null);
+                              setForceDeleteConfirmText('');
                               setDirectoryError(null);
                             }}
                             className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
                           >
                             Cancel
                           </button>
-                        </>
+                        </div>
                       ) : confirmDeleteId === sch.id ? (
                         <>
                           <button

@@ -158,7 +158,7 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
           type="button"
           onClick={() => void onRefresh()}
           disabled={loading}
-          className="inline-flex items-center gap-2 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-60"
+          className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-60 sm:w-auto sm:self-start"
         >
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           Refresh Live Data
@@ -173,7 +173,140 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
         </>
       ) : (
       <>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      {/* Mobile Concept 1 (<640px): Hero Attendance Progress Card + 2x2 Bento KPI Grid */}
+      <div
+        data-testid="admin-mobile-overview-bento"
+        className="space-y-3 sm:hidden"
+      >
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Checked In Today (IST)
+              </span>
+              <p className="mt-1 text-2xl font-bold text-[#15803D] tabular-nums">
+                {stats.checkedInToday}{' '}
+                <span className="text-sm font-medium text-slate-400">
+                  / {stats.approvedStaff} Staff
+                </span>
+              </p>
+            </div>
+            <CheckCircle2 className="h-6 w-6 shrink-0 text-[#15803D]" />
+          </div>
+          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              className="h-full rounded-full bg-[#15803D] transition-all"
+              style={{
+                width: `${
+                  stats.approvedStaff > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (stats.checkedInToday / stats.approvedStaff) * 100
+                        )
+                      )
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{stats.checkedOutToday} completed check-out</span>
+            <span className="font-semibold text-[#0B2545] tabular-nums">
+              {stats.approvedStaff > 0
+                ? Math.min(
+                    100,
+                    Math.round((stats.checkedInToday / stats.approvedStaff) * 100)
+                  )
+                : 0}
+              % present
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Approved Staff
+              </span>
+              <Users className="h-4 w-4 text-[#0B2545]" />
+            </div>
+            <p className="mt-1.5 text-2xl font-bold text-[#0B2545] tabular-nums">
+              {stats.approvedStaff}
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              {stats.pendingStaff > 0
+                ? `${stats.pendingStaff} pending`
+                : 'All active'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Full / Half Day
+              </span>
+              <Clock className="h-4 w-4 text-[#D97706]" />
+            </div>
+            <p className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">
+              {stats.fullDayToday}{' '}
+              <span className="text-base font-medium text-slate-400">/</span>{' '}
+              <span className="text-[#D97706]">{stats.halfDayToday}</span>
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">Today IST</p>
+          </div>
+
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Outside Excp.
+              </span>
+              <MapPinOff className="h-4 w-4 text-amber-600" />
+            </div>
+            <p className="mt-1.5 text-2xl font-bold text-amber-700 tabular-nums">
+              {stats.outsideExceptionsToday}
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              {stats.outsideExceptionsTotal} total
+            </p>
+          </div>
+
+          <div
+            className={`rounded-xl border p-3.5 shadow-sm ${
+              stats.unresolvedAlerts > 0
+                ? 'border-red-200 bg-red-50/70'
+                : 'border-[#E2E8F0] bg-white'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                Open Alerts
+              </span>
+              <ShieldAlert
+                className={`h-4 w-4 ${
+                  stats.unresolvedAlerts > 0 ? 'text-red-600' : 'text-slate-400'
+                }`}
+              />
+            </div>
+            <p
+              className={`mt-1.5 text-2xl font-bold tabular-nums ${
+                stats.unresolvedAlerts > 0 ? 'text-red-700' : 'text-slate-800'
+              }`}
+            >
+              {stats.unresolvedAlerts}
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              {stats.criticalAlerts > 0
+                ? `${stats.criticalAlerts} high/crit`
+                : 'No high risk'}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Desktop 5-Column KPI Grid */}
+      <div className="hidden gap-4 sm:grid sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">

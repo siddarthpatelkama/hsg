@@ -16,8 +16,6 @@ export const LegalPage: React.FC<LegalPageProps> = ({
 
   return (
     <div className="safe-page-shell min-h-screen bg-[#F8FAFC] text-[#0F172A]">
-      <div className="h-[2px] w-full bg-[#0B2545]" />
-
       <header className="border-b border-[#E2E8F0] bg-white px-4 py-4 sm:px-6">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -104,21 +102,39 @@ export const LegalPage: React.FC<LegalPageProps> = ({
 
               <section className="space-y-2 text-sm leading-relaxed text-slate-700">
                 <h3 className="text-base font-bold text-[#0B2545]">
-                  2. Attendance Location (GPS) &amp; Live Camera Selfies
+                  2. Lawful Basis &amp; Purpose Limitation (DPDP Act, 2023)
                 </h3>
+                <p>
+                  Personal data is processed strictly for{' '}
+                  <strong>
+                    employment and volunteer duty verification for Hindustan
+                    Scouts &amp; Guides — Telangana
+                  </strong>
+                  , specifically attendance muster rolls and geofence check-in
+                  verification. Data is never used for behavioral analytics,
+                  profiling, advertising, or commercial sale. Consent is captured
+                  at first login, and operational attendance timestamps are stored
+                  separately from biometric-adjacent verification selfies.
+                </p>
                 <ul className="list-disc space-y-1.5 pl-5">
                   <li>
                     <strong>GPS Location Data:</strong> Acquired only when a
                     signed-in staff member initiates Check-In, Check-Out, or
-                    refreshes geofence verification to compute distance against
-                    assigned Telangana school coordinates.
+                    refreshes geofence verification against assigned Telangana
+                    school coordinates.
                   </li>
                   <li>
-                    <strong>Live Camera Capture:</strong> Captured on explicit
-                    user action exclusively for institutional attendance
-                    verification and stored securely inside private Supabase
-                    Storage accessible only to the staff member and authorized
-                    State HQ Admins.
+                    <strong>Live Camera Selfies &amp; Shorter Retention:</strong>{' '}
+                    Captured only on explicit user action for shift verification,
+                    viewed exclusively via short-lived (120-second) signed URLs,
+                    and automatically purged on the shorter State HQ Selfie
+                    Retention schedule (configurable at 30, 60, 90, 180, or 365
+                    days; default 90 days) separately from long-term attendance
+                    register dates/times.
+                  </li>
+                  <li>
+                    <strong>Ephemeral Anti-Cheat Telemetry:</strong> App
+                    session diagnostics expire automatically after 15 or 30 days.
                   </li>
                 </ul>
               </section>
@@ -128,29 +144,32 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   3. Security, Storage &amp; Access Controls
                 </h3>
                 <p>
-                  Attendance logs, school geofence checks, and verification
-                  selfies are stored under PostgreSQL Row Level Security (RLS)
-                  policies restricted to authenticated accounts and State
-                  Headquarters administrators. Unsent draft photos remain only in
-                  local session storage until submitted, discarded, or the
-                  application is closed.
+                  Attendance logs, school geofence checks, immutable admin audit
+                  records, and verification selfies are stored under PostgreSQL
+                  Row Level Security (RLS) policies restricted to authenticated
+                  accounts and State Headquarters administrators. Unsent draft
+                  photos remain only in local session storage until submitted,
+                  discarded, or the application is closed.
                 </p>
               </section>
 
               <section className="space-y-2 text-sm leading-relaxed text-slate-700">
                 <h3 className="text-base font-bold text-[#0B2545]">
-                  4. Account &amp; Data Inquiries
+                  4. Data Principal Rights &amp; Grievance Contact (DPDP Act 2023)
                 </h3>
                 <p>
-                  Authorized staff and State HQ coordinators may contact{' '}
+                  Under India&apos;s Digital Personal Data Protection Act, 2023,
+                  authorized staff may request access, correction of inaccurate
+                  profile fields, withdrawal of non-essential processing consent,
+                  or grievance redressal by contacting the{' '}
+                  <strong>State HQ Grievance Officer</strong> at{' '}
                   <a
                     href="mailto:hindustanscoutsandguidestg@gmail.com"
                     className="font-semibold text-[#0B2545] underline"
                   >
                     hindustanscoutsandguidestg@gmail.com
-                  </a>{' '}
-                  regarding account updates, access removal, or data retention
-                  requests.
+                  </a>
+                  .
                 </p>
               </section>
             </>
@@ -193,23 +212,27 @@ export const LegalPage: React.FC<LegalPageProps> = ({
 
               <section className="space-y-2 text-sm leading-relaxed text-slate-700">
                 <h3 className="text-base font-bold text-[#0B2545]">
-                  3. Accuracy of Attendance Records &amp; Working Rules
+                  3. Retention Separation, Governance Audit &amp; Working Rules
                 </h3>
                 <p>
                   Server-derived Indian Standard Time (IST) timestamps,
                   Full-Day/Half-Day selections, and geofence status records are
-                  governed by State HQ policies configured by authorized
-                  administrators.
+                  governed by State HQ policies strictly for employment and
+                  volunteer duty verification. Administrative actions are logged
+                  in an immutable governance audit trail, while verification
+                  selfie files expire automatically on a shorter retention window
+                  than official attendance register logs.
                 </p>
               </section>
 
               <section className="space-y-2 text-sm leading-relaxed text-slate-700">
                 <h3 className="text-base font-bold text-[#0B2545]">
-                  4. Administration &amp; Support
+                  4. Administration &amp; Grievance Redressal
                 </h3>
                 <p>
-                  Access approval, profile locks, and administrative updates are
-                  managed by State Headquarters at{' '}
+                  Access approval, profile locks, DPDP data requests, and
+                  administrative support are handled by the State HQ Grievance
+                  Officer at{' '}
                   <a
                     href="mailto:hindustanscoutsandguidestg@gmail.com"
                     className="font-semibold text-[#0B2545] underline"

@@ -9,6 +9,8 @@ import {
   Lock,
   LogIn,
   LogOut,
+  ShieldCheck,
+  User,
 } from 'lucide-react';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
 import { StatusBadge } from '../../components/common/StatusBadge';
@@ -166,6 +168,32 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     },
     []
   );
+
+  const [dpdpConsentBusy, setDpdpConsentBusy] = useState(false);
+  const [dpdpConsentError, setDpdpConsentError] = useState<string | null>(null);
+  const profileSectionRef = useRef<HTMLElement | null>(null);
+
+  const handleAcceptDpdpConsent = async () => {
+    setDpdpConsentBusy(true);
+    setDpdpConsentError(null);
+    try {
+      await dataClient.recordMyDpdpConsent('2026-12-v1');
+      await onRefreshProfile();
+      showToast({
+        variant: 'success',
+        title: 'Privacy Notice Recorded',
+        description: 'DPDP Act 2023 attendance verification consent saved.',
+      });
+    } catch (err) {
+      setDpdpConsentError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to record privacy consent.'
+      );
+    } finally {
+      setDpdpConsentBusy(false);
+    }
+  };
 
   const handleSignOutWithDraftClear = useCallback(() => {
     try {
@@ -454,50 +482,139 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           <>
             {/* 1. Employee Profile Box */}
             <section
+              ref={profileSectionRef}
               data-testid="scoutmaster-profile-box"
               className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-bold text-[#0B2545]">
-                      {employee.full_name}
-                    </h2>
-                    <StatusBadge variant="success">Approved</StatusBadge>
-                    <StatusBadge variant="neutral">Logged In</StatusBadge>
-                    {employee.profile_locked && (
-                      <StatusBadge variant="neutral">
-                        <Lock className="h-3 w-3" />
-                        Locked
-                      </StatusBadge>
-                    )}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div
+                    aria-hidden="true"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold uppercase text-[#0B2545] sm:h-11 sm:w-11 sm:text-sm"
+                  >
+                    {employee.full_name
+                      .trim()
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((part) => part.charAt(0))
+                      .join('') || 'SG'}
                   </div>
 
-                  <p className="text-xs text-slate-600">
-                    HSG ID:{' '}
-                    <span className="font-semibold tabular-nums text-[#0F172A]">
-                      {employee.hsg_id}
-                    </span>{' '}
-                    · Role:{' '}
-                    <span className="font-semibold text-[#0F172A]">
-                      {employee.designation}
-                    </span>
-                    {assignedSchool ? ` · ${assignedSchool.name}` : ''}
-                  </p>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+                      <h2
+                        data-testid="scoutmaster-profile-name"
+                        className="min-w-0 break-words text-[15px] font-bold leading-snug text-[#0B2545] sm:text-base"
+                      >
+                        {employee.full_name}
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge variant="success">Approved</StatusBadge>
+                        <StatusBadge variant="neutral">Logged In</StatusBadge>
+                        {employee.profile_locked && (
+                          <StatusBadge variant="neutral">
+                            <Lock className="h-3 w-3" />
+                            Locked
+                          </StatusBadge>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="break-words text-xs leading-relaxed text-slate-600">
+                      HSG ID:{' '}
+                      <span className="font-semibold tabular-nums text-[#0F172A]">
+                        {employee.hsg_id}
+                      </span>{' '}
+                      · Role:{' '}
+                      <span className="font-semibold text-[#0F172A]">
+                        {employee.designation}
+                      </span>
+                      {assignedSchool ? ` · ${assignedSchool.name}` : ''}
+                    </p>
+                  </div>
                 </div>
 
                 {appConfig.allow_field_profile_edit && (
                   <button
                     type="button"
                     onClick={() => setEditDrawerOpen((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC]"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] sm:px-3"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
-                    {editDrawerOpen ? 'Close Editor' : 'Edit Profile'}
+                    <span className="hidden sm:inline">
+                      {editDrawerOpen ? 'Close Editor' : 'Edit Profile'}
+                    </span>
+                    <span className="sm:hidden">
+                      {editDrawerOpen ? 'Close' : 'Edit'}
+                    </span>
                   </button>
                 )}
               </div>
             </section>
+
+            {/* First-Login DPDP Act 2023 Purpose & Selfie Retention Notice (when explicitly unset) */}
+            {employee.dpdp_consent_at === null && (
+              <section
+                data-testid="dpdp-first-login-banner"
+                role="region"
+                aria-label="DPDP Act 2023 Data Notice"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-slate-800 shadow-sm sm:p-5"
+              >
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#0B2545]" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <h3 className="text-sm font-bold text-[#0B2545]">
+                      First-Login Data &amp; Privacy Notice (DPDP Act 2023)
+                    </h3>
+                    <p className="leading-relaxed text-slate-700">
+                      Your Google account identity, GPS verification coordinates,
+                      and live check-in/check-out selfies are collected strictly
+                      for{' '}
+                      <strong>
+                        employment/volunteer duty verification for HSG Telangana
+                      </strong>{' '}
+                      (not analytics or third-party sharing). Live selfie photos
+                      expire automatically after{' '}
+                      <strong>{appConfig.selfie_retention_days ?? 90} days</strong>
+                      , separately from your operational attendance register.
+                      Grievance Officer:{' '}
+                      <a
+                        href="mailto:hindustanscoutsandguidestg@gmail.com"
+                        className="font-semibold text-[#0B2545] underline"
+                      >
+                        hindustanscoutsandguidestg@gmail.com
+                      </a>{' '}
+                      ·{' '}
+                      <a
+                        href="/privacy"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-[#0B2545] underline"
+                      >
+                        Privacy Policy
+                      </a>
+                      .
+                    </p>
+                    {dpdpConsentError && (
+                      <p className="font-semibold text-red-700">
+                        {dpdpConsentError}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="dpdp-consent-accept-btn"
+                      disabled={dpdpConsentBusy}
+                      onClick={() => void handleAcceptDpdpConsent()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#133560] disabled:opacity-60"
+                    >
+                      {dpdpConsentBusy
+                        ? 'Recording Consent...'
+                        : 'I Agree & Continue'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {appConfig.allow_field_profile_edit && editDrawerOpen && (
               <ProfileSetupCard
@@ -542,13 +659,13 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     </div>
                   ) : null}
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     <button
                       type="button"
                       data-testid="staff-checkin-btn"
                       disabled={isHolidayLocked}
                       onClick={handlePressCheckin}
-                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 sm:px-4 sm:py-3.5 ${
                         isHolidayLocked
                           ? 'border-slate-200 bg-slate-100 text-slate-500'
                           : activeAction === 'checkin'
@@ -558,12 +675,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                               : 'border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133560]'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <LogIn className="h-5 w-5 shrink-0" />
-                        <div>
-                          <div className="text-sm font-bold">Check-In</div>
+                      <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+                        <LogIn className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold sm:text-sm">Check-In</div>
                           <div
-                            className={`text-[11px] ${
+                            className={`text-[10px] leading-tight sm:text-[11px] ${
                               isHolidayLocked
                                 ? 'text-slate-500'
                                 : activeAction === 'checkin' || !hasCheckedInToday
@@ -577,7 +694,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                                 ? `Recorded ${formatIstDateTime(todayRecord?.checkin_at)} IST`
                                 : drafts.checkin?.photoDataUrl
                                   ? 'Saved selfie draft ready · tap to resume'
-                                  : 'Start camera + GPS check-in'}
+                                  : 'Camera + GPS check-in'}
                           </div>
                         </div>
                       </div>
@@ -591,7 +708,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       data-testid="staff-checkout-btn"
                       disabled={isHolidayLocked}
                       onClick={handlePressCheckout}
-                      className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 sm:px-4 sm:py-3.5 ${
                         isHolidayLocked
                           ? 'border-slate-200 bg-slate-100 text-slate-500'
                           : activeAction === 'checkout'
@@ -922,6 +1039,95 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           </>
         )}
       </main>
+
+      {/* Mobile Concept A: Fixed Pure-White 4-Tab Bottom Navigation Bar (<640px) */}
+      {employee && (
+        <nav
+          aria-label="Mobile staff navigation"
+          data-testid="scoutmaster-mobile-bottom-nav"
+          className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[#E2E8F0] bg-white pb-[env(safe-area-inset-bottom,0px)] sm:hidden"
+        >
+          <div className="grid grid-cols-4">
+            <button
+              type="button"
+              data-testid="scoutmaster-mobile-tab-punch"
+              onClick={() => {
+                if (!isHolidayLocked && !hasCheckedInToday) {
+                  handlePressCheckin();
+                } else if (!isHolidayLocked && !hasCheckedOutToday) {
+                  handlePressCheckout();
+                } else {
+                  setCalendarOpen(false);
+                  setActiveHistory(null);
+                }
+                scrollRefIntoView(actionSectionRef);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
+                !calendarOpen && activeHistory === null
+                  ? 'border-[#0B2545] text-[#0B2545]'
+                  : 'border-transparent text-slate-500 hover:text-[#0B2545]'
+              }`}
+            >
+              <LogIn className="h-4 w-4" />
+              <span>Punch</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scoutmaster-mobile-tab-history"
+              onClick={() => {
+                setActionNotice(null);
+                setActionSuccess(null);
+                setActiveAction(null);
+                setCalendarOpen(false);
+                setActiveHistory('full');
+                void refreshHistoryOnly();
+                scrollRefIntoView(historySectionRef);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
+                !calendarOpen && activeHistory !== null
+                  ? 'border-[#0B2545] text-[#0B2545]'
+                  : 'border-transparent text-slate-500 hover:text-[#0B2545]'
+              }`}
+            >
+              <History className="h-4 w-4" />
+              <span>History</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scoutmaster-mobile-tab-calendar"
+              onClick={handleOpenCalendarFromStanding}
+              className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
+                calendarOpen
+                  ? 'border-[#0B2545] text-[#0B2545]'
+                  : 'border-transparent text-slate-500 hover:text-[#0B2545]'
+              }`}
+            >
+              <CalendarDays className="h-4 w-4" />
+              <span>Calendar</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scoutmaster-mobile-tab-profile"
+              onClick={() => {
+                setCalendarOpen(false);
+                setActiveHistory(null);
+                setActiveAction(null);
+                profileSectionRef.current?.scrollIntoView?.({
+                  behavior: 'smooth',
+                  block: 'start',
+                });
+              }}
+              className="flex flex-col items-center justify-center gap-0.5 border-t-2 border-transparent py-2 text-[10px] font-semibold text-slate-500 transition hover:text-[#0B2545]"
+            >
+              <User className="h-4 w-4" />
+              <span>Profile</span>
+            </button>
+          </div>
+        </nav>
+      )}
     </div>
   );
 };

@@ -6,6 +6,10 @@ import {
 } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import {
+  mirrorRecordToExternalStore,
+  type ExternalAuditRecord,
+} from './externalAuditSink.js';
+import {
   getServerTimePayload,
   verifyGeofencePayload,
 } from './geofenceValidator.js';
@@ -307,7 +311,8 @@ export function createAppServer(options: AppServerOptions = {}): Server {
     if (
       method === 'POST' &&
       (urlPath === '/api/webhooks/sheets-sync' ||
-        urlPath === '/api/webhooks/alert-notifier')
+        urlPath === '/api/webhooks/alert-notifier' ||
+        urlPath === '/api/webhooks/audit-mirror')
     ) {
       if (requireWebhookSecret && !webhookSecret) {
         writeJson(
@@ -361,6 +366,40 @@ export function createAppServer(options: AppServerOptions = {}): Server {
           body as SheetsSyncWebhookPayload
         );
         writeJson(req, res, 200, result, allowedOrigins);
+        return;
+      }
+
+      if (urlPath === '/api/webhooks/audit-mirror') {
+        const candidate = (
+          body.record && typeof body.record === 'object' ? body.record : body
+        ) as Partial<ExternalAuditRecord>;
+        if (!candidate.id || !candidate.action_type) {
+          writeJson(
+            req,
+            res,
+            400,
+            {
+              ok: false,
+              error: 'Audit mirror payload requires record.id and record.action_type.',
+            },
+            allowedOrigins
+          );
+          return;
+        }
+        const outcome = await mirrorRecordToExternalStore({
+          id: String(candidate.id),
+          created_at: String(candidate.created_at ?? new Date().toISOString()),
+          actor_email: String(candidate.actor_email ?? 'unknown'),
+          action_type: String(candidate.action_type),
+          target_table: String(candidate.target_table ?? ''),
+          target_id: candidate.target_id ? String(candidate.target_id) : null,
+          target_label: String(candidate.target_label ?? ''),
+          summary: String(candidate.summary ?? ''),
+          before_state: candidate.before_state,
+          after_state: candidate.after_state,
+          metadata: candidate.metadata,
+        });
+        writeJson(req, res, 200, { ok: true, outcome }, allowedOrigins);
         return;
       }
 
@@ -462,6 +501,32 @@ export function createAppServer(options: AppServerOptions = {}): Server {
             ok: false,
             error:
               err instanceof Error ? err.message : 'Selfie cleanup failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/jobs/audit-mirror') {
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
+      }
+
+      try {
+        const resMirror = await adminClient.mirrorPendingAuditLogs(100);
+        writeJson(req, res, 200, resMirror, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'External audit mirror sync failed.',
           },
           allowedOrigins
         );
@@ -583,7 +648,7 @@ export function startDailyTelemetryRollupScheduler(
     Partial<
       Pick<
         SupabaseAdminClient,
-        'cleanupExpiredSelfies' | 'sendNightlyHqDigest'
+        'cleanupExpiredSelfies' | 'sendNightlyHqDigest' | 'mirrorPendingAuditLogs'
       >
     > = createSupabaseAdminClient(),
   options: { intervalMs?: number; initialDelayMs?: number } = {}
@@ -618,6 +683,9 @@ export function startDailyTelemetryRollupScheduler(
         console.log('[hsg-auto-rollup]', JSON.stringify(summary));
         if (adminClient.cleanupExpiredSelfies) {
           await adminClient.cleanupExpiredSelfies().catch(() => undefined);
+        }
+        if (adminClient.mirrorPendingAuditLogs) {
+          await adminClient.mirrorPendingAuditLogs(100).catch(() => undefined);
         }
         didWork = true;
       }
