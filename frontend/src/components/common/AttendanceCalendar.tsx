@@ -475,11 +475,25 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
           </div>
         </div>
 
-        {/* Crisp corner artwork on clean white surface */}
-        <div
-          className={`hidden rounded-xl border border-[#E2E8F0] px-2 py-1 sm:block ${monthTheme.cornerBgClass}`}
-        >
-          <CalendarThemeArtwork theme={monthTheme} />
+        {/* Crisp corner artwork & Highlighted Top-Right Close Button */}
+        <div className="flex shrink-0 items-start gap-2.5">
+          <div
+            className={`hidden rounded-xl border border-[#E2E8F0] px-2 py-1 sm:block ${monthTheme.cornerBgClass}`}
+          >
+            <CalendarThemeArtwork theme={monthTheme} />
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              data-testid="calendar-close-btn"
+              onClick={onClose}
+              aria-label="Close Calendar"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 shadow-sm transition hover:border-rose-400 hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
+            >
+              <X className="h-4 w-4 shrink-0" />
+              Close
+            </button>
+          )}
         </div>
       </div>
 
@@ -630,18 +644,6 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                 {todayLockStatus.isWorkingOverride
                   ? 'Today Is Working Day'
                   : 'Declare Today Working Day'}
-              </button>
-            )}
-
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close Calendar"
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-[#F8FAFC]"
-              >
-                <X className="h-3.5 w-3.5" />
-                Close
               </button>
             )}
           </div>
