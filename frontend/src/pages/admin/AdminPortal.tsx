@@ -265,8 +265,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         | 'default_geofence_radius_m'
         | 'admin_email'
         | 'checkin_cutoff_ist'
+        | 'full_day_checkout_after_ist'
         | 'working_days_mode'
-        | 'min_full_day_shift_minutes'
         | 'max_gps_accuracy_meters'
         | 'telemetry_retention_days'
       >
@@ -477,6 +477,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             employees={employees}
             schools={schools}
             checkinCutoffIst={appConfig.checkin_cutoff_ist ?? '09:30'}
+            fullDayCheckoutAfterIst={
+              appConfig.full_day_checkout_after_ist ?? '15:30'
+            }
             onRefresh={loadAllAdminData}
             loading={loading}
           />

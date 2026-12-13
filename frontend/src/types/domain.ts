@@ -155,8 +155,8 @@ export interface AppConfig {
   allow_field_profile_edit: boolean;
   default_geofence_radius_m: number;
   checkin_cutoff_ist?: string;
+  full_day_checkout_after_ist?: string;
   working_days_mode?: WorkingDaysMode;
-  min_full_day_shift_minutes?: number;
   max_gps_accuracy_meters?: number;
   telemetry_retention_days?: 15 | 30;
   updated_at: string;

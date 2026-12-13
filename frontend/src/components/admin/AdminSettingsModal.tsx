@@ -37,8 +37,8 @@ export interface AdminSettingsModalProps {
         | 'allow_field_profile_edit'
         | 'default_geofence_radius_m'
         | 'checkin_cutoff_ist'
+        | 'full_day_checkout_after_ist'
         | 'working_days_mode'
-        | 'min_full_day_shift_minutes'
         | 'max_gps_accuracy_meters'
         | 'telemetry_retention_days'
       >
@@ -70,11 +70,10 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [checkinCutoffIst, setCheckinCutoffIst] = useState<string>(
     appConfig.checkin_cutoff_ist ?? '09:30'
   );
+  const [fullDayCheckoutAfterIst, setFullDayCheckoutAfterIst] =
+    useState<string>(appConfig.full_day_checkout_after_ist ?? '15:30');
   const [workingDaysMode, setWorkingDaysMode] = useState<WorkingDaysMode>(
     appConfig.working_days_mode ?? 'mon_sat'
-  );
-  const [minShiftMinutes, setMinShiftMinutes] = useState<number>(
-    appConfig.min_full_day_shift_minutes ?? 30
   );
 
   // Section 2: GPS & Geofence Tuning
@@ -109,8 +108,10 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
 
   useEffect(() => {
     setCheckinCutoffIst(appConfig.checkin_cutoff_ist ?? '09:30');
+    setFullDayCheckoutAfterIst(
+      appConfig.full_day_checkout_after_ist ?? '15:30'
+    );
     setWorkingDaysMode(appConfig.working_days_mode ?? 'mon_sat');
-    setMinShiftMinutes(appConfig.min_full_day_shift_minutes ?? 30);
     setMaxAccuracyMeters(appConfig.max_gps_accuracy_meters ?? 150);
     setDefaultRadiusMeters(appConfig.default_geofence_radius_m ?? 200);
     setOnboardingMode(appConfig.onboarding_mode);
@@ -149,22 +150,25 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     setSuccessMsg(null);
 
     if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(checkinCutoffIst.trim())) {
-      setErrorMsg('Please select a valid Check-In Cutoff time (HH:MM).');
+      setErrorMsg('Please select a valid Last Check-In Cutoff time (HH:MM).');
+      return;
+    }
+    if (
+      !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(fullDayCheckoutAfterIst.trim())
+    ) {
+      setErrorMsg(
+        'Please select a valid Full-Day Check-Out After Timing (HH:MM).'
+      );
       return;
     }
 
-    const clampedShift = Math.max(
-      5,
-      Math.min(720, Math.round(Number(minShiftMinutes) || 30))
-    );
     setSavingConfig(true);
     try {
       await onUpdateAppConfig({
         checkin_cutoff_ist: checkinCutoffIst.trim(),
+        full_day_checkout_after_ist: fullDayCheckoutAfterIst.trim(),
         working_days_mode: workingDaysMode,
-        min_full_day_shift_minutes: clampedShift,
       });
-      setMinShiftMinutes(clampedShift);
       setSuccessMsg('Attendance & schedule rules saved.');
     } catch (err) {
       setErrorMsg(
@@ -519,14 +523,14 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                 className="space-y-4"
               >
                 <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white">
-                  {/* Row 1: Late Check-In Cutoff */}
+                  {/* Row 1: Last Check-In Cutoff */}
                   <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                     <div className="space-y-0.5 pr-4">
                       <label
                         htmlFor="setting-checkin-cutoff"
                         className="block text-sm font-semibold text-[#0F172A]"
                       >
-                        Late Check-In Cutoff (IST)
+                        Last Check-In Cutoff (IST)
                       </label>
                       <p className="text-xs text-slate-500">
                         Check-ins recorded after this IST time are tagged as Late in the Daily Register.
@@ -541,7 +545,31 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     />
                   </div>
 
-                  {/* Row 2: Working Days Schedule */}
+                  {/* Row 2: Full-Day Check-Out After Timing */}
+                  <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                    <div className="space-y-0.5 pr-4">
+                      <label
+                        htmlFor="setting-full-day-checkout-after"
+                        className="block text-sm font-semibold text-[#0F172A]"
+                      >
+                        Full-Day Check-Out After Timing (IST)
+                      </label>
+                      <p className="text-xs text-slate-500">
+                        Earliest IST time allowed for an on-time Full-Day check-out. Earlier Full-Day check-outs are tagged Early in the Daily Register (use Half Day for earlier departures).
+                      </p>
+                    </div>
+                    <input
+                      id="setting-full-day-checkout-after"
+                      type="time"
+                      value={fullDayCheckoutAfterIst}
+                      onChange={(e) =>
+                        setFullDayCheckoutAfterIst(e.target.value)
+                      }
+                      className="w-full shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold tabular-nums text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none sm:w-40"
+                    />
+                  </div>
+
+                  {/* Row 3: Working Days Schedule */}
                   <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                     <div className="space-y-0.5 pr-4">
                       <label
@@ -565,37 +593,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       <option value="mon_sat">Mon – Sat (6 days)</option>
                       <option value="mon_fri">Mon – Fri (5 days)</option>
                     </select>
-                  </div>
-
-                  {/* Row 3: Minimum Full-Day Shift Duration */}
-                  <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-                    <div className="space-y-0.5 pr-4">
-                      <label
-                        htmlFor="setting-min-shift"
-                        className="block text-sm font-semibold text-[#0F172A]"
-                      >
-                        Minimum Full-Day Shift (mins)
-                      </label>
-                      <p className="text-xs text-slate-500">
-                        Checking out of a Full-Day shift earlier than this duration raises a short-shift alert.
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <input
-                        id="setting-min-shift"
-                        type="number"
-                        min={5}
-                        max={720}
-                        value={minShiftMinutes}
-                        onChange={(e) =>
-                          setMinShiftMinutes(Number(e.target.value))
-                        }
-                        className="w-24 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-right text-xs font-semibold tabular-nums text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none"
-                      />
-                      <span className="text-xs font-medium text-slate-500">
-                        mins
-                      </span>
-                    </div>
                   </div>
                 </div>
 

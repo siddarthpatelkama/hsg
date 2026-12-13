@@ -176,7 +176,13 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
     /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(raw.checkin_cutoff_ist.trim())
       ? raw.checkin_cutoff_ist.trim()
       : '09:30';
-  const minShiftRaw = Number(raw.min_full_day_shift_minutes);
+  const checkoutAfterRaw =
+    typeof raw.full_day_checkout_after_ist === 'string' &&
+    /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(
+      raw.full_day_checkout_after_ist.trim()
+    )
+      ? raw.full_day_checkout_after_ist.trim()
+      : '15:30';
   const maxAccRaw = Number(raw.max_gps_accuracy_meters);
   const retentionRaw = Number(raw.telemetry_retention_days);
 
@@ -187,11 +193,8 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
     allow_field_profile_edit: Boolean(raw.allow_field_profile_edit),
     default_geofence_radius_m: Number(raw.default_geofence_radius_m) || 200,
     checkin_cutoff_ist: cutoffRaw,
+    full_day_checkout_after_ist: checkoutAfterRaw,
     working_days_mode: workingDays,
-    min_full_day_shift_minutes:
-      Number.isFinite(minShiftRaw) && minShiftRaw >= 5 && minShiftRaw <= 720
-        ? Math.round(minShiftRaw)
-        : 30,
     max_gps_accuracy_meters:
       Number.isFinite(maxAccRaw) && maxAccRaw >= 30 && maxAccRaw <= 1000
         ? Math.round(maxAccRaw)
@@ -381,8 +384,8 @@ export const dataClient = {
         | 'default_geofence_radius_m'
         | 'admin_email'
         | 'checkin_cutoff_ist'
+        | 'full_day_checkout_after_ist'
         | 'working_days_mode'
-        | 'min_full_day_shift_minutes'
         | 'max_gps_accuracy_meters'
         | 'telemetry_retention_days'
       >
@@ -398,6 +401,12 @@ export const dataClient = {
       ...(patch.checkin_cutoff_ist
         ? { checkin_cutoff_ist: patch.checkin_cutoff_ist.trim() }
         : {}),
+      ...(patch.full_day_checkout_after_ist
+        ? {
+            full_day_checkout_after_ist:
+              patch.full_day_checkout_after_ist.trim(),
+          }
+        : {}),
       updated_at: new Date().toISOString(),
     };
 
@@ -410,6 +419,11 @@ export const dataClient = {
 
     if (error) {
       const msg = `${error.code ?? ''} ${error.message ?? ''} ${error.details ?? ''}`;
+      if (/full_day_checkout_after_ist/i.test(msg)) {
+        throw new Error(
+          'Full-Day check-out timing column is not yet in Supabase. Run backend/supabase/migrations/013_checkout_after_timing.sql in Supabase SQL Editor first.'
+        );
+      }
       if (/telemetry_retention_days/i.test(msg)) {
         throw new Error(
           'Telemetry retention settings column is not yet in Supabase. Run backend/supabase/migrations/009_telemetry_summaries_and_retention.sql in Supabase SQL Editor first.'
@@ -418,7 +432,7 @@ export const dataClient = {
       if (
         error.code === 'PGRST204' ||
         error.code === '42703' ||
-        /checkin_cutoff_ist|working_days_mode|min_full_day_shift_minutes|max_gps_accuracy_meters/i.test(
+        /checkin_cutoff_ist|working_days_mode|max_gps_accuracy_meters/i.test(
           msg
         )
       ) {

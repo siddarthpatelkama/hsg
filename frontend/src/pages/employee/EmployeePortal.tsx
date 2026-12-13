@@ -656,6 +656,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     schools={schools}
                     todayRecord={todayRecord}
                     maxAccuracyMeters={appConfig.max_gps_accuracy_meters ?? 150}
+                    fullDayCheckoutAfterIst={
+                      appConfig.full_day_checkout_after_ist ?? '15:30'
+                    }
                     requestedAction={activeAction ?? undefined}
                     draft={
                       activeAction ? (drafts[activeAction] ?? null) : null

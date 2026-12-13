@@ -14,22 +14,52 @@ import type {
   WorkingDaysMode,
 } from '../types/domain';
 
-export function isCheckinAfterCutoff(
-  iso: string | null | undefined,
-  cutoffHHMM = '09:30'
-): boolean {
-  if (!iso) return false;
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return false;
-  if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(cutoffHHMM)) return false;
+const HHMM_REGEX = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
-  const hhmm = new Intl.DateTimeFormat('en-GB', {
+export function getIstTimeHHMM(
+  iso: string | null | undefined
+): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+
+  return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Kolkata',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
   }).format(dt);
+}
+
+export function formatHHMMTo12Hour(hhmm: string): string {
+  if (!HHMM_REGEX.test(hhmm)) return hhmm;
+  const [hStr, mStr] = hhmm.split(':');
+  const h24 = Number(hStr);
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  return `${String(h12).padStart(2, '0')}:${mStr} ${period}`;
+}
+
+export function isCheckinAfterCutoff(
+  iso: string | null | undefined,
+  cutoffHHMM = '09:30'
+): boolean {
+  if (!HHMM_REGEX.test(cutoffHHMM)) return false;
+  const hhmm = getIstTimeHHMM(iso);
+  if (!hhmm) return false;
   return hhmm > cutoffHHMM;
+}
+
+export function isFullDayCheckoutBeforeTiming(
+  iso: string | null | undefined,
+  fullDayAfterHHMM = '15:30',
+  attendanceType: 'full_day' | 'half_day' = 'full_day'
+): boolean {
+  if (attendanceType !== 'full_day') return false;
+  if (!HHMM_REGEX.test(fullDayAfterHHMM)) return false;
+  const hhmm = getIstTimeHHMM(iso);
+  if (!hhmm) return false;
+  return hhmm < fullDayAfterHHMM;
 }
 
 export function getIstDateString(date = new Date()): string {

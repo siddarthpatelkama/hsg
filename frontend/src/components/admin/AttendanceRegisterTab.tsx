@@ -21,6 +21,7 @@ import {
   exportDailyRegisterCsv,
   formatIstDateTime,
   isCheckinAfterCutoff,
+  isFullDayCheckoutBeforeTiming,
 } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
 
@@ -29,6 +30,7 @@ export interface AttendanceRegisterTabProps {
   employees: Employee[];
   schools: School[];
   checkinCutoffIst?: string;
+  fullDayCheckoutAfterIst?: string;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -71,6 +73,7 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
   employees,
   schools,
   checkinCutoffIst = '09:30',
+  fullDayCheckoutAfterIst = '15:30',
   onRefresh,
   loading = false,
 }) => {
@@ -529,8 +532,15 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       <td className="px-3 py-3">
                         {rec.checkout_at ? (
                           <div className="space-y-1">
-                            <div className="font-medium text-slate-800">
-                              {formatIstDateTime(rec.checkout_at)}
+                            <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                              <span>{formatIstDateTime(rec.checkout_at)}</span>
+                              {isFullDayCheckoutBeforeTiming(
+                                rec.checkout_at,
+                                fullDayCheckoutAfterIst,
+                                rec.attendance_type
+                              ) && (
+                                <StatusBadge variant="warning">Early</StatusBadge>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono text-[11px] text-slate-600">

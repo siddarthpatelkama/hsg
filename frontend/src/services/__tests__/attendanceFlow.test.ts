@@ -501,6 +501,15 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql12).toContain('designation_peer_count');
     expect(sql12).toContain('all_staff');
     expect(sql12).not.toMatch(/\bDROP TABLE\b/i);
+
+    const sql13 = readFileSync(
+      resolve(migDir, '013_checkout_after_timing.sql'),
+      'utf8'
+    );
+    expect(sql13).toContain('full_day_checkout_after_ist');
+    expect(sql13).toContain('v_now_ist_time < v_full_day_checkout_after_ist::time');
+    expect(sql13).not.toContain('min_full_day_shift_minutes');
+    expect(sql13).not.toMatch(/\bDROP TABLE\b/i);
   });
 
   it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {
@@ -544,8 +553,9 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
 
     const cfg = await client.getAppConfig();
     expect(cfg.checkin_cutoff_ist).toBe('09:30');
+    expect(cfg.full_day_checkout_after_ist).toBe('15:30');
     expect(cfg.working_days_mode).toBe('mon_sat');
-    expect(cfg.min_full_day_shift_minutes).toBe(30);
+    expect((cfg as unknown as Record<string, unknown>).min_full_day_shift_minutes).toBeUndefined();
     expect(cfg.max_gps_accuracy_meters).toBe(150);
     expect(cfg.telemetry_retention_days).toBe(30);
 

@@ -109,8 +109,8 @@ const APP_CONFIG: AppConfig = {
   allow_field_profile_edit: false,
   default_geofence_radius_m: 200,
   checkin_cutoff_ist: '09:30',
+  full_day_checkout_after_ist: '15:30',
   working_days_mode: 'mon_sat',
-  min_full_day_shift_minutes: 30,
   max_gps_accuracy_meters: 150,
   updated_at: '2026-12-10T00:00:00.000Z',
 };
@@ -675,17 +675,20 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       within(dialog).getByRole('heading', { name: 'Attendance & Schedule' })
     ).toBeTruthy();
 
+    expect(
+      within(dialog).queryByLabelText(/Minimum Full-Day Shift/i)
+    ).toBeNull();
     fireEvent.change(
-      within(dialog).getByLabelText(/Late Check-In Cutoff \(IST\)/i),
+      within(dialog).getByLabelText(/Last Check-In Cutoff \(IST\)/i),
       { target: { value: '09:15' } }
+    );
+    fireEvent.change(
+      within(dialog).getByLabelText(/Full-Day Check-Out After Timing \(IST\)/i),
+      { target: { value: '16:00' } }
     );
     fireEvent.change(
       within(dialog).getByLabelText(/Working Days Schedule/i),
       { target: { value: 'mon_fri' } }
-    );
-    fireEvent.change(
-      within(dialog).getByLabelText(/Minimum Full-Day Shift/i),
-      { target: { value: '45' } }
     );
     fireEvent.click(
       within(dialog).getByRole('button', { name: /Save Attendance Rules/i })
@@ -694,8 +697,8 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     await waitFor(() => {
       expect(updateCfgSpy).toHaveBeenCalledWith({
         checkin_cutoff_ist: '09:15',
+        full_day_checkout_after_ist: '16:00',
         working_days_mode: 'mon_fri',
-        min_full_day_shift_minutes: 45,
       });
       expect(refreshCfgSpy).toHaveBeenCalled();
     });

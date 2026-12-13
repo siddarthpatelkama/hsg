@@ -16,9 +16,11 @@ import {
   escapeCsvCell,
   exportDailyRegisterCsv,
   exportMonthlyReportCsv,
+  formatHHMMTo12Hour,
   formatIstDateTime,
   getTodayHolidayLockStatus,
   isCheckinAfterCutoff,
+  isFullDayCheckoutBeforeTiming,
 } from '../monthlyReport';
 import {
   IMPORTANT_DAYS_CATALOG,
@@ -136,6 +138,20 @@ describe('computeMonthlyWorkingDays', () => {
     expect(isCheckinAfterCutoff('2025-01-10T04:05:00.000Z', '09:30')).toBe(
       true
     );
+
+    // Full-Day check-out timing check: 08:30 UTC = 14:00 IST (early vs 15:30), 10:05 UTC = 15:35 IST (on time)
+    expect(
+      isFullDayCheckoutBeforeTiming('2025-01-10T08:30:00.000Z', '15:30', 'full_day')
+    ).toBe(true);
+    expect(
+      isFullDayCheckoutBeforeTiming('2025-01-10T10:05:00.000Z', '15:30', 'full_day')
+    ).toBe(false);
+    // Half-day check-out before 15:30 IST is normal and must NOT be flagged early
+    expect(
+      isFullDayCheckoutBeforeTiming('2025-01-10T08:30:00.000Z', '15:30', 'half_day')
+    ).toBe(false);
+    expect(formatHHMMTo12Hour('09:30')).toBe('09:30 AM');
+    expect(formatHHMMTo12Hour('15:30')).toBe('03:30 PM');
   });
 });
 

@@ -14,8 +14,10 @@ import {
   evaluateGeofence,
 } from '../../services/geofence';
 import {
+  formatHHMMTo12Hour,
   formatIstDateTime,
   getIstDateString,
+  isFullDayCheckoutBeforeTiming,
 } from '../../services/monthlyReport';
 import type {
   AttendanceActionType,
@@ -58,6 +60,7 @@ export interface AttendanceActionCardProps {
   schools: School[];
   todayRecord: AttendanceRecord | null;
   maxAccuracyMeters?: number;
+  fullDayCheckoutAfterIst?: string;
   requestedAction?: AttendanceActionType;
   draft?: AttendanceActionDraft | null;
   onDraftChange?: (draft: AttendanceActionDraft) => void;
@@ -97,6 +100,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   schools,
   todayRecord,
   maxAccuracyMeters = 150,
+  fullDayCheckoutAfterIst = '15:30',
   requestedAction,
   draft,
   onDraftChange,
@@ -666,6 +670,23 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
                 );
               })}
             </div>
+            {nextAction === 'checkout' &&
+              attendanceType === 'full_day' &&
+              isFullDayCheckoutBeforeTiming(
+                now.toISOString(),
+                fullDayCheckoutAfterIst,
+                'full_day'
+              ) && (
+                <p
+                  data-testid="early-checkout-timing-hint"
+                  className="mt-1.5 text-[11px] font-medium text-amber-700"
+                >
+                  Full-Day Check-Out timing is after{' '}
+                  {formatHHMMTo12Hour(fullDayCheckoutAfterIst)} IST — checking
+                  out earlier as Full Day tags Early Check-Out (or select Half
+                  Day).
+                </p>
+              )}
           </div>
         </div>
 
