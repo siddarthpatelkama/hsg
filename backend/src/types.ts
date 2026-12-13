@@ -20,6 +20,7 @@ export interface GeofenceVerifyRequest {
   schoolLng: number;
   radiusMeters?: number;
   geofenceMode?: GeofenceMode;
+  maxAccuracyMeters?: number;
 }
 
 export interface GeofenceVerifyResponse {

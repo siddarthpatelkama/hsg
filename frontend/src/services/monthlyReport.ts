@@ -5,7 +5,26 @@ import type {
   MonthlyStaffSummary,
   School,
   TelemetryEvent,
+  WorkingDaysMode,
 } from '../types/domain';
+
+export function isCheckinAfterCutoff(
+  iso: string | null | undefined,
+  cutoffHHMM = '09:30'
+): boolean {
+  if (!iso) return false;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return false;
+  if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(cutoffHHMM)) return false;
+
+  const hhmm = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
+  return hhmm > cutoffHHMM;
+}
 
 export function getIstDateString(date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -36,7 +55,8 @@ export function computeMonthlyWorkingDays(
   year: number,
   month1To12: number,
   holidays: Holiday[],
-  upToIsoDate?: string
+  upToIsoDate?: string,
+  workingDaysMode: WorkingDaysMode = 'mon_sat'
 ): string[] {
   if (month1To12 < 1 || month1To12 > 12 || !Number.isInteger(year)) {
     return [];
@@ -63,8 +83,9 @@ export function computeMonthlyWorkingDays(
 
   for (let day = 1; day <= daysInMonth; day += 1) {
     const dt = new Date(Date.UTC(year, month1To12 - 1, day));
-    if (dt.getUTCDay() === 0) {
-      continue; // Exclude Sundays; Mon-Sat (1..6) are working days
+    const dayOfWeek = dt.getUTCDay();
+    if (dayOfWeek === 0 || (workingDaysMode === 'mon_fri' && dayOfWeek === 6)) {
+      continue;
     }
     const iso = `${year}-${monthStr}-${String(day).padStart(2, '0')}`;
     if (effectiveCap && iso > effectiveCap) {
@@ -87,6 +108,7 @@ export function computeMonthlyStaffReport(params: {
   holidays: Holiday[];
   telemetryEvents?: TelemetryEvent[];
   upToIsoDate?: string;
+  workingDaysMode?: WorkingDaysMode;
 }): MonthlyStaffSummary[] {
   const {
     year,
@@ -96,13 +118,15 @@ export function computeMonthlyStaffReport(params: {
     holidays,
     telemetryEvents = [],
     upToIsoDate,
+    workingDaysMode = 'mon_sat',
   } = params;
 
   const workingDays = computeMonthlyWorkingDays(
     year,
     month1To12,
     holidays,
-    upToIsoDate
+    upToIsoDate,
+    workingDaysMode
   );
   const monthPrefix = `${year}-${String(month1To12).padStart(2, '0')}-`;
 

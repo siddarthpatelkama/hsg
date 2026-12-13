@@ -155,6 +155,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         schoolLng: body.schoolLng,
         radiusMeters: body.radiusMeters,
         geofenceMode: body.geofenceMode,
+        maxAccuracyMeters: body.maxAccuracyMeters,
       });
 
       writeJson(res, 200, result, corsOrigin);

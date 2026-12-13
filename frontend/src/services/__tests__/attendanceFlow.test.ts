@@ -429,6 +429,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     const sql3 = readFileSync(resolve(migDir, '003_seed_schools_and_admin.sql'), 'utf8');
     const sql4 = readFileSync(resolve(migDir, '004_allow_school_delete_cascade.sql'), 'utf8');
     const sql5 = readFileSync(resolve(migDir, '005_fix_selfie_storage_policy.sql'), 'utf8');
+    const sql7 = readFileSync(
+      resolve(migDir, '007_settings_attendance_and_geofence.sql'),
+      'utf8'
+    );
 
     expect(sql1).toContain('public.is_admin()');
     for (const role of [
@@ -450,5 +454,59 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql4).toContain('ON DELETE CASCADE');
     expect(sql5).toContain('attendance_selfies_select_own_or_admin');
     expect(sql5).toContain('attendance_selfies_insert_own_folder');
+    expect(sql7).toContain('checkin_cutoff_ist');
+    expect(sql7).toContain('working_days_mode');
+    expect(sql7).toContain('min_full_day_shift_minutes');
+    expect(sql7).toContain('max_gps_accuracy_meters');
+  });
+
+  it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+
+    const baseRow = {
+      id: 'cfg-1',
+      admin_email: 'hindustanscoutsandguidestg@gmail.com',
+      onboarding_mode: 'auto_lock',
+      allow_field_profile_edit: false,
+      default_geofence_radius_m: 200,
+      updated_at: '2026-12-10T00:00:00.000Z',
+    };
+
+    vi.spyOn(supa, 'from').mockImplementation(() => ({
+      select: () => ({
+        order: () => ({
+          limit: () => ({
+            maybeSingle: async () => ({ data: baseRow, error: null }),
+          }),
+        }),
+      }),
+      update: () => ({
+        eq: () => ({
+          select: () => ({
+            single: async () => ({
+              data: null,
+              error: {
+                code: 'PGRST204',
+                message: "Could not find the 'checkin_cutoff_ist' column of 'app_config'",
+              },
+            }),
+          }),
+        }),
+      }),
+    }) as never);
+
+    const cfg = await client.getAppConfig();
+    expect(cfg.checkin_cutoff_ist).toBe('09:30');
+    expect(cfg.working_days_mode).toBe('mon_sat');
+    expect(cfg.min_full_day_shift_minutes).toBe(30);
+    expect(cfg.max_gps_accuracy_meters).toBe(150);
+
+    await expect(
+      client.updateAppConfig({ checkin_cutoff_ist: '09:15' })
+    ).rejects.toThrow(/007_settings_attendance_and_geofence\.sql/i);
   });
 });

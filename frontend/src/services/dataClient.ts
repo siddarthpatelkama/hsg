@@ -159,6 +159,41 @@ async function resolveAuthSession(
   };
 }
 
+function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
+  const mode = raw.onboarding_mode;
+  const onboardingMode =
+    mode === 'pre_registered_only' || mode === 'approval_required'
+      ? mode
+      : 'auto_lock';
+  const workingDays = raw.working_days_mode === 'mon_fri' ? 'mon_fri' : 'mon_sat';
+  const cutoffRaw =
+    typeof raw.checkin_cutoff_ist === 'string' &&
+    /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(raw.checkin_cutoff_ist.trim())
+      ? raw.checkin_cutoff_ist.trim()
+      : '09:30';
+  const minShiftRaw = Number(raw.min_full_day_shift_minutes);
+  const maxAccRaw = Number(raw.max_gps_accuracy_meters);
+
+  return {
+    id: String(raw.id ?? ''),
+    admin_email: String(raw.admin_email ?? ''),
+    onboarding_mode: onboardingMode,
+    allow_field_profile_edit: Boolean(raw.allow_field_profile_edit),
+    default_geofence_radius_m: Number(raw.default_geofence_radius_m) || 200,
+    checkin_cutoff_ist: cutoffRaw,
+    working_days_mode: workingDays,
+    min_full_day_shift_minutes:
+      Number.isFinite(minShiftRaw) && minShiftRaw >= 5 && minShiftRaw <= 720
+        ? Math.round(minShiftRaw)
+        : 30,
+    max_gps_accuracy_meters:
+      Number.isFinite(maxAccRaw) && maxAccRaw >= 30 && maxAccRaw <= 1000
+        ? Math.round(maxAccRaw)
+        : 150,
+    updated_at: String(raw.updated_at ?? new Date().toISOString()),
+  };
+}
+
 export const dataClient = {
   getRuntimeMode(): 'supabase' | 'misconfigured' {
     return isSupabaseConfigured() && supabase ? 'supabase' : 'misconfigured';
@@ -318,7 +353,7 @@ export const dataClient = {
         'No configuration row found in public.app_config. Run backend/supabase/migrations/001_schema_and_rls.sql in Supabase SQL Editor.'
       );
     }
-    return data as AppConfig;
+    return normalizeAppConfig(data as Record<string, unknown>);
   },
 
   async updateAppConfig(
@@ -329,15 +364,22 @@ export const dataClient = {
         | 'allow_field_profile_edit'
         | 'default_geofence_radius_m'
         | 'admin_email'
+        | 'checkin_cutoff_ist'
+        | 'working_days_mode'
+        | 'min_full_day_shift_minutes'
+        | 'max_gps_accuracy_meters'
       >
     >
   ): Promise<AppConfig> {
     const client = requireSupabase();
     const current = await dataClient.getAppConfig();
-    const normalizedPatch = {
+    const normalizedPatch: Record<string, unknown> = {
       ...patch,
       ...(patch.admin_email
         ? { admin_email: patch.admin_email.trim().toLowerCase() }
+        : {}),
+      ...(patch.checkin_cutoff_ist
+        ? { checkin_cutoff_ist: patch.checkin_cutoff_ist.trim() }
         : {}),
       updated_at: new Date().toISOString(),
     };
@@ -350,9 +392,21 @@ export const dataClient = {
       .single();
 
     if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''} ${error.details ?? ''}`;
+      if (
+        error.code === 'PGRST204' ||
+        error.code === '42703' ||
+        /checkin_cutoff_ist|working_days_mode|min_full_day_shift_minutes|max_gps_accuracy_meters/i.test(
+          msg
+        )
+      ) {
+        throw new Error(
+          'Attendance & GPS settings columns are not yet in Supabase. Run backend/supabase/migrations/007_settings_attendance_and_geofence.sql in Supabase SQL Editor first.'
+        );
+      }
       throw toError(error, 'Failed to update portal configuration.');
     }
-    return data as AppConfig;
+    return normalizeAppConfig(data as Record<string, unknown>);
   },
 
   async getMyEmployeeProfile(): Promise<Employee | null> {

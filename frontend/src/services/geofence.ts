@@ -42,8 +42,15 @@ export function evaluateGeofence(params: {
   radiusMeters: number;
   geofenceMode: GeofenceMode;
   gps: VerifiedGpsResult | null;
+  maxAccuracyMeters?: number;
 }): GeofenceEvaluation {
-  const { distanceMeters, radiusMeters, geofenceMode, gps } = params;
+  const {
+    distanceMeters,
+    radiusMeters,
+    geofenceMode,
+    gps,
+    maxAccuracyMeters = 150,
+  } = params;
 
   if (
     !gps ||
@@ -79,7 +86,7 @@ export function evaluateGeofence(params: {
       geofenceStatus: 'blocked',
       blockingReason:
         gps.reason ??
-        'GPS accuracy is too coarse (> 150 m). Move outdoors for a clear satellite fix.',
+        `GPS accuracy is too coarse (> ${maxAccuracyMeters} m). Move outdoors for a clear satellite fix.`,
       requiresExceptionFlag: false,
     };
   }

@@ -105,6 +105,10 @@ const APP_CONFIG: AppConfig = {
   onboarding_mode: 'auto_lock',
   allow_field_profile_edit: false,
   default_geofence_radius_m: 200,
+  checkin_cutoff_ist: '09:30',
+  working_days_mode: 'mon_sat',
+  min_full_day_shift_minutes: 30,
+  max_gps_accuracy_meters: 150,
   updated_at: '2026-12-10T00:00:00.000Z',
 };
 
@@ -558,11 +562,19 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         currentAdmins = currentAdmins.filter((a) => a.id !== id);
       });
 
+    const refreshCfgSpy = vi.fn(async () => {});
+    const updateCfgSpy = vi
+      .spyOn(dataClient, 'updateAppConfig')
+      .mockImplementation(async (patch) => ({
+        ...APP_CONFIG,
+        ...patch,
+      }));
+
     render(
       React.createElement(AdminPortal, {
         session: ADMIN_SESSION,
         appConfig: APP_CONFIG,
-        onRefreshConfig: async () => {},
+        onRefreshConfig: refreshCfgSpy,
         onSignOut: () => {},
       })
     );
@@ -575,10 +587,71 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(screen.getByTestId('admin-tab-schools')).toBeTruthy();
     expect(screen.getByTestId('admin-tab-register')).toBeTruthy();
 
-    // Open Admin Settings modal
+    // Open Admin Settings modal (defaults to Section 1: Attendance & Schedule)
     fireEvent.click(screen.getByTestId('admin-settings-button'));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('State HQ Admin Settings')).toBeTruthy();
+    expect(
+      within(dialog).getByRole('heading', { name: 'Attendance & Schedule' })
+    ).toBeTruthy();
+
+    fireEvent.change(
+      within(dialog).getByLabelText(/Late Check-In Cutoff \(IST\)/i),
+      { target: { value: '09:15' } }
+    );
+    fireEvent.change(
+      within(dialog).getByLabelText(/Working Days Schedule/i),
+      { target: { value: 'mon_fri' } }
+    );
+    fireEvent.change(
+      within(dialog).getByLabelText(/Minimum Full-Day Shift/i),
+      { target: { value: '45' } }
+    );
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /Save Attendance Rules/i })
+    );
+
+    await waitFor(() => {
+      expect(updateCfgSpy).toHaveBeenCalledWith({
+        checkin_cutoff_ist: '09:15',
+        working_days_mode: 'mon_fri',
+        min_full_day_shift_minutes: 45,
+      });
+      expect(refreshCfgSpy).toHaveBeenCalled();
+    });
+
+    // Switch to Section 2: GPS & Geofence Tuning
+    fireEvent.click(within(dialog).getByTestId('settings-nav-geofence'));
+    expect(
+      await within(dialog).findByRole('heading', { name: 'GPS & Geofence' })
+    ).toBeTruthy();
+
+    fireEvent.change(
+      within(dialog).getByLabelText(/Max GPS Accuracy Limit/i),
+      { target: { value: '250' } }
+    );
+    fireEvent.click(
+      within(dialog).getByRole('switch', {
+        name: /Allow Field Profile Editing/i,
+      })
+    );
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /Save GPS & Geofence/i })
+    );
+
+    await waitFor(() => {
+      expect(updateCfgSpy).toHaveBeenCalledWith({
+        max_gps_accuracy_meters: 250,
+        default_geofence_radius_m: 200,
+        onboarding_mode: 'auto_lock',
+        allow_field_profile_edit: true,
+      });
+    });
+
+    // Switch to Section 3: Admin Access
+    fireEvent.click(within(dialog).getByTestId('settings-nav-access'));
+    expect(
+      await within(dialog).findByRole('heading', { name: 'Admin Access' })
+    ).toBeTruthy();
 
     // Active self row must show 'Active Self' with no delete button
     expect(within(dialog).getByText('Active Self')).toBeTruthy();
@@ -655,9 +728,13 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         records: [rec],
         employees: [EMPLOYEE_PROFILE],
         schools: SAMPLE_SCHOOLS,
+        checkinCutoffIst: '09:30',
         onRefresh: async () => {},
       })
     );
+
+    // 04:15 UTC is 09:45 IST (> 09:30 cutoff), so Late badge must display cleanly
+    expect(screen.getByText('Late')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /View Selfies/i }));
 

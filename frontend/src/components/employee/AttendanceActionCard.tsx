@@ -35,6 +35,7 @@ export interface AttendanceActionCardProps {
   employee: Employee;
   schools: School[];
   todayRecord: AttendanceRecord | null;
+  maxAccuracyMeters?: number;
   requestedAction?: AttendanceActionType;
   onClose?: () => void;
   onAttendanceUpdated: (record: AttendanceRecord | null) => Promise<void> | void;
@@ -71,6 +72,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   employee,
   schools,
   todayRecord,
+  maxAccuracyMeters = 150,
   requestedAction,
   onClose,
   onAttendanceUpdated,
@@ -160,6 +162,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
     try {
       const result = await acquireVerifiedLocation({
         previousAnchor: lastAnchorRef.current,
+        maxAccuracyMeters,
       });
       setGps(result);
 
@@ -192,7 +195,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
     } finally {
       setAcquiringGps(false);
     }
-  }, [isCompletedToday, onTrackEvent]);
+  }, [isCompletedToday, maxAccuracyMeters, onTrackEvent]);
 
   useEffect(() => {
     if (!isCompletedToday) {
@@ -224,8 +227,9 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         radiusMeters: selectedSchool?.radius_meters ?? 200,
         geofenceMode: selectedSchool?.geofence_mode ?? 'strict',
         gps,
+        maxAccuracyMeters,
       }),
-    [distanceMeters, gps, selectedSchool]
+    [distanceMeters, gps, maxAccuracyMeters, selectedSchool]
   );
 
   useEffect(() => {

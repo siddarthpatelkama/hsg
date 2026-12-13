@@ -55,7 +55,8 @@ export function detectImpossibleTravel(
 
 export function analyzeGpsSamples(
   samples: GpsSample[],
-  previousAnchor?: { lat: number; lng: number; timestampMs: number } | null
+  previousAnchor?: { lat: number; lng: number; timestampMs: number } | null,
+  maxAccuracyMeters = 150
 ): VerifiedGpsResult {
   const acquiredAtIso = new Date().toISOString();
 
@@ -156,10 +157,18 @@ export function analyzeGpsSamples(
     }
   }
 
-  // 5. Coarse GPS accuracy (> 150 m)
-  const isLowAccuracy = bestSample.accuracy > 150;
+  // 5. Coarse GPS accuracy (configurable threshold, default 150 m)
+  const accuracyLimit =
+    Number.isFinite(maxAccuracyMeters) && maxAccuracyMeters >= 30
+      ? Math.round(maxAccuracyMeters)
+      : 150;
+  const isLowAccuracy = bestSample.accuracy > accuracyLimit;
   if (isLowAccuracy) {
-    flags.push('coarse_accuracy_over_150m');
+    flags.push(
+      accuracyLimit === 150
+        ? 'coarse_accuracy_over_150m'
+        : `coarse_accuracy_over_${accuracyLimit}m`
+    );
   }
 
   let status: VerifiedGpsResult['status'] = 'ok';
@@ -175,7 +184,7 @@ export function analyzeGpsSamples(
       'Impossible travel speed detected since previous GPS fix. Flagged for admin review.';
   } else if (isLowAccuracy) {
     status = 'low_accuracy';
-    reason = `GPS accuracy is too coarse (${Math.round(bestSample.accuracy)} m > 150 m). Move outdoors for a clear satellite fix.`;
+    reason = `GPS accuracy is too coarse (${Math.round(bestSample.accuracy)} m > ${accuracyLimit} m). Move outdoors for a clear satellite fix.`;
   }
 
   return {
@@ -196,6 +205,7 @@ export function analyzeGpsSamples(
 export async function acquireVerifiedLocation(options?: {
   previousAnchor?: { lat: number; lng: number; timestampMs: number } | null;
   timeoutMs?: number;
+  maxAccuracyMeters?: number;
 }): Promise<VerifiedGpsResult> {
   if (Capacitor.isNativePlatform()) {
     try {
@@ -211,7 +221,11 @@ export async function acquireVerifiedLocation(options?: {
           ? nativeLoc.mockSourcePackages
           : [],
       };
-      return analyzeGpsSamples([sample], options?.previousAnchor);
+      return analyzeGpsSamples(
+        [sample],
+        options?.previousAnchor,
+        options?.maxAccuracyMeters
+      );
     } catch (err) {
       const msg =
         err instanceof Error
@@ -350,5 +364,9 @@ export async function acquireVerifiedLocation(options?: {
     };
   }
 
-  return analyzeGpsSamples(samples, options?.previousAnchor);
+  return analyzeGpsSamples(
+    samples,
+    options?.previousAnchor,
+    options?.maxAccuracyMeters
+  );
 }

@@ -13,6 +13,7 @@ import type {
   Employee,
   Holiday,
   TelemetryEvent,
+  WorkingDaysMode,
 } from '../../types/domain';
 import {
   computeMonthlyStaffReport,
@@ -27,6 +28,7 @@ export interface MonthlyReportTabProps {
   records: AttendanceRecord[];
   holidays: Holiday[];
   telemetryEvents: TelemetryEvent[];
+  workingDaysMode?: WorkingDaysMode;
   onAddHoliday: (input: { holiday_date: string; name: string }) => Promise<void>;
   onRemoveHoliday: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -38,6 +40,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   records,
   holidays,
   telemetryEvents,
+  workingDaysMode = 'mon_sat',
   onAddHoliday,
   onRemoveHoliday,
   onRefresh,
@@ -61,8 +64,15 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   }, [selectedMonth]);
 
   const workingDays = useMemo(
-    () => computeMonthlyWorkingDays(year, month1To12, holidays),
-    [year, month1To12, holidays]
+    () =>
+      computeMonthlyWorkingDays(
+        year,
+        month1To12,
+        holidays,
+        undefined,
+        workingDaysMode
+      ),
+    [year, month1To12, holidays, workingDaysMode]
   );
 
   const summaries = useMemo(
@@ -74,8 +84,17 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         records,
         holidays,
         telemetryEvents,
+        workingDaysMode,
       }),
-    [year, month1To12, employees, records, holidays, telemetryEvents]
+    [
+      year,
+      month1To12,
+      employees,
+      records,
+      holidays,
+      telemetryEvents,
+      workingDaysMode,
+    ]
   );
 
   const monthHolidays = useMemo(
@@ -132,7 +151,11 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
             Monthly Working-Day Attendance Report
           </h2>
           <p className="text-sm text-slate-600">
-            Mon–Sat working schedule excluding Sundays and State HQ marked
+            {workingDaysMode === 'mon_fri' ? 'Mon–Fri' : 'Mon–Sat'} working
+            schedule excluding{' '}
+            {workingDaysMode === 'mon_fri'
+              ? 'weekends and State HQ marked'
+              : 'Sundays and State HQ marked'}{' '}
             holidays ({workingDays.length} working days in scope for{' '}
             <span className="font-semibold text-slate-800">{selectedMonth}</span>)
           </p>
@@ -285,7 +308,8 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         </h1>
         <p className="text-xs">
           Monthly Staff Attendance Summary ({selectedMonth}) • Working Days in
-          Scope (Mon–Sat excl. holidays): {workingDays.length}
+          Scope ({workingDaysMode === 'mon_fri' ? 'Mon–Fri' : 'Mon–Sat'} excl.
+          holidays): {workingDays.length}
         </p>
       </div>
 

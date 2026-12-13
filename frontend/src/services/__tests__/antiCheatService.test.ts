@@ -111,7 +111,7 @@ describe('analyzeGpsSamples', () => {
     expect(res.accuracy).toBe(10);
   });
 
-  it('returns low_accuracy when best sample accuracy > 150 m', () => {
+  it('returns low_accuracy when best sample accuracy > 150 m and honors custom maxAccuracyMeters threshold', () => {
     const samples: GpsSample[] = [
       {
         lat: BASE_LAT,
@@ -124,6 +124,10 @@ describe('analyzeGpsSamples', () => {
     expect(res.status).toBe('low_accuracy');
     expect(res.isMock).toBe(false);
     expect(res.flags).toContain('coarse_accuracy_over_150m');
+
+    const relaxed = analyzeGpsSamples(samples, null, 250);
+    expect(relaxed.status).toBe('ok');
+    expect(relaxed.flags).toEqual([]);
   });
 
   it('flags impossible travel vs previousAnchor (> 1 km and > 120 km/h) as suspicious_flagged', () => {

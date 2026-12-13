@@ -12,6 +12,7 @@ import {
   escapeCsvCell,
   exportDailyRegisterCsv,
   exportMonthlyReportCsv,
+  isCheckinAfterCutoff,
 } from '../monthlyReport';
 
 function makeEmployee(overrides: Partial<Employee> = {}): Employee {
@@ -103,6 +104,28 @@ describe('computeMonthlyWorkingDays', () => {
 
   it('returns [] for a future month when upToIsoDate is omitted', () => {
     expect(computeMonthlyWorkingDays(2099, 6, [])).toEqual([]);
+  });
+
+  it('excludes Saturdays too when workingDaysMode is mon_fri and flags late IST check-ins against cutoff', () => {
+    // January 2025 has 31 days; 4 Sundays + 4 Saturdays (Jan 4, 11, 18, 25) -> 23 Mon-Fri working days
+    const monFriDays = computeMonthlyWorkingDays(
+      2025,
+      1,
+      [],
+      '2025-01-31',
+      'mon_fri'
+    );
+    expect(monFriDays).toHaveLength(23);
+    expect(monFriDays).not.toContain('2025-01-04');
+    expect(monFriDays).not.toContain('2025-01-25');
+
+    // 03:55 UTC = 09:25 IST (on time vs 09:30), 04:05 UTC = 09:35 IST (late vs 09:30)
+    expect(isCheckinAfterCutoff('2025-01-10T03:55:00.000Z', '09:30')).toBe(
+      false
+    );
+    expect(isCheckinAfterCutoff('2025-01-10T04:05:00.000Z', '09:30')).toBe(
+      true
+    );
   });
 });
 

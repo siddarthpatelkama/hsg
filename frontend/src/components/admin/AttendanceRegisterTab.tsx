@@ -20,6 +20,7 @@ import { dataClient } from '../../services/dataClient';
 import {
   exportDailyRegisterCsv,
   formatIstDateTime,
+  isCheckinAfterCutoff,
 } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
 
@@ -27,6 +28,7 @@ export interface AttendanceRegisterTabProps {
   records: AttendanceRecord[];
   employees: Employee[];
   schools: School[];
+  checkinCutoffIst?: string;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
@@ -68,6 +70,7 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
   records,
   employees,
   schools,
+  checkinCutoffIst = '09:30',
   onRefresh,
   loading = false,
 }) => {
@@ -494,8 +497,14 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       <td className="px-3 py-3">
                         {rec.checkin_at ? (
                           <div className="space-y-1">
-                            <div className="font-medium text-slate-800">
-                              {formatIstDateTime(rec.checkin_at)}
+                            <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                              <span>{formatIstDateTime(rec.checkin_at)}</span>
+                              {isCheckinAfterCutoff(
+                                rec.checkin_at,
+                                checkinCutoffIst
+                              ) && (
+                                <StatusBadge variant="warning">Late</StatusBadge>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-mono text-[11px] text-slate-600">

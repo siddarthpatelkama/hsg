@@ -533,5 +533,18 @@ describe('createAppServer HTTP endpoints', () => {
     expect(oversized.status).toBe(400);
     const oversizedJson = (await oversized.json()) as Record<string, unknown>;
     expect(String(oversizedJson.error)).toMatch(/1 MiB/i);
+
+    const customAccAllowed = verifyGeofencePayload({
+      lat: HQ_LAT,
+      lng: HQ_LNG,
+      accuracy: 210,
+      isMockGps: false,
+      schoolLat: HQ_LAT,
+      schoolLng: HQ_LNG,
+      radiusMeters: 200,
+      geofenceMode: 'strict',
+      maxAccuracyMeters: 250,
+    });
+    expect(customAccAllowed.allowedToSubmit).toBe(true);
   });
 });

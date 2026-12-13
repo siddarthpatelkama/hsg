@@ -412,6 +412,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     employee={employee}
                     schools={schools}
                     todayRecord={todayRecord}
+                    maxAccuracyMeters={appConfig.max_gps_accuracy_meters ?? 150}
                     requestedAction={activeAction ?? undefined}
                     onClose={
                       activeAction !== null

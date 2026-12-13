@@ -5,6 +5,8 @@ export type OnboardingMode =
 
 export type GeofenceMode = 'strict' | 'exception_flagged';
 
+export type WorkingDaysMode = 'mon_sat' | 'mon_fri';
+
 export type Designation =
   | 'Scout Master'
   | 'Guide Captain'
@@ -152,6 +154,10 @@ export interface AppConfig {
   onboarding_mode: OnboardingMode;
   allow_field_profile_edit: boolean;
   default_geofence_radius_m: number;
+  checkin_cutoff_ist?: string;
+  working_days_mode?: WorkingDaysMode;
+  min_full_day_shift_minutes?: number;
+  max_gps_accuracy_meters?: number;
   updated_at: string;
 }
 

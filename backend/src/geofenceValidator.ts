@@ -79,6 +79,14 @@ export function verifyGeofencePayload(
       ? req.radiusMeters
       : 200;
 
+  const maxAccuracyMeters =
+    typeof req.maxAccuracyMeters === 'number' &&
+    Number.isFinite(req.maxAccuracyMeters) &&
+    req.maxAccuracyMeters >= 30 &&
+    req.maxAccuracyMeters <= 1000
+      ? Math.round(req.maxAccuracyMeters)
+      : 150;
+
   const geofenceMode: GeofenceMode =
     req.geofenceMode === 'exception_flagged' ? 'exception_flagged' : 'strict';
 
@@ -107,7 +115,7 @@ export function verifyGeofencePayload(
   if (
     typeof req.accuracy === 'number' &&
     Number.isFinite(req.accuracy) &&
-    req.accuracy > 150
+    req.accuracy > maxAccuracyMeters
   ) {
     return {
       valid: false,
@@ -116,7 +124,7 @@ export function verifyGeofencePayload(
       radiusMeters,
       geofenceMode,
       geofenceStatus: 'blocked',
-      blockingReason: `GPS accuracy is too coarse (${Math.round(req.accuracy)} m > 150 m). Move outdoors for a clear satellite fix.`,
+      blockingReason: `GPS accuracy is too coarse (${Math.round(req.accuracy)} m > ${maxAccuracyMeters} m). Move outdoors for a clear satellite fix.`,
       alertRequired: true,
       alertType: 'unusual_accuracy',
     };

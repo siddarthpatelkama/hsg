@@ -223,6 +223,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         | 'allow_field_profile_edit'
         | 'default_geofence_radius_m'
         | 'admin_email'
+        | 'checkin_cutoff_ist'
+        | 'working_days_mode'
+        | 'min_full_day_shift_minutes'
+        | 'max_gps_accuracy_meters'
       >
     >
   ) => {
@@ -382,6 +386,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             records={records}
             employees={employees}
             schools={schools}
+            checkinCutoffIst={appConfig.checkin_cutoff_ist ?? '09:30'}
             onRefresh={loadAllAdminData}
             loading={loading}
           />
@@ -393,6 +398,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             records={records}
             holidays={holidays}
             telemetryEvents={telemetryEvents}
+            workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
             onAddHoliday={handleAddHoliday}
             onRemoveHoliday={handleRemoveHoliday}
             onRefresh={loadAllAdminData}
@@ -442,7 +448,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         currentUserEmail={session.email}
+        appConfig={appConfig}
         adminEmails={adminEmails}
+        onUpdateAppConfig={handleUpdateAppConfig}
         onAddAdminEmail={handleAddAdminEmail}
         onDeleteAdminEmail={handleDeleteAdminEmail}
         onRefresh={loadAllAdminData}
