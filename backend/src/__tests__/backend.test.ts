@@ -785,9 +785,93 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
         retentionDays: 15,
       });
       expect(jobRes.success).toBe(true);
+
+      // 7. Health endpoints (/health and /api/health) NEVER get rate-limited and save zero telemetry
+      const h1 = await fetch(`${url}/health`);
+      const h2 = await fetch(`${url}/api/health`);
+      expect(h1.status).toBe(200);
+      expect(h2.status).toBe(200);
+      const h2Body = (await h2.json()) as Record<string, unknown>;
+      expect(h2Body).toMatchObject({
+        status: 'ok',
+        service: 'hsg-telangana-backend',
+        telemetrySaved: false,
+      });
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
+  it('requires WEBHOOK_SHARED_SECRET (503) and Bearer JWT on /api/verify-geofence (401) in production mode', async () => {
+    const authClient = createSupabaseAdminClient({
+      supabaseUrl: 'https://proj.supabase.co',
+      supabaseServiceRoleKey: 'service-key',
+      fetchImpl: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/auth/v1/user')) {
+          const h = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+          if (h === 'Bearer valid-user-jwt') {
+            return new Response(JSON.stringify({ id: 'u-1', email: 'staff@example.com' }), {
+              status: 200,
+            });
+          }
+          return new Response(JSON.stringify({ error: 'Invalid' }), { status: 401 });
+        }
+        return new Response('[]', { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+
+    const prodServer = createAppServer({
+      webhookSecret: '',
+      requireWebhookSecret: true,
+      requireAuthOnVerifyGeofence: true,
+      supabaseAdminClient: authClient,
+    });
+
+    await new Promise<void>((resolve) => {
+      prodServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = prodServer.address() as AddressInfo;
+    const url = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const hookDisabled = await fetch(`${url}/api/webhooks/sheets-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows: [] }),
+      });
+      expect(hookDisabled.status).toBe(503);
+
+      const unauthVerify = await fetch(`${url}/api/verify-geofence`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lat: HQ_LAT,
+          lng: HQ_LNG,
+          schoolLat: HQ_LAT,
+          schoolLng: HQ_LNG,
+        }),
+      });
+      expect(unauthVerify.status).toBe(401);
+
+      const authVerify = await fetch(`${url}/api/verify-geofence`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer valid-user-jwt',
+        },
+        body: JSON.stringify({
+          lat: HQ_LAT,
+          lng: HQ_LNG,
+          schoolLat: HQ_LAT,
+          schoolLng: HQ_LNG,
+        }),
+      });
+      expect(authVerify.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        prodServer.close((err) => (err ? reject(err) : resolve()));
       });
     }
   });

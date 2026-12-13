@@ -27,6 +27,8 @@ export interface AppServerOptions {
   corsOrigin?: string;
   webhookSecret?: string;
   cronSecret?: string;
+  requireWebhookSecret?: boolean;
+  requireAuthOnVerifyGeofence?: boolean;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   supabaseAdminClient?: SupabaseAdminClient;
@@ -140,6 +142,10 @@ export function createAppServer(options: AppServerOptions = {}): Server {
     process.env.CRON_SECRET ??
     webhookSecret
   ).trim();
+  const requireWebhookSecret =
+    options.requireWebhookSecret ?? process.env.NODE_ENV === 'production';
+  const requireAuthOnVerifyGeofence =
+    options.requireAuthOnVerifyGeofence ?? process.env.NODE_ENV === 'production';
   const rateLimiter = new SlidingWindowRateLimiter({
     maxRequests: options.rateLimitMax ?? 120,
     windowMs: options.rateLimitWindowMs ?? 60_000,
@@ -159,7 +165,10 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       return;
     }
 
-    if (method === 'GET' && urlPath === '/health') {
+    if (
+      method === 'GET' &&
+      (urlPath === '/health' || urlPath === '/api/health')
+    ) {
       const time = getServerTimePayload();
       writeJson(
         req,
@@ -168,10 +177,12 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         {
           status: 'ok',
           service: 'hsg-telangana-backend',
+          telemetrySaved: false,
           serverTimeIso: time.serverTimeIso,
           istDate: time.istDate,
         },
-        allowedOrigins
+        allowedOrigins,
+        { 'Cache-Control': 'no-store' }
       );
       return;
     }
@@ -197,6 +208,22 @@ export function createAppServer(options: AppServerOptions = {}): Server {
     }
 
     if (method === 'POST' && urlPath === '/api/verify-geofence') {
+      if (requireAuthOnVerifyGeofence) {
+        const authUser = await adminClient.verifyAuthenticatedJwt(
+          req.headers.authorization
+        );
+        if (!authUser.ok) {
+          writeJson(
+            req,
+            res,
+            authUser.statusCode,
+            { error: authUser.error },
+            allowedOrigins
+          );
+          return;
+        }
+      }
+
       let body: Partial<GeofenceVerifyRequest>;
       try {
         body = await readJsonBody<Partial<GeofenceVerifyRequest>>(req);
@@ -254,6 +281,21 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       (urlPath === '/api/webhooks/sheets-sync' ||
         urlPath === '/api/webhooks/alert-notifier')
     ) {
+      if (requireWebhookSecret && !webhookSecret) {
+        writeJson(
+          req,
+          res,
+          503,
+          {
+            ok: false,
+            error:
+              'Webhook endpoints require WEBHOOK_SHARED_SECRET when running in production.',
+          },
+          allowedOrigins
+        );
+        return;
+      }
+
       if (webhookSecret) {
         const provided = String(req.headers['x-webhook-secret'] ?? '').trim();
         if (provided !== webhookSecret) {

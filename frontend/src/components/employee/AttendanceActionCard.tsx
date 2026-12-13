@@ -8,7 +8,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { acquireVerifiedLocation } from '../../services/antiCheatService';
-import { dataClient } from '../../services/dataClient';
+import { dataClient, getBackendUrl } from '../../services/dataClient';
 import {
   computeHaversineMeters,
   evaluateGeofence,
@@ -135,6 +135,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   const hasEditedAttendanceTypeRef = useRef<boolean>(
     Boolean(draft?.attendanceType)
   );
+  const serverOffsetMsRef = useRef<number>(0);
   const lastAnchorRef = useRef<{
     lat: number;
     lng: number;
@@ -143,8 +144,22 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   const lastLoggedSecurityKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    const backendUrl = getBackendUrl();
+    if (backendUrl && typeof fetch === 'function') {
+      void fetch(`${backendUrl}/api/server-time`)
+        .then(async (resp) => {
+          if (!resp.ok) return;
+          const payload = (await resp.json()) as { epochMs?: number };
+          if (typeof payload.epochMs === 'number' && Number.isFinite(payload.epochMs)) {
+            serverOffsetMsRef.current = payload.epochMs - Date.now();
+            setNow(new Date(Date.now() + serverOffsetMsRef.current));
+          }
+        })
+        .catch(() => {});
+    }
+
     const timer = setInterval(() => {
-      setNow(new Date());
+      setNow(new Date(Date.now() + serverOffsetMsRef.current));
     }, 1000);
     return () => clearInterval(timer);
   }, []);

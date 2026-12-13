@@ -206,23 +206,47 @@ export async function acquireVerifiedLocation(options?: {
   previousAnchor?: { lat: number; lng: number; timestampMs: number } | null;
   timeoutMs?: number;
   maxAccuracyMeters?: number;
+  nativeSampleCount?: number;
+  nativeSampleDelayMs?: number;
+  nativeCheckFn?: MockLocationCheckPlugin['checkCurrentLocation'];
 }): Promise<VerifiedGpsResult> {
   if (Capacitor.isNativePlatform()) {
     try {
-      const nativeLoc = await MockLocationCheck.checkCurrentLocation();
-      const sample: GpsSample = {
-        lat: nativeLoc.lat,
-        lng: nativeLoc.lng,
-        accuracy: nativeLoc.accuracy,
-        timestampMs: Date.now(),
-        isMock: Boolean(nativeLoc.isMock),
-        provider: nativeLoc.provider || 'android_native',
-        mockSourcePackages: Array.isArray(nativeLoc.mockSourcePackages)
-          ? nativeLoc.mockSourcePackages
-          : [],
-      };
+      const checkLocation =
+        options?.nativeCheckFn ?? (() => MockLocationCheck.checkCurrentLocation());
+      const sampleCount = Math.max(
+        1,
+        Math.min(5, options?.nativeSampleCount ?? 3)
+      );
+      const sampleDelayMs = Math.max(0, options?.nativeSampleDelayMs ?? 200);
+      const nativeSamples: GpsSample[] = [];
+
+      for (let i = 0; i < sampleCount; i += 1) {
+        if (i > 0 && sampleDelayMs > 0) {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, sampleDelayMs)
+          );
+        }
+        const nativeLoc = await checkLocation();
+        const sample: GpsSample = {
+          lat: nativeLoc.lat,
+          lng: nativeLoc.lng,
+          accuracy: nativeLoc.accuracy,
+          timestampMs: Date.now(),
+          isMock: Boolean(nativeLoc.isMock),
+          provider: nativeLoc.provider || 'android_native',
+          mockSourcePackages: Array.isArray(nativeLoc.mockSourcePackages)
+            ? nativeLoc.mockSourcePackages
+            : [],
+        };
+        nativeSamples.push(sample);
+        if (sample.isMock) {
+          break;
+        }
+      }
+
       return analyzeGpsSamples(
-        [sample],
+        nativeSamples,
         options?.previousAnchor,
         options?.maxAccuracyMeters
       );

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
 import { LegalPage } from './pages/LegalPages';
 import { LoginPage } from './pages/LoginPage';
@@ -8,35 +8,100 @@ import { EmployeePortal } from './pages/employee/EmployeePortal';
 import { AppUpdateBanner } from './components/common/AppUpdateBanner';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
-function resolveLegalRoute(pathname: string): 'privacy' | 'terms' | null {
+type PublicRoute = 'privacy' | 'terms' | 'health' | null;
+
+function resolvePublicRoute(pathname: string): PublicRoute {
   const normalized = pathname.toLowerCase().replace(/\/+$/, '');
   if (normalized === '/privacy') return 'privacy';
   if (normalized === '/terms') return 'terms';
+  if (normalized === '/health' || normalized === '/health.json') return 'health';
   return null;
 }
 
+const FrontendHealthPage: React.FC<{ onNavigateHome: () => void }> = ({
+  onNavigateHome,
+}) => (
+  <div
+    data-testid="frontend-health-screen"
+    className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4"
+  >
+    <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-6 text-center shadow-sm">
+      <div className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-[#15803D]">
+        <CheckCircle2 className="h-5 w-5" />
+      </div>
+      <h1 className="text-base font-bold text-[#0B2545]">
+        HSG Telangana Portal — Healthy
+      </h1>
+      <p className="mt-1.5 text-xs text-slate-600">
+        Frontend service status: <strong>OK</strong>. Health checkpoints bypass authentication and never write to telemetry events.
+      </p>
+      <div className="mt-4 flex items-center justify-center gap-3 text-xs font-semibold text-[#0B2545]">
+        <button
+          type="button"
+          onClick={onNavigateHome}
+          className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 hover:bg-slate-50"
+        >
+          Go to Portal
+        </button>
+        <a
+          href="/health.json"
+          className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 hover:bg-slate-100"
+        >
+          /health.json
+        </a>
+      </div>
+    </div>
+  </div>
+);
+
 export const App: React.FC = () => {
-  const [legalDoc, setLegalDoc] = useState<'privacy' | 'terms' | null>(() =>
+  const [publicRoute, setPublicRoute] = useState<PublicRoute>(() =>
     typeof window !== 'undefined'
-      ? resolveLegalRoute(window.location.pathname)
+      ? resolvePublicRoute(window.location.pathname)
       : null
   );
 
   useEffect(() => {
     const handlePopState = () => {
-      setLegalDoc(resolveLegalRoute(window.location.pathname));
+      setPublicRoute(resolvePublicRoute(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const navigateLegal = (target: 'privacy' | 'terms' | null) => {
+  const navigatePublic = (target: PublicRoute) => {
     if (typeof window !== 'undefined' && window.history?.pushState) {
       window.history.pushState({}, '', target ? `/${target}` : '/');
     }
-    setLegalDoc(target);
+    setPublicRoute(target);
   };
 
+  if (publicRoute === 'health') {
+    return (
+      <FrontendHealthPage onNavigateHome={() => navigatePublic(null)} />
+    );
+  }
+
+  if (publicRoute === 'privacy' || publicRoute === 'terms') {
+    return (
+      <LegalPage
+        doc={publicRoute}
+        onNavigateHome={() => navigatePublic(null)}
+        onSwitchDoc={(doc) => navigatePublic(doc)}
+      />
+    );
+  }
+
+  return (
+    <AuthenticatedApp
+      onOpenLegal={(doc) => navigatePublic(doc)}
+    />
+  );
+};
+
+const AuthenticatedApp: React.FC<{
+  onOpenLegal: (doc: 'privacy' | 'terms') => void;
+}> = ({ onOpenLegal }) => {
   const {
     session,
     employee,
@@ -48,16 +113,6 @@ export const App: React.FC = () => {
     signInWithGoogle,
     signOut,
   } = useAuth();
-
-  if (legalDoc) {
-    return (
-      <LegalPage
-        doc={legalDoc}
-        onNavigateHome={() => navigateLegal(null)}
-        onSwitchDoc={(doc) => navigateLegal(doc)}
-      />
-    );
-  }
 
   if (runtimeMode === 'misconfigured') {
     const diag = getEnvDiagnostics();
@@ -89,9 +144,8 @@ export const App: React.FC = () => {
               <h2 className="font-bold">Supabase Connection Required</h2>
               <p className="text-xs leading-relaxed text-amber-900">
                 Supabase environment variables were not baked into this frontend
-                build. On <strong>Voroa</strong>, add these variables in your
-                Service settings with <strong>Build-time</strong> checked, then
-                trigger a fresh <strong>Redeploy</strong> (or set them in{' '}
+                build. Configure these <strong>Build-time</strong> variables in
+                your hosting service settings and redeploy (or set them in{' '}
                 <code>frontend/.env.local</code> locally).
               </p>
             </div>
@@ -183,7 +237,7 @@ export const App: React.FC = () => {
         <AppUpdateBanner />
         <LoginPage
           onGoogleSignIn={signInWithGoogle}
-          onOpenLegal={(doc) => navigateLegal(doc)}
+          onOpenLegal={onOpenLegal}
           loading={loading}
           error={error}
         />

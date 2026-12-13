@@ -199,6 +199,11 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
   };
 }
 
+export function isHealthCheckPath(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /^\/health(\.json|\/|$)/i.test(window.location.pathname || '/');
+}
+
 export function getBackendUrl(): string {
   return (import.meta.env.VITE_BACKEND_URL?.trim() || '').replace(/\/+$/, '');
 }
@@ -758,12 +763,23 @@ export const dataClient = {
     toDate?: string;
     schoolId?: string;
     employeeId?: string;
+    limit?: number;
+    offset?: number;
   }): Promise<AttendanceRecord[]> {
     const client = requireSupabase();
+    const limit =
+      typeof filters?.limit === 'number' && filters.limit > 0
+        ? Math.min(5000, Math.round(filters.limit))
+        : 1000;
+    const offset =
+      typeof filters?.offset === 'number' && filters.offset >= 0
+        ? Math.round(filters.offset)
+        : 0;
     let query = client
       .from('attendance_records')
       .select('*')
-      .order('attendance_date', { ascending: false });
+      .order('attendance_date', { ascending: false })
+      .range(offset, offset + limit - 1);
 
     if (filters?.fromDate) {
       query = query.gte('attendance_date', filters.fromDate);
@@ -864,7 +880,7 @@ export const dataClient = {
     accuracy?: number | null;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    if (!supabase) return;
+    if (!supabase || isHealthCheckPath()) return;
 
     const {
       data: { user },
@@ -872,12 +888,25 @@ export const dataClient = {
     if (!user?.email) return;
 
     const normalizedEmail = user.email.trim().toLowerCase();
-    const { data: empRow } = await supabase
+    // Parameterized lookups (no PostgREST string interpolation on email characters)
+    let empRow: { id: string } | null = null;
+    const byUid = await supabase
       .from('employees')
       .select('id')
-      .or(`auth_user_id.eq.${user.id},email.eq.${normalizedEmail}`)
+      .eq('auth_user_id', user.id)
       .limit(1)
       .maybeSingle();
+    empRow = (byUid.data as { id: string } | null) ?? null;
+
+    if (!empRow) {
+      const byEmail = await supabase
+        .from('employees')
+        .select('id')
+        .eq('email', normalizedEmail)
+        .limit(1)
+        .maybeSingle();
+      empRow = (byEmail.data as { id: string } | null) ?? null;
+    }
 
     const nowIso = new Date().toISOString();
     await supabase.from('telemetry_events').insert({
@@ -901,12 +930,23 @@ export const dataClient = {
     employeeId?: string;
     eventDate?: string;
     monthPrefix?: string;
+    limit?: number;
+    offset?: number;
   }): Promise<TelemetryEvent[]> {
     const client = requireSupabase();
+    const limit =
+      typeof filters?.limit === 'number' && filters.limit > 0
+        ? Math.min(10000, Math.round(filters.limit))
+        : 2000;
+    const offset =
+      typeof filters?.offset === 'number' && filters.offset >= 0
+        ? Math.round(filters.offset)
+        : 0;
     let query = client
       .from('telemetry_events')
       .select('*')
-      .order('server_timestamp', { ascending: false });
+      .order('server_timestamp', { ascending: false })
+      .range(offset, offset + limit - 1);
 
     if (filters?.employeeId) {
       query = query.eq('employee_id', filters.employeeId);

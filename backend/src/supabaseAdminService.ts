@@ -46,6 +46,9 @@ export interface MonthlyAdminReportPayload {
 }
 
 export interface SupabaseAdminClient {
+  verifyAuthenticatedJwt: (
+    authorizationHeader: string | undefined
+  ) => Promise<AdminAuthResult>;
   verifyAdminJwt: (authorizationHeader: string | undefined) => Promise<AdminAuthResult>;
   runTelemetryRollup: (input?: {
     retentionDays?: number;
@@ -232,7 +235,7 @@ export function createSupabaseAdminClient(
     return (await resp.json()) as T;
   };
 
-  const verifyAdminJwt = async (
+  const verifyAuthenticatedJwt = async (
     authorizationHeader: string | undefined
   ): Promise<AdminAuthResult> => {
     const { url, key } = getCreds();
@@ -285,23 +288,34 @@ export function createSupabaseAdminClient(
       };
     }
 
+    return {
+      ok: true,
+      email,
+      userId: String(userJson.id ?? ''),
+    };
+  };
+
+  const verifyAdminJwt = async (
+    authorizationHeader: string | undefined
+  ): Promise<AdminAuthResult> => {
+    const authUser = await verifyAuthenticatedJwt(authorizationHeader);
+    if (!authUser.ok) {
+      return authUser;
+    }
+
     const adminRows = await restGet<Array<{ email: string }>>(
-      `admin_emails?select=email&email=ilike.${encodeURIComponent(email)}&limit=1`
+      `admin_emails?select=email&email=ilike.${encodeURIComponent(authUser.email)}&limit=1`
     );
 
     if (!Array.isArray(adminRows) || adminRows.length === 0) {
       return {
         ok: false,
         statusCode: 403,
-        error: `Account ${email} is not authorized as State HQ Admin.`,
+        error: `Account ${authUser.email} is not authorized as State HQ Admin.`,
       };
     }
 
-    return {
-      ok: true,
-      email,
-      userId: String(userJson.id ?? ''),
-    };
+    return authUser;
   };
 
   const runTelemetryRollup = async (input?: {
@@ -478,6 +492,7 @@ export function createSupabaseAdminClient(
   };
 
   return {
+    verifyAuthenticatedJwt,
     verifyAdminJwt,
     runTelemetryRollup,
     fetchMonthlyAdminReport,

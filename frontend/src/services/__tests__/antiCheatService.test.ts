@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { Capacitor } from '@capacitor/core';
 import type { GpsSample } from '../../types/domain';
 import {
+  acquireVerifiedLocation,
   analyzeGpsSamples,
   detectImpossibleTravel,
 } from '../antiCheatService';
@@ -184,5 +186,47 @@ describe('detectImpossibleTravel', () => {
     expect(result.distanceMeters).toBeLessThanOrEqual(1000);
     expect(result.speedKmh).toBeGreaterThan(120);
     expect(result.isImpossible).toBe(false);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('collects 3 samples on native Android to detect sudden teleportation without blocking fast mock flags', async () => {
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    const checkSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        lat: BASE_LAT,
+        lng: BASE_LNG,
+        accuracy: 10,
+        isMock: false,
+        mockSourcePackages: [],
+        provider: 'gps',
+      })
+      .mockResolvedValueOnce({
+        lat: BASE_LAT + 0.002, // ~222 m instant teleport inside sampling window
+        lng: BASE_LNG,
+        accuracy: 10,
+        isMock: false,
+        mockSourcePackages: [],
+        provider: 'gps',
+      })
+      .mockResolvedValueOnce({
+        lat: BASE_LAT + 0.002,
+        lng: BASE_LNG,
+        accuracy: 10,
+        isMock: false,
+        mockSourcePackages: [],
+        provider: 'gps',
+      });
+
+    const result = await acquireVerifiedLocation({
+      nativeSampleDelayMs: 0,
+      nativeCheckFn: checkSpy,
+    });
+    expect(checkSpy).toHaveBeenCalledTimes(3);
+    expect(result.status).toBe('mock_detected');
+    expect(result.flags).toContain('impossible_teleport_in_window');
   });
 });

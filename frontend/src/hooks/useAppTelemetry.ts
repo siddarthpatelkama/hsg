@@ -23,6 +23,11 @@ export interface UseAppTelemetryResult {
   ) => Promise<void>;
 }
 
+function isHealthCheckRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /^\/health(\.json|\/|$)/i.test(window.location.pathname || '/');
+}
+
 function approxDistanceMeters(
   lat1: number,
   lng1: number,
@@ -66,7 +71,7 @@ export function useAppTelemetry(
         accuracy?: number | null;
       }
     ) => {
-      if (!session) return;
+      if (!session || isHealthCheckRoute()) return;
 
       const nowMs = Date.now();
       const prevAt = lastEventSentAtRef.current.get(eventType) ?? 0;
@@ -126,7 +131,7 @@ export function useAppTelemetry(
   );
 
   useEffect(() => {
-    if (!session) return;
+    if (!session || isHealthCheckRoute()) return;
 
     closeLoggedRef.current = false;
     void trackEvent('app_open', {

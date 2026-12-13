@@ -24,6 +24,7 @@ export default defineConfig({
           /\/google[a-z0-9]+\.html$/i,
           /\/robots\.txt$/i,
           /\/sitemap\.xml$/i,
+          /^\/health(\.json|\/|$)/i,
           /^\/privacy(\/|$)/i,
           /^\/terms(\/|$)/i,
         ],

@@ -22,6 +22,7 @@ import type {
 import { dataClient } from '../../services/dataClient';
 import * as antiCheat from '../../services/antiCheatService';
 import * as appUpdater from '../../services/appUpdater';
+import { App } from '../../App';
 import { EmployeePortal } from '../../pages/employee/EmployeePortal';
 import { LegalPage } from '../../pages/LegalPages';
 import { LoginPage } from '../../pages/LoginPage';
@@ -1076,5 +1077,22 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(
       screen.getByText(/not share or sell this data to third parties/i)
     ).toBeTruthy();
+  });
+
+  it('App /health route renders frontend health checkpoint without triggering authentication or telemetry_events', () => {
+    const telemetrySpy = vi
+      .spyOn(dataClient, 'recordTelemetry')
+      .mockResolvedValue(undefined);
+    const prevPath = window.location.pathname;
+    window.history.pushState({}, '', '/health');
+
+    try {
+      render(React.createElement(App));
+      expect(screen.getByTestId('frontend-health-screen')).toBeTruthy();
+      expect(screen.getByText(/Service status:/i)).toBeTruthy();
+      expect(telemetrySpy).not.toHaveBeenCalled();
+    } finally {
+      window.history.pushState({}, '', prevPath || '/');
+    }
   });
 });

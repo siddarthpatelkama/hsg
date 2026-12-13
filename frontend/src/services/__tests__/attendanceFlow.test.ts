@@ -441,6 +441,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
       resolve(migDir, '009_telemetry_summaries_and_retention.sql'),
       'utf8'
     );
+    const sql10 = readFileSync(
+      resolve(migDir, '010_security_hardening_rpc_and_alerts.sql'),
+      'utf8'
+    );
 
     expect(sql1).toContain('public.is_admin()');
     for (const role of [
@@ -475,6 +479,10 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql9).toContain('CREATE OR REPLACE FUNCTION public.rollup_and_prune_telemetry');
     expect(sql9).toContain('DELETE FROM public.telemetry_events');
     expect(sql9).not.toMatch(/DELETE FROM public\.cheat_alerts/i);
+    expect(sql10).toContain('attendance_selfies_delete_own_orphan');
+    expect(sql10).toContain('storage.objects');
+    expect(sql10).toContain('v_existing.school_id <> v_school.id');
+    expect(sql10).toContain('v_recent_count >= 20');
   });
 
   it('normalizes legacy app_config rows cleanly and surfaces helpful migration error if 007 is not yet applied', async () => {
@@ -568,5 +576,51 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     await expect(client.runTelemetryRollup()).rejects.toThrow(
       /009_telemetry_summaries_and_retention\.sql/i
     );
+  });
+
+  it('skips recordTelemetry completely on /health and /health.json and uses PKCE auth flow', async () => {
+    const supaSrc = readFileSync(
+      resolve(__dirname, '../supabaseClient.ts'),
+      'utf8'
+    );
+    expect(supaSrc).toContain("flowType: 'pkce'");
+    expect(supaSrc).not.toMatch(/flowType:\s*[^,\n]*implicit/);
+
+    const { client, supaMod } = await loadClientsWithEnv(
+      'https://example-project.supabase.co',
+      'sb_publishable_test_key'
+    );
+    const supa = supaMod.supabase!;
+    const fromSpy = vi.spyOn(supa, 'from');
+    const getUserSpy = vi.spyOn(supa.auth, 'getUser');
+
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { location: { pathname: '/health' } },
+    });
+
+    try {
+      await client.recordTelemetry({
+        event_type: 'app_open',
+        session_id: 'sess-health-probe',
+      });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { pathname: '/health.json' } },
+      });
+      await client.recordTelemetry({
+        event_type: 'app_open',
+        session_id: 'sess-health-json',
+      });
+
+      expect(getUserSpy).not.toHaveBeenCalled();
+      expect(fromSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: prevWindow,
+      });
+    }
   });
 });
