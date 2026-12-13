@@ -167,6 +167,10 @@ export const OfficialPunchReceiptCard: React.FC<
           </div>
         </div>
       </div>
+
+      <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-[#15803D]">
+        Attendance &amp; live selfie photos uploaded cleanly. Thank you for your coordination.
+      </p>
     </div>
   );
 };
@@ -612,8 +616,8 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       setPendingOfflineRetry(false);
       setSubmitSuccess(
         nextAction === 'checkin'
-          ? `Check-In recorded cleanly (${Math.round(result.distanceMeters)} m from ${selectedSchool.name}).`
-          : `Check-Out completed cleanly (${Math.round(result.distanceMeters)} m from ${selectedSchool.name}).`
+          ? `Check-In recorded cleanly (${Math.round(result.distanceMeters)} m from ${selectedSchool.name}). Thank you for your coordination.`
+          : `Check-Out completed cleanly (${Math.round(result.distanceMeters)} m from ${selectedSchool.name}). Thank you for your coordination.`
       );
       await onAttendanceUpdated(result.record);
     } catch (err) {

@@ -707,6 +707,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
 
                   {actionSuccess && (
                     <div
+                      data-testid="attendance-coordination-success"
                       role="status"
                       className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-[#15803D]"
                     >
@@ -750,18 +751,18 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           });
                         }
                         if (completedAction === 'checkin' && record?.checkin_at) {
-                          const msg = `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST.`;
+                          const msg = `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST. Live selfie uploaded — thank you for your coordination.`;
                           setActionSuccess(msg);
                           showToast({
                             variant: 'success',
-                            title: 'Check-In Verified',
+                            title: 'Check-In Recorded',
                             description: msg,
                           });
                         } else if (
                           completedAction === 'checkout' &&
                           record?.checkout_at
                         ) {
-                          const msg = `Check-Out recorded at ${formatIstDateTime(record.checkout_at)} IST.`;
+                          const msg = `Check-Out recorded at ${formatIstDateTime(record.checkout_at)} IST. Live selfie uploaded — thank you for your coordination.`;
                           setActionSuccess(msg);
                           showToast({
                             variant: 'success',

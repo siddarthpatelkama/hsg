@@ -405,6 +405,10 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         })
       );
       expect(screen.getAllByText(/Check-In recorded at/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByTestId('submit-attendance-btn')).toBeNull();
+      expect(
+        screen.getByTestId('attendance-coordination-success').textContent
+      ).toContain('thank you for your coordination');
     });
 
     // Duplicate Check-In click must inform user instead of resetting form

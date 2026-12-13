@@ -32,7 +32,6 @@ export const InstitutionalHeader: React.FC<InstitutionalHeaderProps> = ({
 
   return (
     <header className="no-print safe-top-bar relative border-b border-[#E2E8F0] bg-white text-[#0F172A]">
-      <div className="h-[2px] w-full bg-[#0B2545]" />
       <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 pb-3.5 pt-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-6 sm:py-3">
         <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-1.5 py-1 sm:gap-2 sm:px-2">
