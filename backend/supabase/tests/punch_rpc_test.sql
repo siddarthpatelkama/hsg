@@ -334,6 +334,63 @@ BEGIN
     END;
   END IF;
 
+  -- ------------------------------------------------------------------------
+  -- TEST 9: Leave Requests, Tour Completion & Offline Proof Gate (017)
+  -- ------------------------------------------------------------------------
+  IF to_regprocedure('public.submit_leave_request(text,date,date,text)') IS NOT NULL THEN
+    DECLARE
+      v_leave public.leave_requests;
+      v_tour_emp public.employees;
+      v_offline_reject jsonb;
+    BEGIN
+      PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_uid::text, 'email', v_email, 'role', 'authenticated')::text, true);
+
+      -- 9A: Tour completion sets timestamp cleanly
+      v_tour_emp := public.complete_my_product_tour();
+      IF v_tour_emp.product_tour_completed_at IS NULL THEN
+        RAISE EXCEPTION 'TEST 9A FAILED (product_tour_completed_at stayed null)';
+      END IF;
+
+      -- 9B: Employee submits Casual Leave for tomorrow and Admin approves it
+      v_leave := public.submit_leave_request('casual', v_today + 1, v_today + 1, 'Family medical leave for SQL test');
+      IF v_leave.status <> 'pending' THEN
+        RAISE EXCEPTION 'TEST 9B FAILED (leave did not start pending): got %', v_leave.status;
+      END IF;
+
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_uid::text, 'email', 'sql.admin@example.com', 'role', 'authenticated')::text, true);
+      v_leave := public.review_leave_request(v_leave.id, 'approved', 'Approved by HQ test');
+      IF v_leave.status <> 'approved' THEN
+        RAISE EXCEPTION 'TEST 9C FAILED (admin leave approval failed): got %', v_leave.status;
+      END IF;
+
+      -- 9D: Web platform claiming is_offline_queued=true must be rejected cleanly
+      PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_uid::text, 'email', v_email, 'role', 'authenticated')::text, true);
+      v_offline_reject := public.submit_attendance_action(
+        p_action => 'checkin',
+        p_school_id => v_school_a,
+        p_attendance_type => 'full_day',
+        p_lat => 17.407100,
+        p_lng => 78.604200,
+        p_accuracy => 12,
+        p_is_mock_gps => false,
+        p_photo_path => v_valid_checkin_photo,
+        p_flags => jsonb_build_object(
+          'offline', jsonb_build_object(
+            'is_offline_queued', true,
+            'platform', 'web',
+            'captured_at_device', now()
+          )
+        )
+      );
+      IF coalesce((v_offline_reject ->> 'success')::boolean, true)
+         OR position('restricted to the official Android app' IN coalesce(v_offline_reject ->> 'error', '')) = 0 THEN
+        RAISE EXCEPTION 'TEST 9D FAILED (web offline claim was not rejected): got %', v_offline_reject;
+      END IF;
+    END;
+  END IF;
+
   RAISE NOTICE 'All server-authoritative punch_rpc_test.sql assertions passed for IST date %.', v_today;
 END $$;
 

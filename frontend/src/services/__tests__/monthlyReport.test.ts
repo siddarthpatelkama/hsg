@@ -3,9 +3,14 @@ import type {
   AttendanceRecord,
   Employee,
   Holiday,
+  LeaveRequest,
   School,
   TelemetryEvent,
 } from '../../types/domain';
+import {
+  buildAttendanceAppreciation,
+  verifyOnDeviceSelfieLiveness,
+} from '../faceLivenessService';
 import {
   buildAllStaffCalendarDayMap,
   buildMonthCalendarDays,
@@ -872,5 +877,151 @@ describe('CSV escaping and exports', () => {
     expect(progressAfter.daysWorked).toBe(1);
     expect(progressAfter.fullDays).toBe(1);
     expect(progressAfter.streak.currentStreak).toBe(1);
+  });
+
+  it('exempts approved leave from working-day denominator, marks on_leave tiles, and preserves streak', () => {
+    const emp = makeEmployee();
+    // Worked Mon 2026-12-14 & Wed 2026-12-16; approved leave on Tue 2026-12-15
+    const records: AttendanceRecord[] = [
+      makeRecord({ id: 'l-1', attendance_date: '2026-12-14' }),
+      makeRecord({ id: 'l-2', attendance_date: '2026-12-16' }),
+    ];
+    const leaves: LeaveRequest[] = [
+      {
+        id: 'leave-1',
+        employee_id: emp.id,
+        leave_type: 'casual',
+        start_date: '2026-12-15',
+        end_date: '2026-12-15',
+        reason: 'Approved personal leave',
+        status: 'approved',
+        reviewed_by: 'admin@telangana.gov.in',
+        reviewed_at: '2026-12-14T12:00:00.000Z',
+        review_notes: null,
+        created_at: '2026-12-14T10:00:00.000Z',
+      },
+      {
+        id: 'leave-pending',
+        employee_id: emp.id,
+        leave_type: 'sick',
+        start_date: '2026-12-17',
+        end_date: '2026-12-17',
+        reason: 'Pending must NOT grant leave tile',
+        status: 'pending',
+        reviewed_by: null,
+        reviewed_at: null,
+        review_notes: null,
+        created_at: '2026-12-16T10:00:00.000Z',
+      },
+    ];
+
+    const days = buildMonthCalendarDays({
+      year: 2026,
+      month1To12: 12,
+      records,
+      holidays: [],
+      leaveRequests: leaves,
+      todayIso: '2026-12-17',
+    });
+    expect(days.find((d) => d.isoDate === '2026-12-15')?.status).toBe('on_leave');
+    expect(days.find((d) => d.isoDate === '2026-12-17')?.status).toBe('absent');
+
+    const progress = computeEmployeeMonthlyProgress({
+      year: 2026,
+      month1To12: 12,
+      employee: emp,
+      records,
+      holidays: [],
+      leaveRequests: leaves,
+      todayIso: '2026-12-16',
+    });
+    // Working days in Dec 1..16 (14 Mon-Sat days minus 1 approved leave = 13)
+    expect(progress.workingDaysInScope).toBe(13);
+    expect(progress.daysWorked).toBe(2);
+    // Streak across Mon -> (Tue approved leave bridged!) -> Wed = 2 continuous worked days
+    expect(progress.streak.currentStreak).toBe(2);
+
+    const report = computeMonthlyStaffReport({
+      year: 2026,
+      month1To12: 12,
+      employees: [emp],
+      records,
+      holidays: [],
+      leaveRequests: leaves,
+      upToIsoDate: '2026-12-16',
+    });
+    expect(report[0].working_days_in_scope).toBe(13);
+    expect(report[0].missing_dates).not.toContain('2026-12-15');
+
+    const teamMap = buildAllStaffCalendarDayMap({
+      year: 2026,
+      month1To12: 12,
+      employees: [emp],
+      records,
+      holidays: [],
+      leaveRequests: leaves,
+      todayIso: '2026-12-16',
+    });
+    expect(teamMap['2026-12-15'].onLeaveEmployees).toHaveLength(1);
+  });
+
+  it('runs on-device AI liveness quality heuristic and builds institutional appreciation banner', async () => {
+    const fakeCanvas = {
+      width: 160,
+      height: 120,
+      getContext: () => ({
+        getImageData: () => {
+          const arr = new Uint8ClampedArray(160 * 120 * 4);
+          for (let i = 0; i < arr.length; i += 4) {
+            const band = ((i / 4) % 16) * 14;
+            arr[i] = 40 + band;
+            arr[i + 1] = 60 + band;
+            arr[i + 2] = 80 + band;
+            arr[i + 3] = 255;
+          }
+          return { data: arr };
+        },
+      }),
+    } as unknown as HTMLCanvasElement;
+
+    const okRes = await verifyOnDeviceSelfieLiveness({
+      canvas: fakeCanvas,
+      forceHeuristicFallback: true,
+    });
+    expect(okRes.status).toBe('passed');
+    expect(okRes.modelSource).toBe('heuristic_fallback');
+
+    const blankCanvas = {
+      width: 160,
+      height: 120,
+      getContext: () => ({
+        getImageData: () => ({
+          data: new Uint8ClampedArray(160 * 120 * 4).fill(5),
+        }),
+      }),
+    } as unknown as HTMLCanvasElement;
+
+    const darkRes = await verifyOnDeviceSelfieLiveness({
+      canvas: blankCanvas,
+      forceHeuristicFallback: true,
+    });
+    expect(darkRes.status).toBe('flagged');
+    expect(darkRes.flags).toContain('covered_or_uniform_lens');
+
+    const banner = buildAttendanceAppreciation({
+      fullName: 'Arjun Rao',
+      designation: 'Scout Master',
+      schoolName: 'Sage School Medipalli',
+      action: 'checkout',
+      attendanceType: 'full_day',
+      timestampIso: '2026-12-15T11:30:00.000Z',
+      currentStreak: 5,
+      aiLivenessStatus: 'passed',
+      isOfflineQueued: true,
+    });
+    expect(banner.headline).toContain('Arjun');
+    expect(banner.badges.join(' ')).toContain('5-Day Active Streak');
+    expect(banner.badges.join(' ')).toContain('On-Device AI Liveness Passed');
+    expect(banner.badges.join(' ')).toContain('Sealed in Offline Keystore Vault');
   });
 });

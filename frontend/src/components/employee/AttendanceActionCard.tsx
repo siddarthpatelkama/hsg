@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   Lock,
   Printer,
@@ -12,6 +13,10 @@ import {
 import { acquireVerifiedLocation } from '../../services/antiCheatService';
 import { dataClient, getBackendUrl } from '../../services/dataClient';
 import {
+  buildAttendanceAppreciation,
+  type AppreciationBannerData,
+} from '../../services/faceLivenessService';
+import {
   computeHaversineMeters,
   evaluateGeofence,
 } from '../../services/geofence';
@@ -21,12 +26,18 @@ import {
   getIstDateString,
   isFullDayCheckoutBeforeTiming,
 } from '../../services/monthlyReport';
+import {
+  isAndroidOfflineVaultSupported,
+  queueAndroidOfflinePunch,
+} from '../../services/offlineVaultService';
 import type {
+  AiLivenessResult,
   AttendanceActionType,
   AttendanceRecord,
   AttendanceType,
   AuthSession,
   Employee,
+  OfflineQueuedPunch,
   School,
   TelemetryEventType,
   VerifiedGpsResult,
@@ -38,6 +49,7 @@ export interface AttendanceActionDraft {
   schoolId: string;
   attendanceType: AttendanceType;
   photoDataUrl: string | null;
+  aiLiveness?: AiLivenessResult | null;
   gpsSnapshot?: VerifiedGpsResult | null;
 }
 
@@ -55,12 +67,32 @@ export interface OfficialPunchReceiptCardProps {
   employee: Employee;
   todayRecord: AttendanceRecord;
   schoolName: string;
+  currentStreak?: number;
+  appreciation?: AppreciationBannerData | null;
 }
 
 export const OfficialPunchReceiptCard: React.FC<
   OfficialPunchReceiptCardProps
-> = ({ employee, todayRecord, schoolName }) => {
+> = ({
+  employee,
+  todayRecord,
+  schoolName,
+  currentStreak = 0,
+  appreciation = null,
+}) => {
   const receiptId = `HSG-RCPT-${todayRecord.attendance_date.replace(/-/g, '')}-${todayRecord.id.slice(0, 6).toUpperCase()}`;
+  const displayAppreciation =
+    appreciation ??
+    buildAttendanceAppreciation({
+      fullName: employee.full_name,
+      designation: employee.designation,
+      schoolName,
+      action: 'checkout',
+      attendanceType: todayRecord.attendance_type,
+      timestampIso: todayRecord.checkout_at ?? todayRecord.checkin_at,
+      currentStreak,
+      aiLivenessStatus: todayRecord.ai_liveness_status ?? undefined,
+    });
 
   return (
     <div
@@ -189,6 +221,35 @@ export const OfficialPunchReceiptCard: React.FC<
         </div>
       </div>
 
+      <div
+        data-testid="attendance-appreciation-card"
+        className="mt-3 rounded-xl border border-[#BBF7D0] bg-[#F8FAFC] p-4"
+      >
+        <div className="flex items-start gap-2.5">
+          <Award className="mt-0.5 h-5 w-5 shrink-0 text-[#15803D]" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-[#0B2545]">
+              {displayAppreciation.headline}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600">
+              {displayAppreciation.subtitle}
+            </p>
+            {displayAppreciation.badges.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {displayAppreciation.badges.map((badge) => (
+                  <span
+                    key={badge}
+                    className="rounded-full border border-[#BBF7D0] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D]"
+                  >
+                    {badge}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-[#15803D]">
         Attendance &amp; live selfie photos uploaded cleanly. Thank you for your coordination.
       </p>
@@ -221,9 +282,14 @@ export interface AttendanceActionCardProps {
   fullDayCheckoutAfterIst?: string;
   enforceAssignedSchool?: boolean;
   requestedAction?: AttendanceActionType;
+  offlinePendingCheckin?: OfflineQueuedPunch | null;
+  offlinePendingCheckout?: OfflineQueuedPunch | null;
+  currentStreak?: number;
+  isOnApprovedLeaveToday?: boolean;
   draft?: AttendanceActionDraft | null;
   onDraftChange?: (draft: AttendanceActionDraft) => void;
   onClose?: () => void;
+  onOfflinePunchQueued?: (punch: OfflineQueuedPunch) => Promise<void> | void;
   onAttendanceUpdated: (record: AttendanceRecord | null) => Promise<void> | void;
   onTrackEvent: (
     eventType: TelemetryEventType,
@@ -262,12 +328,18 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   fullDayCheckoutAfterIst = '15:30',
   enforceAssignedSchool = false,
   requestedAction,
+  offlinePendingCheckin = null,
+  offlinePendingCheckout = null,
+  currentStreak = 0,
+  isOnApprovedLeaveToday = false,
   draft,
   onDraftChange,
   onClose,
+  onOfflinePunchQueued,
   onAttendanceUpdated,
   onTrackEvent,
 }) => {
+  const androidOfflineVaultEnabled = isAndroidOfflineVaultSupported();
   const [now, setNow] = useState<Date>(() => new Date());
   const lockToAssignedSchool = Boolean(
     enforceAssignedSchool && employee.assigned_school_id
@@ -277,12 +349,16 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       ? employee.assigned_school_id || ''
       : draft?.schoolId ||
           todayRecord?.school_id ||
+          offlinePendingCheckin?.schoolId ||
           employee.assigned_school_id ||
           schools[0]?.id ||
           ''
   );
   const [attendanceType, setAttendanceType] = useState<AttendanceType>(
-    draft?.attendanceType ?? todayRecord?.attendance_type ?? 'full_day'
+    draft?.attendanceType ??
+      todayRecord?.attendance_type ??
+      offlinePendingCheckin?.attendanceType ??
+      'full_day'
   );
   const [gps, setGps] = useState<VerifiedGpsResult | null>(
     draft?.gpsSnapshot ?? null
@@ -295,17 +371,21 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   const [capturedPhoto, setCapturedPhoto] = useState<{
     blob: Blob;
     dataUrl: string;
+    aiLiveness?: AiLivenessResult;
   } | null>(() =>
     draft?.photoDataUrl
       ? {
           blob: dataUrlToBlob(draft.photoDataUrl),
           dataUrl: draft.photoDataUrl,
+          aiLiveness: draft.aiLiveness ?? undefined,
         }
       : null
   );
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
+  const [appreciationCard, setAppreciationCard] =
+    useState<AppreciationBannerData | null>(null);
 
   const hasEditedAttendanceTypeRef = useRef<boolean>(
     Boolean(draft?.attendanceType)
@@ -340,10 +420,16 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   }, []);
 
   useEffect(() => {
-    if (todayRecord?.school_id) {
-      setSelectedSchoolId(todayRecord.school_id);
+    const lockedSchoolId =
+      todayRecord?.school_id ?? offlinePendingCheckin?.schoolId ?? null;
+    if (lockedSchoolId) {
+      setSelectedSchoolId(lockedSchoolId);
       if (!hasEditedAttendanceTypeRef.current) {
-        setAttendanceType(todayRecord.attendance_type);
+        setAttendanceType(
+          todayRecord?.attendance_type ??
+            offlinePendingCheckin?.attendanceType ??
+            'full_day'
+        );
       }
       return;
     }
@@ -355,7 +441,13 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         employee.assigned_school_id ?? schools[0]?.id ?? ''
       );
     }
-  }, [employee.assigned_school_id, schools, selectedSchoolId, todayRecord]);
+  }, [
+    employee.assigned_school_id,
+    offlinePendingCheckin,
+    schools,
+    selectedSchoolId,
+    todayRecord,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -376,6 +468,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       schoolId: selectedSchoolId,
       attendanceType,
       photoDataUrl: capturedPhoto?.dataUrl ?? null,
+      aiLiveness: capturedPhoto?.aiLiveness ?? null,
       gpsSnapshot: gps,
     });
   }, [
@@ -410,11 +503,17 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   const selectedSchoolIdRef = useRef<string | null>(selectedSchool?.id ?? null);
   selectedSchoolIdRef.current = selectedSchool?.id ?? null;
 
+  const effectiveHasCheckedIn = Boolean(
+    todayRecord?.checkin_at || offlinePendingCheckin
+  );
+  const effectiveHasCheckedOut = Boolean(
+    todayRecord?.checkout_at || offlinePendingCheckout
+  );
   const isCompletedToday = Boolean(
-    todayRecord?.checkin_at && todayRecord?.checkout_at
+    effectiveHasCheckedIn && effectiveHasCheckedOut
   );
   const nextAction: AttendanceActionType =
-    requestedAction ?? (todayRecord?.checkin_at ? 'checkout' : 'checkin');
+    requestedAction ?? (effectiveHasCheckedIn ? 'checkout' : 'checkin');
 
   const refreshGps = useCallback(async () => {
     if (isCompletedToday) return;
@@ -582,6 +681,58 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
     [gps?.accuracy, gps?.lat, gps?.lng, onTrackEvent]
   );
 
+  const sealOfflinePunch = useCallback(async () => {
+    if (!selectedSchool || !gps || gps.lat === null || gps.lng === null || gps.accuracy === null || !capturedPhoto) {
+      return;
+    }
+    const todayIst = getIstDateString(new Date(Date.now() + serverOffsetMsRef.current));
+    const queued = await queueAndroidOfflinePunch({
+      employeeId: employee.id,
+      action: nextAction,
+      schoolId: selectedSchool.id,
+      attendanceType,
+      attendanceDateIst: todayIst,
+      lat: gps.lat,
+      lng: gps.lng,
+      accuracy: gps.accuracy,
+      isMockGps: gps.isMock,
+      photoDataUrl: capturedPhoto.dataUrl,
+      aiLiveness: capturedPhoto.aiLiveness,
+      antiCheatFlags: gps.flags,
+    });
+    const appreciation = buildAttendanceAppreciation({
+      fullName: employee.full_name,
+      designation: employee.designation,
+      schoolName: selectedSchool.name,
+      action: nextAction,
+      attendanceType,
+      timestampIso: queued.capturedAtDeviceIso,
+      currentStreak,
+      aiLivenessStatus: capturedPhoto.aiLiveness?.status,
+      isOfflineQueued: true,
+    });
+    setCapturedPhoto(null);
+    setPendingOfflineRetry(false);
+    setAppreciationCard(appreciation);
+    setSubmitSuccess(
+      nextAction === 'checkin'
+        ? `Check-In sealed offline in Android Keystore for ${selectedSchool.name}. Will auto-sync when internet returns.`
+        : `Check-Out sealed offline in Android Keystore for ${selectedSchool.name}. Will auto-sync when internet returns.`
+    );
+    await onOfflinePunchQueued?.(queued);
+  }, [
+    attendanceType,
+    capturedPhoto,
+    currentStreak,
+    employee.designation,
+    employee.full_name,
+    employee.id,
+    gps,
+    nextAction,
+    onOfflinePunchQueued,
+    selectedSchool,
+  ]);
+
   const handleSubmitAttendance = async () => {
     if (
       !evaluation.allowedToRenderSubmit ||
@@ -598,6 +749,22 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setIsOffline(true);
+      if (androidOfflineVaultEnabled) {
+        setSubmitting(true);
+        setSubmitError(null);
+        try {
+          await sealOfflinePunch();
+        } catch (vaultErr) {
+          setSubmitError(
+            vaultErr instanceof Error
+              ? vaultErr.message
+              : 'Failed to seal attendance into Android Keystore vault.'
+          );
+        } finally {
+          setSubmitting(false);
+        }
+        return;
+      }
       setPendingOfflineRetry(true);
       return;
     }
@@ -623,6 +790,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         isMockGps: gps.isMock,
         photoDataUrlOrBlob: photoPayload,
         antiCheatFlags: gps.flags,
+        aiLiveness: capturedPhoto.aiLiveness,
         clientTimestamp: new Date().toISOString(),
       });
 
@@ -633,8 +801,24 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         return;
       }
 
+      const appreciation = buildAttendanceAppreciation({
+        fullName: employee.full_name,
+        designation: employee.designation,
+        schoolName: selectedSchool.name,
+        action: nextAction,
+        attendanceType,
+        timestampIso:
+          nextAction === 'checkin'
+            ? result.record?.checkin_at ?? new Date().toISOString()
+            : result.record?.checkout_at ?? new Date().toISOString(),
+        currentStreak,
+        aiLivenessStatus: capturedPhoto.aiLiveness?.status,
+        isOfflineQueued: false,
+      });
+
       setCapturedPhoto(null);
       setPendingOfflineRetry(false);
+      setAppreciationCard(appreciation);
       setSubmitSuccess(
         nextAction === 'checkin'
           ? `Check-In recorded cleanly (${Math.round(result.distanceMeters)} m from ${selectedSchool.name}). Thank you for your coordination.`
@@ -643,7 +827,20 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       await onAttendanceUpdated(result.record);
     } catch (err) {
       if (isLikelyNetworkError(err)) {
-        setPendingOfflineRetry(true);
+        if (androidOfflineVaultEnabled) {
+          try {
+            await sealOfflinePunch();
+            return;
+          } catch (vaultErr) {
+            setSubmitError(
+              vaultErr instanceof Error
+                ? vaultErr.message
+                : 'Failed to seal attendance into Android Keystore vault.'
+            );
+          }
+        } else {
+          setPendingOfflineRetry(true);
+        }
       } else {
         setSubmitError(
           err instanceof Error ? err.message : 'Attendance submission failed.'
@@ -656,7 +853,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
 
   const clock = getIstClockDisplay(now);
 
-  if (isCompletedToday && todayRecord) {
+  if (isCompletedToday && todayRecord?.checkin_at && todayRecord?.checkout_at) {
     const completedSchool =
       schools.find((s) => s.id === todayRecord.school_id) ?? selectedSchool;
 
@@ -665,7 +862,84 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         employee={employee}
         todayRecord={todayRecord}
         schoolName={completedSchool?.name ?? 'Assigned School'}
+        currentStreak={currentStreak}
+        appreciation={appreciationCard}
       />
+    );
+  }
+
+  if (isCompletedToday && (offlinePendingCheckin || offlinePendingCheckout)) {
+    const completedSchool =
+      schools.find(
+        (s) =>
+          s.id ===
+          (todayRecord?.school_id ??
+            offlinePendingCheckin?.schoolId ??
+            offlinePendingCheckout?.schoolId)
+      ) ?? selectedSchool;
+
+    return (
+      <div
+        data-testid="offline-vault-completed-card"
+        className="rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-sm sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Android Hardware Keystore Vault
+            </p>
+            <h3 className="text-sm font-bold text-[#0B2545] sm:text-base">
+              Today&apos;s Full Day Sealed Offline
+            </h3>
+            <p className="text-xs text-slate-600">
+              {completedSchool?.name ?? 'Assigned School'} · Monotonic clock &amp; ECDSA signature attached
+            </p>
+          </div>
+          <StatusBadge variant="warning">Pending Auto-Sync</StatusBadge>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+            <p className="font-semibold text-slate-500">Check-In</p>
+            <p className="mt-1 font-bold text-[#0F172A]">
+              {todayRecord?.checkin_at
+                ? `${formatIstDateTime(todayRecord.checkin_at)} IST`
+                : offlinePendingCheckin
+                  ? `${formatIstDateTime(offlinePendingCheckin.capturedAtDeviceIso)} IST (Offline)`
+                  : 'Recorded'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+            <p className="font-semibold text-slate-500">Check-Out</p>
+            <p className="mt-1 font-bold text-[#0F172A]">
+              {todayRecord?.checkout_at
+                ? `${formatIstDateTime(todayRecord.checkout_at)} IST`
+                : offlinePendingCheckout
+                  ? `${formatIstDateTime(offlinePendingCheckout.capturedAtDeviceIso)} IST (Offline)`
+                  : 'Sealed'}
+            </p>
+          </div>
+        </div>
+
+        {appreciationCard && (
+          <div
+            data-testid="attendance-appreciation-card"
+            className="mt-4 rounded-xl border border-[#BBF7D0] bg-[#F8FAFC] p-4"
+          >
+            <div className="flex items-start gap-2.5">
+              <Award className="mt-0.5 h-5 w-5 shrink-0 text-[#15803D]" />
+              <div>
+                <p className="text-xs font-bold text-[#0B2545]">
+                  {appreciationCard.headline}
+                </p>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {appreciationCard.subtitle}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -703,6 +977,17 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
           </div>
         </div>
 
+        {isOnApprovedLeaveToday && (
+          <div
+            data-testid="approved-leave-today-banner"
+            className="mt-4 flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs font-medium text-sky-900"
+          >
+            <span>
+              Approved Leave is recorded for today — attendance punch is optional and your streak remains protected.
+            </span>
+          </div>
+        )}
+
         {submitSuccess && (
           <div
             role="status"
@@ -710,6 +995,37 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
           >
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{submitSuccess}</span>
+          </div>
+        )}
+
+        {appreciationCard && (
+          <div
+            data-testid="attendance-appreciation-card"
+            className="mt-3 rounded-xl border border-[#BBF7D0] bg-[#F8FAFC] p-3.5"
+          >
+            <div className="flex items-start gap-2.5">
+              <Award className="mt-0.5 h-5 w-5 shrink-0 text-[#15803D]" />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-[#0B2545]">
+                  {appreciationCard.headline}
+                </p>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {appreciationCard.subtitle}
+                </p>
+                {appreciationCard.badges.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {appreciationCard.badges.map((badge) => (
+                      <span
+                        key={badge}
+                        className="rounded-full border border-[#BBF7D0] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#15803D]"
+                      >
+                        {badge}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -742,7 +1058,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
             <select
               id="attendance-school-select"
               value={selectedSchool?.id ?? ''}
-              disabled={Boolean(todayRecord?.checkin_at) || lockToAssignedSchool}
+              disabled={effectiveHasCheckedIn || lockToAssignedSchool}
               onChange={(e) => setSelectedSchoolId(e.target.value)}
               className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] focus:border-[#0B2545] focus:outline-none disabled:bg-[#F8FAFC] disabled:text-slate-600"
             >
@@ -934,23 +1250,40 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
               lng={gps?.lng ?? null}
               disabled={submitting}
               capturedPhotoUrl={capturedPhoto?.dataUrl ?? null}
+              capturedAiLiveness={capturedPhoto?.aiLiveness ?? null}
               onCapture={setCapturedPhoto}
               onClear={() => setCapturedPhoto(null)}
               onTelemetry={handleCameraTelemetry}
             />
 
             {(isOffline || pendingOfflineRetry) && capturedPhoto && (
-              <div
-                data-testid="offline-upload-banner"
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-semibold text-amber-950"
-              >
-                <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                <span>
-                  No internet — captured selfie &amp; GPS saved safely, tap
-                  Retry Upload when signal returns
-                </span>
-              </div>
+              androidOfflineVaultEnabled ? (
+                <div
+                  data-testid="android-offline-vault-banner"
+                  role="status"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-semibold text-amber-950"
+                >
+                  <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    Offline Mode — tap Seal{' '}
+                    {nextAction === 'checkin' ? 'Check-In' : 'Check-Out'} Offline
+                    to sign with Android Keystore &amp; monotonic clock and upload
+                    when internet returns.
+                  </span>
+                </div>
+              ) : (
+                <div
+                  data-testid="offline-upload-banner"
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-semibold text-amber-950"
+                >
+                  <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    No internet — captured selfie &amp; GPS saved safely, tap
+                    Retry Upload when signal returns
+                  </span>
+                </div>
+              )
             )}
 
             {capturedPhoto && (
@@ -961,7 +1294,9 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
                 <div className="min-w-0 text-xs">
                   <p className="font-bold text-[#0B2545]">
                     {isOffline || pendingOfflineRetry
-                      ? 'Saved Offline Draft'
+                      ? androidOfflineVaultEnabled
+                        ? 'Ready to Seal Offline'
+                        : 'Saved Offline Draft'
                       : 'Ready to Submit'}
                   </p>
                   <p className="truncate text-[11px] text-slate-600 tabular-nums">
@@ -984,7 +1319,11 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
                   {submitting
                     ? 'Submitting...'
                     : isOffline || pendingOfflineRetry
-                      ? 'Retry Upload'
+                      ? androidOfflineVaultEnabled
+                        ? nextAction === 'checkin'
+                          ? 'Seal Check-In Offline'
+                          : 'Seal Check-Out Offline'
+                        : 'Retry Upload'
                       : nextAction === 'checkin'
                         ? 'Submit Check-In'
                         : 'Submit Check-Out'}

@@ -21,11 +21,15 @@ jobs:
         run: |
           test -f backend/supabase/migrations/015_immutable_audit_log_and_dpdp.sql
           test -f backend/supabase/migrations/016_pending_checkout_doc_closure.sql
+          test -f backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
           test -f backend/supabase/tests/punch_rpc_test.sql
           grep -q "submit_attendance_action" backend/supabase/tests/punch_rpc_test.sql
           grep -q "force_delete_school_cascade" backend/supabase/migrations/015_immutable_audit_log_and_dpdp.sql
           grep -q "request_doc_checkout_closure" backend/supabase/migrations/016_pending_checkout_doc_closure.sql
           grep -q "review_doc_checkout_closure" backend/supabase/migrations/016_pending_checkout_doc_closure.sql
+          grep -q "submit_leave_request" backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
+          grep -q "review_leave_request" backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
+          grep -q "complete_my_product_tour" backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
 
   backend-ci:
     name: Backend Typecheck, Tests & Build

@@ -21,6 +21,7 @@ import type {
   CalendarInspectMode,
   Employee,
   Holiday,
+  LeaveRequest,
   School,
   WorkingDayOverride,
   WorkingDaysMode,
@@ -52,6 +53,7 @@ export interface AttendanceCalendarProps {
   schools: School[];
   holidays: Holiday[];
   workingDayOverrides: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   workingDaysMode?: WorkingDaysMode;
   selectedMonth?: string;
   onMonthChange?: (month: string) => void;
@@ -97,6 +99,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   schools,
   holidays,
   workingDayOverrides,
+  leaveRequests = [],
   workingDaysMode = 'mon_sat',
   selectedMonth: controlledMonth,
   onMonthChange,
@@ -169,6 +172,13 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       : records;
   }, [effectiveInspectMode, employee, records]);
 
+  const employeeLeaves = useMemo(() => {
+    if (effectiveInspectMode !== 'single' || !employee) return [];
+    return leaveRequests.filter(
+      (lr) => lr.employee_id === employee.id && lr.status === 'approved'
+    );
+  }, [effectiveInspectMode, employee, leaveRequests]);
+
   const cells = useMemo(
     () =>
       buildMonthCalendarDays({
@@ -177,6 +187,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         records: employeeRecords,
         holidays,
         workingDayOverrides,
+        leaveRequests: employeeLeaves,
         workingDaysMode,
         todayIso: todayIst,
       }),
@@ -186,6 +197,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       employeeRecords,
       holidays,
       workingDayOverrides,
+      employeeLeaves,
       workingDaysMode,
       todayIst,
     ]
@@ -200,6 +212,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       records,
       holidays,
       workingDayOverrides,
+      leaveRequests,
       workingDaysMode,
       todayIso: todayIst,
     });
@@ -211,6 +224,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
     records,
     holidays,
     workingDayOverrides,
+    leaveRequests,
     workingDaysMode,
     todayIst,
   ]);
@@ -222,6 +236,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       records,
       holidays,
       workingDayOverrides,
+      leaveRequests,
       workingDaysMode,
       todayIso: todayIst,
     });
@@ -231,6 +246,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
     records,
     holidays,
     workingDayOverrides,
+    leaveRequests,
     workingDaysMode,
     todayIst,
   ]);
@@ -403,6 +419,9 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       case 'pending_checkout':
         // Warm amber for Check-In without Check-Out (not yet Full Day)
         return `border-amber-400 bg-amber-50 text-[#B45309] hover:bg-amber-100/80 ${ring}`;
+      case 'on_leave':
+        // Calm slate-blue for Approved Leave / Official Duty Exception
+        return `border-sky-300 bg-sky-50 text-[#1D4ED8] hover:bg-sky-100/80 ${ring}`;
       case 'absent':
       case 'all_absent':
         return `border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100/70 ${ring}`;
@@ -421,6 +440,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
     let full = 0;
     let half = 0;
     let pendingCheckout = 0;
+    let onLeave = 0;
     let absent = 0;
     let holidaysCount = 0;
     let overridesCount = 0;
@@ -443,6 +463,8 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
           pendingCheckout += 1;
         } else if (pCount > 0) {
           full += 1;
+        } else if (team.onLeaveEmployees.length > 0) {
+          onLeave += 1;
         } else {
           absent += 1;
         }
@@ -450,6 +472,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         if (c.status === 'present_full') full += 1;
         else if (c.status === 'present_half') half += 1;
         else if (c.status === 'pending_checkout') pendingCheckout += 1;
+        else if (c.status === 'on_leave') onLeave += 1;
         else if (c.status === 'absent') absent += 1;
       }
     });
@@ -459,6 +482,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       full,
       half,
       pendingCheckout,
+      onLeave,
       absent,
       holidaysCount,
       overridesCount,
@@ -754,6 +778,17 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                     <span className="text-[#92400E]">Pending Out</span>
                   </div>
                 )}
+                {summaryStats.onLeave > 0 && (
+                  <div
+                    data-testid="calendar-summary-on-leave"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="font-bold tabular-nums text-[#1D4ED8]">
+                      {summaryStats.onLeave}
+                    </span>
+                    <span className="text-[#1D4ED8]">On Leave</span>
+                  </div>
+                )}
                 <div
                   data-testid="calendar-summary-absent"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs"
@@ -828,6 +863,10 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-3 w-3 rounded border border-amber-400 bg-amber-50" />
                 Pending Check-Out
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded border border-sky-300 bg-sky-50" />
+                On Leave (Streak Protected)
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-3 w-3 rounded border border-rose-400 bg-rose-100" />
@@ -927,6 +966,11 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                         : 'Pending'}
                     </span>
                   )}
+                  {!isGrayHoliday && visualState === 'on_leave' && (
+                    <span className="mt-0.5 text-[9px] font-bold uppercase tracking-wide">
+                      Leave
+                    </span>
+                  )}
                   {!isGrayHoliday && visualState === 'absent' && (
                     <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide">
                       Absent
@@ -1011,6 +1055,12 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                           </StatusBadge>
                         )}
                       </>
+                    )}
+                  {effectiveInspectMode === 'single' &&
+                    selectedCell.status === 'on_leave' && (
+                      <StatusBadge variant="info">
+                        Approved Leave · Exempt
+                      </StatusBadge>
                     )}
                   {effectiveInspectMode === 'single' &&
                     selectedCell.status === 'absent' && (
@@ -1198,11 +1248,13 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                 {selectedCell.status === 'holiday' ||
                 selectedCell.status === 'sunday'
                   ? 'Attendance check-in and check-out are closed on this holiday.'
-                  : effectiveInspectMode === 'none'
-                    ? 'Master schedule mode — select Declare Holiday or Set as Working Day below.'
-                    : selectedCell.status === 'absent'
-                      ? 'No attendance record submitted on this scheduled working day.'
-                      : 'Upcoming working day.'}
+                  : selectedCell.status === 'on_leave'
+                    ? `Approved Leave (${selectedCell.leave?.leave_type?.replace('_', ' ') ?? 'leave'}${selectedCell.leave?.reason ? `: “${selectedCell.leave.reason}”` : ''}) — exempted from working denominator and streak preserved.`
+                    : effectiveInspectMode === 'none'
+                      ? 'Master schedule mode — select Declare Holiday or Set as Working Day below.'
+                      : selectedCell.status === 'absent'
+                        ? 'No attendance record submitted on this scheduled working day.'
+                        : 'Upcoming working day.'}
               </p>
             )}
 

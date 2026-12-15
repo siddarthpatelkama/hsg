@@ -6,6 +6,7 @@ import {
   type Designation,
   type Employee,
   type Holiday,
+  type LeaveRequest,
   type MonthlyEmployeeSummary,
   type MonthlyStaffRankEntry,
   type MonthlyStaffSummary,
@@ -170,6 +171,23 @@ export function computeMonthlyWorkingDays(
   return workingDays;
 }
 
+export function buildEmployeeApprovedLeaveDateMap(
+  leaveRequests: LeaveRequest[] = []
+): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  for (const lr of leaveRequests) {
+    if (lr.status !== 'approved') continue;
+    const dates = getDateRangeInclusive(lr.start_date, lr.end_date, 90);
+    let set = map.get(lr.employee_id);
+    if (!set) {
+      set = new Set();
+      map.set(lr.employee_id, set);
+    }
+    dates.forEach((d) => set!.add(d));
+  }
+  return map;
+}
+
 export function computeMonthlyStaffReport(params: {
   year: number;
   month1To12: number;
@@ -177,6 +195,7 @@ export function computeMonthlyStaffReport(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   telemetryEvents?: TelemetryEvent[];
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
@@ -190,12 +209,15 @@ export function computeMonthlyStaffReport(params: {
     records,
     holidays,
     workingDayOverrides = [],
+    leaveRequests = [],
     telemetryEvents = [],
     dailyTelemetrySummaries = [],
     monthlyEmployeeSummaries = [],
     upToIsoDate,
     workingDaysMode = 'mon_sat',
   } = params;
+
+  const leaveMap = buildEmployeeApprovedLeaveDateMap(leaveRequests);
 
   const workingDays = computeMonthlyWorkingDays(
     year,
@@ -235,7 +257,9 @@ export function computeMonthlyStaffReport(params: {
     const workedDates = new Set(
       completedRecords.map((rec) => rec.attendance_date)
     );
-    const missingDates = workingDays.filter((d) => !workedDates.has(d));
+    const empLeaveDates = leaveMap.get(emp.id) ?? new Set<string>();
+    const empWorkingDays = workingDays.filter((d) => !empLeaveDates.has(d));
+    const missingDates = empWorkingDays.filter((d) => !workedDates.has(d));
 
     const exceptionCount = empRecords.filter(
       (rec) =>
@@ -299,7 +323,7 @@ export function computeMonthlyStaffReport(params: {
       hsg_id: emp.hsg_id,
       email: emp.email,
       designation: emp.designation,
-      working_days_in_scope: workingDays.length,
+      working_days_in_scope: empWorkingDays.length,
       days_worked: workedDates.size,
       full_days: fullDays,
       half_days: halfDays,
@@ -480,6 +504,7 @@ export type CalendarDayVisualStatus =
   | 'present_full'
   | 'present_half'
   | 'pending_checkout'
+  | 'on_leave'
   | 'absent'
   | 'holiday'
   | 'sunday'
@@ -493,6 +518,7 @@ export interface CalendarDayCellModel {
   record: AttendanceRecord | null;
   holiday: Holiday | null;
   workingOverride: WorkingDayOverride | null;
+  leave?: LeaveRequest | null;
 }
 
 export function buildMonthCalendarDays(params: {
@@ -501,6 +527,7 @@ export function buildMonthCalendarDays(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   workingDaysMode?: WorkingDaysMode;
   todayIso?: string;
 }): CalendarDayCellModel[] {
@@ -510,6 +537,7 @@ export function buildMonthCalendarDays(params: {
     records,
     holidays,
     workingDayOverrides = [],
+    leaveRequests = [],
     workingDaysMode = 'mon_sat',
     todayIso = getIstDateString(),
   } = params;
@@ -527,6 +555,13 @@ export function buildMonthCalendarDays(params: {
   const overrideByDate = new Map(
     workingDayOverrides.map((o) => [o.override_date, o])
   );
+  const leaveByDate = new Map<string, LeaveRequest>();
+  for (const lr of leaveRequests) {
+    if (lr.status !== 'approved') continue;
+    for (const d of getDateRangeInclusive(lr.start_date, lr.end_date, 90)) {
+      if (!leaveByDate.has(d)) leaveByDate.set(d, lr);
+    }
+  }
 
   const daysInMonth = new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
   const monthStr = String(month1To12).padStart(2, '0');
@@ -539,6 +574,7 @@ export function buildMonthCalendarDays(params: {
     const record = recordByDate.get(isoDate) ?? null;
     const holiday = holidayByDate.get(isoDate) ?? null;
     const workingOverride = overrideByDate.get(isoDate) ?? null;
+    const leave = leaveByDate.get(isoDate) ?? null;
 
     let status: CalendarDayVisualStatus;
     if (record && isAttendanceCompleted(record)) {
@@ -548,6 +584,10 @@ export function buildMonthCalendarDays(params: {
           : 'present_full';
     } else if (record && isAttendancePendingCheckout(record)) {
       status = 'pending_checkout';
+    } else if (leave && !holiday && dayOfWeek !== 0) {
+      status = 'on_leave';
+    } else if (leave && workingOverride) {
+      status = 'on_leave';
     } else if (workingOverride) {
       status = isoDate <= todayIso ? 'absent' : 'upcoming';
     } else if (holiday) {
@@ -570,6 +610,7 @@ export function buildMonthCalendarDays(params: {
       record,
       holiday,
       workingOverride,
+      leave,
     });
   }
 
@@ -600,6 +641,7 @@ export function computeEmployeeFailProofStreak(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   workingDaysMode?: WorkingDaysMode;
   todayIso?: string;
 }): StreakMetrics {
@@ -608,9 +650,13 @@ export function computeEmployeeFailProofStreak(params: {
     records,
     holidays,
     workingDayOverrides = [],
+    leaveRequests = [],
     workingDaysMode = 'mon_sat',
     todayIso = getIstDateString(),
   } = params;
+
+  const leaveMap = buildEmployeeApprovedLeaveDateMap(leaveRequests);
+  const empLeaveDates = leaveMap.get(employee.id) ?? new Set<string>();
 
   const empAttendedDates = new Set<string>();
   let earliestAttended: string | null = null;
@@ -655,6 +701,7 @@ export function computeEmployeeFailProofStreak(params: {
     const dow = dt.getUTCDay();
     const hasAttendance = empAttendedDates.has(cursor);
     const isOverride = overrideDates.has(cursor);
+    const isApprovedLeave = empLeaveDates.has(cursor);
     const isOffDay =
       dow === 0 ||
       (workingDaysMode === 'mon_fri' && dow === 6) ||
@@ -666,7 +713,7 @@ export function computeEmployeeFailProofStreak(params: {
         bestStreak = currentStreak;
       }
       lastAttendedDate = cursor;
-    } else if (!isOverride && isOffDay) {
+    } else if ((!isOverride && isOffDay) || isApprovedLeave) {
       if (currentStreak > 0) {
         bridgedHolidaysCount += 1;
       }
@@ -695,6 +742,7 @@ export function computeEmployeeMonthlyProgress(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   workingDaysMode?: WorkingDaysMode;
   todayIso?: string;
 }) {
@@ -705,18 +753,23 @@ export function computeEmployeeMonthlyProgress(params: {
     records,
     holidays,
     workingDayOverrides = [],
+    leaveRequests = [],
     workingDaysMode = 'mon_sat',
     todayIso = getIstDateString(),
   } = params;
 
-  const workingDays = computeMonthlyWorkingDays(
+  const rawWorkingDays = computeMonthlyWorkingDays(
     year,
     month1To12,
     holidays,
-    undefined,
+    params.todayIso,
     workingDaysMode,
     workingDayOverrides
   );
+  const empLeaveDates =
+    buildEmployeeApprovedLeaveDateMap(leaveRequests).get(employee.id) ??
+    new Set<string>();
+  const workingDays = rawWorkingDays.filter((d) => !empLeaveDates.has(d));
   const monthPrefix = `${year}-${String(month1To12).padStart(2, '0')}-`;
   const empMonthRecords = records.filter(
     (r) =>
@@ -748,6 +801,7 @@ export function computeEmployeeMonthlyProgress(params: {
     records,
     holidays,
     workingDayOverrides,
+    leaveRequests,
     workingDaysMode,
     todayIso,
   });
@@ -771,6 +825,7 @@ export function computeStaffLeaderboard(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   telemetryEvents?: TelemetryEvent[];
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
@@ -865,6 +920,7 @@ export interface AllStaffCalendarDaySummary {
   presentFullEmployees: Employee[];
   presentHalfEmployees: Employee[];
   pendingCheckoutEmployees: Employee[];
+  onLeaveEmployees: Employee[];
   absentEmployees: Employee[];
   totalApproved: number;
   teamStatus:
@@ -883,6 +939,7 @@ export function buildAllStaffCalendarDayMap(params: {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   workingDaysMode?: WorkingDaysMode;
   todayIso?: string;
 }): Record<string, AllStaffCalendarDaySummary> {
@@ -893,9 +950,12 @@ export function buildAllStaffCalendarDayMap(params: {
     records,
     holidays,
     workingDayOverrides = [],
+    leaveRequests = [],
     workingDaysMode = 'mon_sat',
     todayIso = getIstDateString(),
   } = params;
+
+  const leaveMap = buildEmployeeApprovedLeaveDateMap(leaveRequests);
 
   const approved = employees.filter((e) => e.approval_status === 'approved');
   const scheduleCells = buildMonthCalendarDays({
@@ -925,10 +985,13 @@ export function buildAllStaffCalendarDayMap(params: {
     const presentFullEmployees: Employee[] = [];
     const presentHalfEmployees: Employee[] = [];
     const pendingCheckoutEmployees: Employee[] = [];
+    const onLeaveEmployees: Employee[] = [];
     const absentEmployees: Employee[] = [];
 
     for (const emp of approved) {
       const rec = dayRecords?.get(emp.id);
+      const empLeaves = leaveMap.get(emp.id);
+      const isLeaveDay = Boolean(empLeaves?.has(cell.isoDate));
       if (rec && isAttendanceCompleted(rec)) {
         if (rec.attendance_type === 'half_day') {
           presentHalfEmployees.push(emp);
@@ -937,6 +1000,8 @@ export function buildAllStaffCalendarDayMap(params: {
         }
       } else if (rec && isAttendancePendingCheckout(rec)) {
         pendingCheckoutEmployees.push(emp);
+      } else if (cell.status !== 'holiday' && cell.status !== 'sunday' && isLeaveDay) {
+        onLeaveEmployees.push(emp);
       } else if (cell.status !== 'holiday' && cell.status !== 'sunday' && cell.isoDate <= todayIso) {
         absentEmployees.push(emp);
       }
@@ -944,6 +1009,7 @@ export function buildAllStaffCalendarDayMap(params: {
 
     const presentTotal =
       presentFullEmployees.length + presentHalfEmployees.length;
+    const expectedCount = Math.max(0, approved.length - onLeaveEmployees.length);
     let teamStatus: AllStaffCalendarDaySummary['teamStatus'];
     if (cell.status === 'holiday') {
       teamStatus = 'holiday';
@@ -953,9 +1019,9 @@ export function buildAllStaffCalendarDayMap(params: {
       teamStatus = 'upcoming';
     } else if (approved.length === 0) {
       teamStatus = 'all_absent';
-    } else if (presentTotal >= approved.length) {
+    } else if (expectedCount > 0 && presentTotal >= expectedCount) {
       teamStatus = 'all_present';
-    } else if (presentTotal > 0 || pendingCheckoutEmployees.length > 0) {
+    } else if (presentTotal > 0 || pendingCheckoutEmployees.length > 0 || onLeaveEmployees.length > 0) {
       teamStatus = 'all_partial';
     } else {
       teamStatus = 'all_absent';
@@ -966,6 +1032,7 @@ export function buildAllStaffCalendarDayMap(params: {
       presentFullEmployees,
       presentHalfEmployees,
       pendingCheckoutEmployees,
+      onLeaveEmployees,
       absentEmployees,
       totalApproved: approved.length,
       teamStatus,

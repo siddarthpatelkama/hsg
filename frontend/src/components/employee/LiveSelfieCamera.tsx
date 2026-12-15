@@ -17,6 +17,9 @@ import {
 import { formatIstDateTime } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
 
+import { verifyOnDeviceSelfieLiveness } from '../../services/faceLivenessService';
+import type { AiLivenessResult } from '../../types/domain';
+
 export interface LiveSelfieCameraProps {
   employeeName: string;
   hsgId: string;
@@ -25,7 +28,12 @@ export interface LiveSelfieCameraProps {
   lng: number | null;
   disabled?: boolean;
   capturedPhotoUrl: string | null;
-  onCapture: (result: { blob: Blob; dataUrl: string }) => void;
+  capturedAiLiveness?: AiLivenessResult | null;
+  onCapture: (result: {
+    blob: Blob;
+    dataUrl: string;
+    aiLiveness?: AiLivenessResult;
+  }) => void;
   onClear: () => void;
   onTelemetry?: (
     eventType: 'camera_open' | 'camera_cancel' | 'photo_capture',
@@ -122,6 +130,34 @@ function drawWatermarkedFrame(
   });
 }
 
+async function runOnDeviceLivenessAnalysis(
+  source: HTMLVideoElement | HTMLImageElement,
+  width: number,
+  height: number,
+  mode: FacingMode
+): Promise<AiLivenessResult> {
+  const analysisCanvas = document.createElement('canvas');
+  analysisCanvas.width = Math.max(160, Math.min(320, width || 240));
+  analysisCanvas.height = Math.max(160, Math.min(320, height || 240));
+  const ctx = analysisCanvas.getContext('2d');
+  if (ctx) {
+    try {
+      ctx.drawImage(source, 0, 0, analysisCanvas.width, analysisCanvas.height);
+    } catch {
+      // Headless / synthetic canvas tests fallback safely
+    }
+  }
+  return verifyOnDeviceSelfieLiveness({
+    canvas: analysisCanvas,
+    video:
+      typeof HTMLVideoElement !== 'undefined' &&
+      source instanceof HTMLVideoElement
+        ? source
+        : null,
+    forceHeuristicFallback: mode !== 'user',
+  });
+}
+
 export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
   employeeName,
   hsgId,
@@ -130,6 +166,7 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
   lng,
   disabled = false,
   capturedPhotoUrl,
+  capturedAiLiveness = null,
   onCapture,
   onClear,
   onTelemetry,
@@ -144,6 +181,16 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
   const [starting, setStarting] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [internalAiLiveness, setInternalAiLiveness] =
+    useState<AiLivenessResult | null>(null);
+
+  useEffect(() => {
+    if (!capturedPhotoUrl) {
+      setInternalAiLiveness(null);
+    }
+  }, [capturedPhotoUrl]);
+
+  const effectiveAiLiveness = capturedAiLiveness ?? internalAiLiveness;
 
   const stopStream = useCallback(() => {
     setVideoReady(false);
@@ -210,17 +257,25 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
             reject(new Error('Failed to decode captured camera frame.'));
           el.src = photo.dataUrl!;
         });
+        const aiLiveness = await runOnDeviceLivenessAnalysis(
+          img,
+          img.naturalWidth || 480,
+          img.naturalHeight || 640,
+          mode
+        );
         const result = await drawWatermarkedFrame(
           img,
           img.naturalWidth || 480,
           img.naturalHeight || 640,
           { employeeName, hsgId, schoolName, lat, lng }
         );
+        setInternalAiLiveness(aiLiveness);
         onTelemetry?.('photo_capture', {
           source: 'capacitor_camera',
           facingMode: mode,
+          ai_liveness_status: aiLiveness.status,
         });
-        onCapture(result);
+        onCapture({ ...result, aiLiveness });
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Camera capture cancelled.';
@@ -352,6 +407,12 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
     try {
       const width = video.videoWidth || 640;
       const height = video.videoHeight || 480;
+      const aiLiveness = await runOnDeviceLivenessAnalysis(
+        video,
+        width,
+        height,
+        facingMode
+      );
       const result = await drawWatermarkedFrame(video, width, height, {
         employeeName,
         hsgId,
@@ -361,6 +422,7 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
       });
       stopStream();
       setCameraOpen(false);
+      setInternalAiLiveness(aiLiveness);
       onTelemetry?.('photo_capture', {
         source: Capacitor.isNativePlatform()
           ? 'android_webview_getUserMedia'
@@ -368,8 +430,9 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
         facingMode,
         width,
         height,
+        ai_liveness_status: aiLiveness.status,
       });
-      onCapture(result);
+      onCapture({ ...result, aiLiveness });
     } catch (err) {
       setCameraError(
         err instanceof Error ? err.message : 'Failed to capture selfie frame.'
@@ -415,6 +478,54 @@ export const LiveSelfieCamera: React.FC<LiveSelfieCameraProps> = ({
               className="mx-auto max-h-80 w-full bg-[#0B2545] object-contain"
             />
           </div>
+          {effectiveAiLiveness && (
+            <div
+              data-testid="ai-liveness-summary"
+              className={`rounded-lg border px-3 py-2.5 text-xs ${
+                effectiveAiLiveness.status === 'passed'
+                  ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#14532D]'
+                  : 'border-amber-200 bg-amber-50 text-amber-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border bg-white px-2 py-0.5 text-[11px] font-bold ${
+                    effectiveAiLiveness.status === 'passed'
+                      ? 'border-[#BBF7D0] text-[#15803D]'
+                      : 'border-amber-300 text-amber-800'
+                  }`}
+                >
+                  {effectiveAiLiveness.status === 'passed' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#15803D]" />
+                  ) : (
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-700" />
+                  )}
+                  {effectiveAiLiveness.faceCount === 1
+                    ? 'Face Detected'
+                    : effectiveAiLiveness.faceCount > 1
+                      ? `${effectiveAiLiveness.faceCount} Faces`
+                      : 'Retake Guidance'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border bg-white px-2 py-0.5 text-[11px] font-semibold ${
+                    effectiveAiLiveness.status === 'passed'
+                      ? 'border-[#BBF7D0] text-[#15803D]'
+                      : 'border-amber-300 text-amber-800'
+                  }`}
+                >
+                  {effectiveAiLiveness.status === 'passed'
+                    ? 'Liveness & Contrast Passed'
+                    : 'Review & Retake Optional'}
+                </span>
+                <span className="ml-auto text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  On-Device AI
+                </span>
+              </div>
+              <p className="mt-1.5 text-[11px] font-medium leading-snug">
+                {effectiveAiLiveness.summary}
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D]">
               <CheckCircle2 className="h-4 w-4" />

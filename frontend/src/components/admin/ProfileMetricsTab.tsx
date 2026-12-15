@@ -19,7 +19,10 @@ import type {
   DailyTelemetrySummary,
   Employee,
   EmployeeMetricsSummary,
+  FirebaseArchiveResult,
+  FirebaseStatus,
   Holiday,
+  LeaveRequest,
   MonthlyEmployeeSummary,
   School,
   TelemetryEvent,
@@ -48,6 +51,7 @@ export interface ProfileMetricsTabProps {
   telemetryRetentionDays?: 15 | 30;
   holidays?: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   workingDaysMode?: WorkingDaysMode;
   onAddHoliday?: (input: { holiday_date: string; name: string }) => Promise<void>;
   onAddHolidayRange?: (input: {
@@ -63,6 +67,8 @@ export interface ProfileMetricsTabProps {
   }) => Promise<void>;
   onRemoveWorkingOverride?: (id: string) => Promise<void>;
   onRunTelemetryRollup?: () => Promise<TelemetryRollupResult | void>;
+  firebaseStatus?: FirebaseStatus | null;
+  onArchiveToFirebase?: () => Promise<FirebaseArchiveResult | void>;
   auditLogs?: AdminAuditLog[];
   adminEmail?: string;
   onRefresh: () => Promise<void>;
@@ -109,6 +115,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   telemetryRetentionDays = 30,
   holidays = [],
   workingDayOverrides = [],
+  leaveRequests = [],
   workingDaysMode = 'mon_sat',
   onAddHoliday = noopAddHoliday,
   onAddHolidayRange,
@@ -117,6 +124,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   onDeclareWorkingDay,
   onRemoveWorkingOverride,
   onRunTelemetryRollup,
+  firebaseStatus = null,
+  onArchiveToFirebase,
   auditLogs = [],
   adminEmail = 'State HQ Admin',
   onRefresh,
@@ -133,6 +142,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   const [timelinePage, setTimelinePage] = useState(1);
   const [timelinePageSize, setTimelinePageSize] = useState<25 | 50>(25);
   const [rollingUp, setRollingUp] = useState(false);
+  const [archivingFirebase, setArchivingFirebase] = useState(false);
   const [rollupNotice, setRollupNotice] = useState<string | null>(null);
   const [rollupError, setRollupError] = useState<string | null>(null);
 
@@ -448,6 +458,34 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     }
   };
 
+  const handleArchiveFirebaseClick = async () => {
+    if (!onArchiveToFirebase || archivingFirebase) return;
+    setArchivingFirebase(true);
+    setRollupNotice(null);
+    setRollupError(null);
+    try {
+      const res = await onArchiveToFirebase();
+      if (res && typeof res === 'object') {
+        if (res.skipped) {
+          setRollupNotice(
+            res.reason ??
+              'Firebase Firestore & FCM not configured yet (set backend FIREBASE_* env vars).'
+          );
+        } else {
+          setRollupNotice(
+            `Archived to Firestore: ${res.archived.daily_summaries} daily, ${res.archived.monthly_summaries} monthly, ${res.archived.telemetry_events} trace, ${res.archived.audit_logs} audit docs.`
+          );
+        }
+      }
+    } catch (err) {
+      setRollupError(
+        err instanceof Error ? err.message : 'Firebase archive job failed.'
+      );
+    } finally {
+      setArchivingFirebase(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -479,6 +517,28 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
                 className={`h-3.5 w-3.5 ${rollingUp ? 'animate-pulse' : ''}`}
               />
               {rollingUp ? 'Summarizing...' : 'Refresh Daily Summary'}
+            </button>
+          )}
+
+          {onArchiveToFirebase && (
+            <button
+              type="button"
+              data-testid="metrics-archive-firebase-btn"
+              onClick={() => void handleArchiveFirebaseClick()}
+              disabled={loading || archivingFirebase}
+              title={
+                firebaseStatus?.firestoreReady
+                  ? 'Archive telemetry summaries and audit logs to Firestore'
+                  : 'Firebase environment variables not configured on backend yet'
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-hsg-navy hover:bg-slate-50 disabled:opacity-60"
+            >
+              <Database className="h-3.5 w-3.5" />
+              {archivingFirebase
+                ? 'Archiving...'
+                : firebaseStatus?.firestoreReady
+                  ? 'Archive to Firebase'
+                  : 'Firebase: Not Configured'}
             </button>
           )}
 
@@ -952,6 +1012,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             schools={schools}
             holidays={holidays}
             workingDayOverrides={workingDayOverrides}
+            leaveRequests={leaveRequests}
             workingDaysMode={workingDaysMode}
             selectedMonth={selectedMonth}
             onMonthChange={setSelectedMonth}
@@ -970,6 +1031,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             records={records}
             holidays={holidays}
             workingDayOverrides={workingDayOverrides}
+            leaveRequests={leaveRequests}
             telemetryEvents={telemetryEvents}
             dailyTelemetrySummaries={dailyTelemetrySummaries}
             monthlyEmployeeSummaries={monthlyEmployeeSummaries}

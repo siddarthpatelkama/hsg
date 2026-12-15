@@ -15,7 +15,12 @@ import type {
   DocClosureRpcResult,
   Employee,
   EmployeeAttendanceStanding,
+  FirebaseArchiveResult,
+  FirebaseStatus,
   Holiday,
+  LeaveRequest,
+  LeaveStatus,
+  LeaveType,
   MonthlyEmployeeSummary,
   NightlyDigestResult,
   PeerComparisonRow,
@@ -256,6 +261,36 @@ async function postBackendAdminJob<T>(
   if (!resp.ok || payload.ok === false) {
     throw new Error(
       payload.error || `Backend job request failed (HTTP ${resp.status}).`
+    );
+  }
+  return payload;
+}
+
+async function getBackendAdminJson<T>(path: string): Promise<T> {
+  const client = requireSupabase();
+  const backendUrl = getBackendUrl();
+  if (!backendUrl) {
+    throw new Error(
+      'Backend URL (VITE_BACKEND_URL) is not configured for this server endpoint.'
+    );
+  }
+  const { data: sessionData } = await client.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) {
+    throw new Error('Admin session token is required.');
+  }
+  const resp = await fetch(`${backendUrl}${path}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  const payload = (await resp.json().catch(() => ({}))) as T & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(
+      payload.error || `Backend GET request failed (HTTP ${resp.status}).`
     );
   }
   return payload;
@@ -837,7 +872,12 @@ export const dataClient = {
       };
     }
 
-    const istDate = getIstDateString();
+    const targetCaptureDt = input.offlineMeta?.captured_at_device
+      ? new Date(input.offlineMeta.captured_at_device)
+      : new Date();
+    const istDate = Number.isNaN(targetCaptureDt.getTime())
+      ? getIstDateString()
+      : getIstDateString(targetCaptureDt);
     const storagePath = `${user.id}/${istDate}/${input.action}-${Date.now()}.jpg`;
 
     const { error: uploadErr } = await client.storage
@@ -858,6 +898,20 @@ export const dataClient = {
       };
     }
 
+    const pFlags: Record<string, unknown> = {
+      client_flags: input.antiCheatFlags ?? [],
+    };
+    if (input.offlineMeta) {
+      pFlags.offline = input.offlineMeta;
+    }
+    if (input.aiLiveness) {
+      pFlags.ai_liveness = {
+        status: input.aiLiveness.status,
+        score: input.aiLiveness.score,
+        flags: input.aiLiveness.flags,
+      };
+    }
+
     const { data, error } = await client.rpc('submit_attendance_action', {
       p_action: input.action,
       p_school_id: input.schoolId,
@@ -867,7 +921,7 @@ export const dataClient = {
       p_accuracy: input.accuracy,
       p_is_mock_gps: input.isMockGps,
       p_photo_path: storagePath,
-      p_flags: { client_flags: input.antiCheatFlags ?? [] },
+      p_flags: pFlags,
     });
 
     if (error) {
@@ -1617,6 +1671,13 @@ export const dataClient = {
       };
     }
     const res = (data ?? {}) as Record<string, unknown>;
+    if ('id' in res && !('success' in res)) {
+      return {
+        success: true,
+        record: res as unknown as AttendanceRecord,
+        error: null,
+      };
+    }
     return {
       success: Boolean(res.success),
       record: (res.record as AttendanceRecord | null) ?? null,
@@ -1645,6 +1706,13 @@ export const dataClient = {
       };
     }
     const res = (data ?? {}) as Record<string, unknown>;
+    if ('id' in res && !('success' in res)) {
+      return {
+        success: true,
+        record: res as unknown as AttendanceRecord,
+        error: null,
+      };
+    }
     return {
       success: Boolean(res.success),
       record: (res.record as AttendanceRecord | null) ?? null,
@@ -1677,5 +1745,145 @@ export const dataClient = {
       throw toError(error, 'Failed to load pending Request DOC notifications.');
     }
     return (data ?? []) as AttendanceRecord[];
+  },
+
+  async listLeaveRequests(filters?: {
+    employeeId?: string;
+    status?: LeaveStatus;
+    limit?: number;
+  }): Promise<LeaveRequest[]> {
+    const client = requireSupabase();
+    let query = client
+      .from('leave_requests')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(Math.min(500, Math.max(1, filters?.limit ?? 150)));
+    if (filters?.employeeId) {
+      query = query.eq('employee_id', filters.employeeId);
+    }
+    if (filters?.status) {
+      query = query.eq('status', filters.status);
+    }
+    const { data, error } = await query;
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /leave_requests/i.test(msg)
+      ) {
+        return [];
+      }
+      throw toError(error, 'Failed to load leave requests.');
+    }
+    return (data ?? []) as LeaveRequest[];
+  },
+
+  async submitLeaveRequest(input: {
+    leaveType: LeaveType;
+    startDate: string;
+    endDate: string;
+    reason: string;
+  }): Promise<LeaveRequest> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('submit_leave_request', {
+      p_leave_type: input.leaveType,
+      p_start_date: input.startDate,
+      p_end_date: input.endDate,
+      p_reason: input.reason.trim(),
+    });
+    if (error) {
+      throw toError(error, 'Failed to submit leave request.');
+    }
+    return data as LeaveRequest;
+  },
+
+  async reviewLeaveRequest(input: {
+    leaveId: string;
+    decision: 'approved' | 'rejected';
+    reviewNotes?: string;
+  }): Promise<LeaveRequest> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('review_leave_request', {
+      p_leave_id: input.leaveId,
+      p_decision: input.decision,
+      p_review_notes: (input.reviewNotes ?? '').trim(),
+    });
+    if (error) {
+      throw toError(error, 'Failed to review leave request.');
+    }
+    return data as LeaveRequest;
+  },
+
+  async completeMyProductTour(): Promise<Employee | null> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('complete_my_product_tour');
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (/complete_my_product_tour|PGRST202/i.test(msg)) {
+        return null;
+      }
+      throw toError(error, 'Failed to save product tour completion.');
+    }
+    return (data as Employee | null) ?? null;
+  },
+
+  async upsertMyPushToken(
+    platform: 'android' | 'web',
+    fcmToken: string
+  ): Promise<void> {
+    const client = requireSupabase();
+    const { error } = await client.rpc('upsert_my_push_token', {
+      p_platform: platform,
+      p_fcm_token: fcmToken,
+    });
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (/upsert_my_push_token|PGRST202/i.test(msg)) {
+        return;
+      }
+      throw toError(error, 'Failed to register push token.');
+    }
+  },
+
+  async getBackendFirebaseStatus(): Promise<FirebaseStatus> {
+    if (!getBackendUrl()) {
+      return {
+        configured: false,
+        archiveEnabled: false,
+        projectId: null,
+        fcmReady: false,
+        firestoreReady: false,
+        reason: 'VITE_BACKEND_URL is not configured in frontend build.',
+      };
+    }
+    return getBackendAdminJson<FirebaseStatus>('/api/admin/firebase-status');
+  },
+
+  async triggerFirebaseArchive(options?: {
+    retentionDays?: number;
+    includeAuditLogs?: boolean;
+    dryRun?: boolean;
+  }): Promise<FirebaseArchiveResult> {
+    return postBackendAdminJob<FirebaseArchiveResult>(
+      '/api/jobs/archive-to-firebase',
+      {
+        retentionDays: options?.retentionDays,
+        includeAuditLogs: options?.includeAuditLogs,
+        dryRun: options?.dryRun,
+      }
+    );
+  },
+
+  async triggerPushReminderJob(options: {
+    targetRole: 'admin' | 'staff';
+    title?: string;
+    body?: string;
+  }): Promise<{ ok: boolean; configured: boolean; target_tokens: number }> {
+    return postBackendAdminJob('/api/jobs/send-push-reminder', {
+      targetRole: options.targetRole,
+      title: options.title,
+      body: options.body,
+    });
   },
 };

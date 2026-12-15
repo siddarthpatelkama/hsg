@@ -19,6 +19,8 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(MockLocationPlugin.class);
         registerPlugin(NativeGoogleAuthPlugin.class);
+        registerPlugin(OfflineVaultPlugin.class);
+        registerPlugin(ReminderAlarmPlugin.class);
         super.onCreate(savedInstanceState);
 
         EdgeToEdge.enable(

@@ -34,6 +34,13 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
           {
+            urlPattern: /\/mediapipe\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'mediapipe-offline-models',
+            },
+          },
+          {
             urlPattern: /^https:\/\/(nominatim\.openstreetmap\.org|photon\.komoot\.io)\/.*/i,
             handler: 'NetworkOnly',
           },

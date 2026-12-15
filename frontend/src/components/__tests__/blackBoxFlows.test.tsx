@@ -16,6 +16,8 @@ import type {
   AttendanceRecord,
   AuthSession,
   Employee,
+  LeaveRequest,
+  OfflineQueuedPunch,
   School,
   VerifiedGpsResult,
 } from '../../types/domain';
@@ -132,6 +134,7 @@ const EMPLOYEE_PROFILE: Employee = {
   assigned_school_id: 'sch-hq',
   approval_status: 'approved',
   profile_locked: true,
+  product_tour_completed_at: '2026-12-01T00:00:00.000Z',
   created_at: '2026-12-01T00:00:00.000Z',
   updated_at: '2026-12-01T00:00:00.000Z',
 };
@@ -229,6 +232,33 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     vi.spyOn(dataClient, 'getMyAttendanceStanding').mockResolvedValue(null);
     vi.spyOn(dataClient, 'listAdminAuditLogs').mockResolvedValue([]);
     vi.spyOn(dataClient, 'listPendingDocClosureRequests').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listLeaveRequests').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'completeMyProductTour').mockResolvedValue({
+      ...EMPLOYEE_PROFILE,
+      product_tour_completed_at: new Date().toISOString(),
+    });
+    vi.spyOn(dataClient, 'upsertMyPushToken').mockResolvedValue(undefined);
+    vi.spyOn(dataClient, 'getBackendFirebaseStatus').mockResolvedValue({
+      configured: false,
+      archiveEnabled: false,
+      projectId: null,
+      fcmReady: false,
+      firestoreReady: false,
+      reason: 'FIREBASE_PROJECT_ID not configured.',
+    });
+    vi.spyOn(dataClient, 'triggerFirebaseArchive').mockResolvedValue({
+      ok: true,
+      skipped: true,
+      reason: 'Firebase not configured.',
+      cutoff_date: '2026-11-15',
+      dry_run: false,
+      archived: {
+        daily_summaries: 0,
+        monthly_summaries: 0,
+        telemetry_events: 0,
+        audit_logs: 0,
+      },
+    });
     vi.spyOn(dataClient, 'createCheatAlert').mockResolvedValue({
       id: 'alert-1',
       employee_id: 'emp-1',
@@ -248,6 +278,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
 
   afterEach(() => {
     window.sessionStorage?.clear();
+    window.localStorage?.clear();
     cleanup();
     vi.restoreAllMocks();
   });
@@ -2232,5 +2263,368 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(approvedTile.getAttribute('data-status')).toBe('present_full');
     expect(approvedTile.className).toContain('#BBF7D0');
     expect(within(adminCal).getByText('DOC Approved')).toBeTruthy();
+  });
+
+  it('First-Login Product Tour: auto-opens once, keeps Step 3 Practice Selfie zero-storage, and completes cleanly', async () => {
+    setupMockCanvasAndMedia();
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    const submitSpy = vi.spyOn(dataClient, 'submitAttendanceAction');
+    const tourDoneSpy = vi
+      .spyOn(dataClient, 'completeMyProductTour')
+      .mockResolvedValue({
+        ...EMPLOYEE_PROFILE,
+        product_tour_completed_at: '2026-12-15T10:00:00.000Z',
+      });
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(EmployeePortal, {
+          session: STAFF_SESSION,
+          employee: {
+            ...EMPLOYEE_PROFILE,
+            dpdp_consent_at: '2026-12-01T00:00:00.000Z',
+            product_tour_completed_at: null,
+          },
+          appConfig: APP_CONFIG,
+          onRefreshProfile: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const tourModal = await screen.findByTestId('product-tour-modal');
+    expect(tourModal).toBeTruthy();
+
+    fireEvent.click(within(tourModal).getByTestId('tour-next-btn'));
+    fireEvent.click(within(tourModal).getByTestId('tour-simulate-gps-btn'));
+    expect(within(tourModal).getByTestId('tour-gps-sim-result')).toBeTruthy();
+
+    fireEvent.click(within(tourModal).getByTestId('tour-next-btn'));
+    expect(within(tourModal).getByTestId('tour-zero-storage-banner')).toBeTruthy();
+    fireEvent.click(within(tourModal).getByTestId('tour-capture-sandbox-btn'));
+    expect(
+      await within(tourModal).findByTestId('tour-practice-preview-img')
+    ).toBeTruthy();
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(within(tourModal).getByTestId('tour-next-btn'));
+    fireEvent.click(within(tourModal).getByTestId('tour-finish-btn'));
+
+    await waitFor(() => {
+      expect(tourDoneSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('product-tour-modal')).toBeNull();
+    });
+  });
+
+  it('Leave Application & Notification Center: staff applies leave -> Admin Notification Drawer shows Checked-In count -> Approve updates calendar to on_leave', async () => {
+    const todayIst = getIstDateString();
+    const leaveStore: LeaveRequest[] = [];
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listLeaveRequests').mockImplementation(
+      async () => [...leaveStore]
+    );
+    const submitLeaveSpy = vi
+      .spyOn(dataClient, 'submitLeaveRequest')
+      .mockImplementation(async (input) => {
+        const created: LeaveRequest = {
+          id: 'leave-ui-1',
+          employee_id: EMPLOYEE_PROFILE.id,
+          leave_type: input.leaveType,
+          start_date: input.startDate,
+          end_date: input.endDate,
+          reason: input.reason,
+          status: 'pending',
+          reviewed_by: null,
+          reviewed_at: null,
+          review_notes: null,
+          created_at: new Date().toISOString(),
+        };
+        leaveStore.unshift(created);
+        return created;
+      });
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(EmployeePortal, {
+          session: STAFF_SESSION,
+          employee: EMPLOYEE_PROFILE,
+          appConfig: APP_CONFIG,
+          onRefreshProfile: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const applyLeaveBtn = await screen.findByTestId('staff-apply-leave-btn');
+    fireEvent.click(applyLeaveBtn);
+
+    const modal = await screen.findByTestId('apply-leave-modal');
+    fireEvent.click(within(modal).getByTestId('leave-type-official_duty'));
+    fireEvent.change(within(modal).getByTestId('leave-reason-input'), {
+      target: { value: 'Deputed for State Scout Rally at Hyderabad' },
+    });
+    fireEvent.click(within(modal).getByTestId('submit-leave-request-btn'));
+
+    await waitFor(() => {
+      expect(submitLeaveSpy).toHaveBeenCalledWith({
+        leaveType: 'official_duty',
+        startDate: todayIst,
+        endDate: todayIst,
+        reason: 'Deputed for State Scout Rally at Hyderabad',
+      });
+    });
+    cleanup();
+
+    // Admin views Notification Center drawer, sees 0 / 1 Staff Checked In, and approves leave
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([
+      {
+        id: 'adm-1',
+        email: ADMIN_SESSION.email,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+    vi.spyOn(dataClient, 'listPendingDocClosureRequests').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listLeaveRequests').mockImplementation(
+      async () => [...leaveStore]
+    );
+    const reviewLeaveSpy = vi
+      .spyOn(dataClient, 'reviewLeaveRequest')
+      .mockImplementation(async ({ leaveId, decision }) => {
+        const target = leaveStore.find((l) => l.id === leaveId)!;
+        target.status = decision;
+        target.reviewed_by = ADMIN_SESSION.email;
+        target.reviewed_at = new Date().toISOString();
+        return target;
+      });
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(AdminPortal, {
+          session: ADMIN_SESSION,
+          appConfig: APP_CONFIG,
+          onRefreshConfig: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const notifBtn = await screen.findByTestId('admin-doc-notifications-btn');
+    fireEvent.click(notifBtn);
+
+    const drawer = await screen.findByTestId('notification-center-drawer');
+    expect(
+      within(drawer).getByTestId('admin-checkin-fraction-text').textContent
+    ).toBe('0 / 1');
+    fireEvent.click(within(drawer).getByTestId('approve-leave-leave-ui-1'));
+
+    await waitFor(() => {
+      expect(reviewLeaveSpy).toHaveBeenCalledWith({
+        leaveId: 'leave-ui-1',
+        decision: 'approved',
+      });
+    });
+
+    fireEvent.click(within(drawer).getByTestId('notification-center-close-btn'));
+    fireEvent.click(screen.getByTestId('admin-calendar-btn'));
+    const cal = await screen.findByTestId('attendance-calendar-panel');
+    expect(
+      within(cal).getByTestId(`cal-day-${todayIst}`).getAttribute('data-status')
+    ).toBe('on_leave');
+  });
+
+  it('Android Offline Vault & AI Liveness Appreciation: queues BOTH Check-In and Check-Out offline on APK and replays them sequentially online', async () => {
+    setupMockCanvasAndMedia();
+
+    const g = globalThis as Record<string, unknown>;
+    const vaultQueue: OfflineQueuedPunch[] = [];
+    const photoMap: Record<string, string> = {};
+    const prevNavigatorOnLine = navigator.onLine;
+    const prevVaultPlugin = g.__hsgOfflineVaultPlugin;
+    const prevAlarmPlugin = g.__hsgReminderAlarmPlugin;
+
+    try {
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+      vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android');
+      Object.defineProperty(globalThis.navigator, 'onLine', {
+        configurable: true,
+        get: () => currentOnlineState,
+      });
+      let currentOnlineState = false;
+
+      g.__hsgReminderAlarmPlugin = {
+        requestPermissionAndSchedule: vi.fn(async () => ({
+          scheduled: true,
+          permissionGranted: true,
+        })),
+        markTodayCompleted: vi.fn(async () => ({ updated: true })),
+        showInstantNotification: vi.fn(async () => ({ dispatched: true })),
+      };
+
+      g.__hsgOfflineVaultPlugin = {
+        anchorServerTime: vi.fn(async () => ({
+          anchored: true,
+          serverUtcMs: Date.now(),
+          elapsedMs: 120000,
+        })),
+        saveOfflineCache: vi.fn(async () => ({ saved: true })),
+        loadOfflineCache: vi.fn(async () => ({ payloadJson: null })),
+        sealAndQueuePunch: vi.fn(
+          async (opts: Record<string, unknown>): Promise<OfflineQueuedPunch> => {
+            const id = String(opts.id);
+            photoMap[id] = String(opts.photoBase64);
+            const item: OfflineQueuedPunch = {
+              id,
+              employeeId: String(opts.employeeId),
+              action: opts.action as 'checkin' | 'checkout',
+              schoolId: String(opts.schoolId),
+              attendanceType: opts.attendanceType as 'full_day' | 'half_day',
+              attendanceDateIst: String(opts.attendanceDateIst),
+              lat: Number(opts.lat),
+              lng: Number(opts.lng),
+              accuracy: Number(opts.accuracy),
+              isMockGps: Boolean(opts.isMockGps),
+              capturedAtDeviceIso: new Date().toISOString(),
+              capturedAtDeviceMs: Date.now(),
+              deviceMonotonicUptimeMs: 125000 + vaultQueue.length * 5000,
+              clockTamperSuspected: false,
+              autoTimeEnabled: true,
+              selfieSha256: 'abc123sha256',
+              photoFileName: `${id}.jpg`,
+              signatureB64: 'c2lnbmF0dXJl',
+              devicePubkeyB64: 'cHVia2V5',
+              aiLivenessStatus: 'passed',
+              aiLivenessScore: 0.92,
+              aiLivenessFlagsJson: '[]',
+              antiCheatFlagsJson: '[]',
+            };
+            vaultQueue.push(item);
+            return item;
+          }
+        ),
+        listQueuedPunches: vi.fn(async () => ({
+          punches: [...vaultQueue],
+          devicePubkeyB64: 'cHVia2V5',
+          autoTimeEnabled: true,
+        })),
+        getQueuedPunchPhoto: vi.fn(async ({ id }: { id: string }) => ({
+          photoDataUrl: photoMap[id] ?? '',
+        })),
+        removeQueuedPunch: vi.fn(async ({ id }: { id: string }) => {
+          const idx = vaultQueue.findIndex((p) => p.id === id);
+          if (idx >= 0) vaultQueue.splice(idx, 1);
+          return { removed: true, remaining: vaultQueue.length };
+        }),
+      };
+
+      vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+      vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+      vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+      vi.spyOn(antiCheat, 'acquireVerifiedLocation').mockResolvedValue(
+        makeGpsResult({ lat: 17.40365, lng: 78.51445 })
+      );
+      const submitSpy = vi
+        .spyOn(dataClient, 'submitAttendanceAction')
+        .mockResolvedValue({
+          success: true,
+          record: null,
+          distanceMeters: 6,
+          geofenceStatus: 'inside',
+          error: null,
+          alertTriggered: false,
+        });
+
+      const { container: offlineContainer } = render(
+        React.createElement(
+          ToastProvider,
+          null,
+          React.createElement(EmployeePortal, {
+            session: STAFF_SESSION,
+            employee: EMPLOYEE_PROFILE,
+            appConfig: APP_CONFIG,
+            onRefreshProfile: async () => {},
+            onSignOut: () => {},
+          })
+        )
+      );
+
+      const triggerVideoReadyAndCapture = async () => {
+        fireEvent.click(await screen.findByTestId('open-camera-btn'));
+        const videoEl = await waitFor(() => {
+          const v = offlineContainer.querySelector('video');
+          expect(v).toBeTruthy();
+          return v as HTMLVideoElement;
+        });
+        fireEvent.loadedMetadata(videoEl);
+        fireEvent.click(await screen.findByTestId('capture-selfie-btn'));
+      };
+
+      // 1. Seal Check-In offline
+      fireEvent.click(await screen.findByTestId('staff-checkin-btn'));
+      await triggerVideoReadyAndCapture();
+      expect(await screen.findByTestId('ai-liveness-summary')).toBeTruthy();
+
+      const sealCheckinBtn = await screen.findByTestId('submit-attendance-btn');
+      expect(sealCheckinBtn.textContent).toContain('Seal Check-In Offline');
+      fireEvent.click(sealCheckinBtn);
+
+      expect(await screen.findByTestId('staff-offline-vault-status')).toBeTruthy();
+      expect(vaultQueue).toHaveLength(1);
+      expect(vaultQueue[0].action).toBe('checkin');
+
+      // 2. Now offline Check-Out unlocks immediately -> seal Check-Out offline too!
+      fireEvent.click(screen.getByTestId('staff-checkout-btn'));
+      await triggerVideoReadyAndCapture();
+
+      const sealCheckoutBtn = await screen.findByTestId('submit-attendance-btn');
+      expect(sealCheckoutBtn.textContent).toContain('Seal Check-Out Offline');
+      fireEvent.click(sealCheckoutBtn);
+
+      await waitFor(() => {
+        expect(vaultQueue).toHaveLength(2);
+      });
+      expect(vaultQueue[1].action).toBe('checkout');
+      expect(
+        await screen.findByTestId('offline-vault-completed-card')
+      ).toBeTruthy();
+      expect(submitSpy).not.toHaveBeenCalled();
+
+      // 3. Network returns -> click Sync Vault Now -> uploads checkin then checkout with offlineMeta
+      currentOnlineState = true;
+      fireEvent.click(screen.getByTestId('sync-offline-vault-btn'));
+
+      await waitFor(() => {
+        expect(submitSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(submitSpy.mock.calls[0][0].action).toBe('checkin');
+      expect(submitSpy.mock.calls[0][0].offlineMeta?.platform).toBe('android');
+      expect(submitSpy.mock.calls[1][0].action).toBe('checkout');
+      expect(vaultQueue).toHaveLength(0);
+    } finally {
+      Object.defineProperty(globalThis.navigator, 'onLine', {
+        configurable: true,
+        value: prevNavigatorOnLine,
+      });
+      g.__hsgOfflineVaultPlugin = prevVaultPlugin;
+      g.__hsgReminderAlarmPlugin = prevAlarmPlugin;
+    }
   });
 });

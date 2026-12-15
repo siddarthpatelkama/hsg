@@ -1,5 +1,11 @@
 import { getServerTimePayload } from './geofenceValidator.js';
 import {
+  createFirebaseClient,
+  type FcmSendResult,
+  type FirebaseServiceConfig,
+  type FirebaseStatusResult,
+} from './firebaseService.js';
+import {
   defaultSmtpSender,
   resolveSmtpConfig,
   type SmtpSender,
@@ -10,6 +16,7 @@ export interface SupabaseAdminServiceConfig {
   supabaseServiceRoleKey?: string;
   fetchImpl?: typeof fetch;
   smtpSender?: SmtpSender;
+  firebaseConfig?: FirebaseServiceConfig;
 }
 
 export type AdminAuthResult =
@@ -72,6 +79,28 @@ export interface NightlyDigestResult {
   unresolved_alerts: number;
 }
 
+export interface FirebaseArchiveRunResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  cutoff_date: string;
+  dry_run: boolean;
+  archived: {
+    daily_summaries: number;
+    monthly_summaries: number;
+    telemetry_events: number;
+    audit_logs: number;
+  };
+}
+
+export interface PushDispatchSummary {
+  ok: boolean;
+  configured: boolean;
+  target_role: 'admin' | 'staff';
+  target_tokens: number;
+  fcm: FcmSendResult;
+}
+
 export interface SupabaseAdminClient {
   verifyAuthenticatedJwt: (
     authorizationHeader: string | undefined
@@ -88,6 +117,18 @@ export interface SupabaseAdminClient {
     force?: boolean;
   }) => Promise<NightlyDigestResult>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
+  getFirebaseStatus?: () => FirebaseStatusResult;
+  archiveToFirebase?: (input?: {
+    retentionDays?: number;
+    includeAuditLogs?: boolean;
+    dryRun?: boolean;
+  }) => Promise<FirebaseArchiveRunResult>;
+  dispatchPushReminder?: (input: {
+    targetRole: 'admin' | 'staff';
+    title?: string;
+    body?: string;
+    route?: string;
+  }) => Promise<PushDispatchSummary>;
 }
 
 interface RawEmployee {
@@ -269,6 +310,10 @@ export function createSupabaseAdminClient(
   };
 
   const fetchImpl = config.fetchImpl ?? fetch;
+  const firebaseClient = createFirebaseClient({
+    fetchImpl,
+    ...config.firebaseConfig,
+  });
 
   const restGet = async <T>(pathAndQuery: string): Promise<T> => {
     const { url, key } = getCreds();
@@ -791,6 +836,239 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const archiveToFirebase = async (input?: {
+    retentionDays?: number;
+    includeAuditLogs?: boolean;
+    dryRun?: boolean;
+  }): Promise<FirebaseArchiveRunResult> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const status = firebaseClient.getStatus();
+    const todayIst = getServerTimePayload().istDate;
+    const days = Math.max(7, Math.min(365, Math.round(input?.retentionDays ?? 30)));
+    const cutoffDt = new Date(`${todayIst}T00:00:00.000Z`);
+    cutoffDt.setUTCDate(cutoffDt.getUTCDate() - days);
+    const cutoffDate = cutoffDt.toISOString().slice(0, 10);
+    const dryRun = Boolean(input?.dryRun);
+
+    const [dailyRows, monthlyRows, telemetryRows, auditRows] = await Promise.all([
+      restGet<Array<Record<string, unknown>>>(
+        `daily_telemetry_summaries?select=*&summary_date=lte.${todayIst}&order=summary_date.desc&limit=500`
+      ).catch(() => []),
+      restGet<Array<Record<string, unknown>>>(
+        `monthly_employee_summaries?select=*&order=summary_month.desc&limit=300`
+      ).catch(() => []),
+      restGet<Array<Record<string, unknown>>>(
+        `telemetry_events?select=*&event_date=lt.${cutoffDate}&order=server_timestamp.desc&limit=500`
+      ).catch(() => []),
+      input?.includeAuditLogs !== false
+        ? restGet<Array<Record<string, unknown>>>(
+            `admin_audit_logs?select=*&order=created_at.desc&limit=300`
+          ).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    if (!status.firestoreReady) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: status.reason ?? 'Firebase Firestore archival is not configured.',
+        cutoff_date: cutoffDate,
+        dry_run: dryRun,
+        archived: {
+          daily_summaries: 0,
+          monthly_summaries: 0,
+          telemetry_events: 0,
+          audit_logs: 0,
+        },
+      };
+    }
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dry_run: true,
+        cutoff_date: cutoffDate,
+        archived: {
+          daily_summaries: dailyRows.length,
+          monthly_summaries: monthlyRows.length,
+          telemetry_events: telemetryRows.length,
+          audit_logs: auditRows.length,
+        },
+      };
+    }
+
+    const dailyRes = await firebaseClient.archiveDocumentsToFirestore({
+      collection: 'hsg_telemetry_daily_archive',
+      documents: dailyRows.map((row, idx) => ({
+        docId: `${String(row.employee_id ?? 'emp')}_${String(row.summary_date ?? idx)}`,
+        payload: row,
+      })),
+    });
+
+    const monthlyRes = await firebaseClient.archiveDocumentsToFirestore({
+      collection: 'hsg_monthly_summaries_archive',
+      documents: monthlyRows.map((row, idx) => ({
+        docId: `${String(row.employee_id ?? 'emp')}_${String(row.summary_month ?? idx)}`,
+        payload: row,
+      })),
+    });
+
+    const rawRes = await firebaseClient.archiveDocumentsToFirestore({
+      collection: 'hsg_telemetry_raw_archive',
+      documents: telemetryRows.map((row, idx) => ({
+        docId: String(row.id ?? `${cutoffDate}_${idx}`),
+        payload: row,
+      })),
+    });
+
+    const auditRes = await firebaseClient.archiveDocumentsToFirestore({
+      collection: 'hsg_admin_audit_archive',
+      documents: auditRows.map((row, idx) => ({
+        docId: String(row.id ?? `aud_${idx}`),
+        payload: row,
+      })),
+    });
+
+    const totalWritten =
+      dailyRes.writtenCount +
+      monthlyRes.writtenCount +
+      rawRes.writtenCount +
+      auditRes.writtenCount;
+
+    if (totalWritten > 0) {
+      await fetchImpl(`${url}/rest/v1/admin_audit_logs`, {
+        method: 'POST',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({
+          actor_email: 'backend_firebase_archiver',
+          action_type: 'firebase_archive_run',
+          target_table: 'firestore_cold_archive',
+          target_label: `Snapshot up to ${todayIst} (raw cutoff < ${cutoffDate})`,
+          summary: `Archived ${totalWritten} records to Firestore without altering Supabase operational attendance.`,
+          metadata: {
+            daily_summaries: dailyRes.writtenCount,
+            monthly_summaries: monthlyRes.writtenCount,
+            telemetry_events: rawRes.writtenCount,
+            audit_logs: auditRes.writtenCount,
+          },
+        }),
+      }).catch(() => undefined);
+    }
+
+    return {
+      ok: true,
+      dry_run: false,
+      cutoff_date: cutoffDate,
+      archived: {
+        daily_summaries: dailyRes.writtenCount,
+        monthly_summaries: monthlyRes.writtenCount,
+        telemetry_events: rawRes.writtenCount,
+        audit_logs: auditRes.writtenCount,
+      },
+    };
+  };
+
+  const dispatchPushReminder = async (input: {
+    targetRole: 'admin' | 'staff';
+    title?: string;
+    body?: string;
+    route?: string;
+  }): Promise<PushDispatchSummary> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const todayIst = getServerTimePayload().istDate;
+    const [tokenRows, adminRows, employees, todayRecords, leaveRows] =
+      await Promise.all([
+        restGet<Array<{ email: string; fcm_token: string; platform: string }>>(
+          'device_push_tokens?select=email,fcm_token,platform'
+        ).catch(() => []),
+        restGet<Array<{ email: string }>>('admin_emails?select=email').catch(
+          () => []
+        ),
+        restGet<RawEmployee[]>(
+          'employees?select=id,full_name,hsg_id,email,designation,approval_status&approval_status=eq.approved'
+        ).catch(() => []),
+        restGet<RawAttendanceRecord[]>(
+          `attendance_records?select=employee_id,checkin_at,checkout_at,doc_closure_status,attendance_type&attendance_date=eq.${todayIst}`
+        ).catch(() => []),
+        restGet<Array<{ employee_id: string }>>(
+          `leave_requests?select=employee_id&status=eq.approved&start_date=lte.${todayIst}&end_date=gte.${todayIst}`
+        ).catch(() => []),
+      ]);
+
+    const adminSet = new Set(
+      adminRows.map((a) => a.email.trim().toLowerCase()).filter(Boolean)
+    );
+    const matchingTokens = tokenRows
+      .filter((t) =>
+        input.targetRole === 'admin'
+          ? adminSet.has(t.email.trim().toLowerCase())
+          : !adminSet.has(t.email.trim().toLowerCase())
+      )
+      .map((t) => t.fcm_token);
+
+    const onLeaveIds = new Set(leaveRows.map((l) => l.employee_id));
+    const expectedCount = Math.max(
+      0,
+      employees.filter((e) => !onLeaveIds.has(e.id)).length
+    );
+    const checkedInIds = new Set(
+      todayRecords
+        .filter((r) => Boolean(r.checkin_at))
+        .map((r) => r.employee_id)
+    );
+    const checkedInCount = employees.filter((e) =>
+      checkedInIds.has(e.id)
+    ).length;
+
+    const title =
+      input.title?.trim() ||
+      (input.targetRole === 'admin'
+        ? `HSG State HQ: ${checkedInCount}/${expectedCount} Staff Checked In`
+        : 'HSG Telangana Attendance Reminder');
+    const body =
+      input.body?.trim() ||
+      (input.targetRole === 'admin'
+        ? `${checkedInCount} of ${expectedCount} expected staff checked in today (${onLeaveIds.size} on approved leave). Open Command Portal to review DOC & Leave items.`
+        : 'Please verify your GPS + AI liveness Check-In / Check-Out or submit a Leave / DOC request in the portal.');
+
+    const fcm = await firebaseClient.sendFcmNotifications({
+      tokens: matchingTokens,
+      title,
+      body,
+      data: {
+        route: input.route ?? '/',
+        target_role: input.targetRole,
+        checked_in: String(checkedInCount),
+        expected_staff: String(expectedCount),
+      },
+    });
+
+    return {
+      ok: fcm.ok,
+      configured: fcm.configured,
+      target_role: input.targetRole,
+      target_tokens: matchingTokens.length,
+      fcm,
+    };
+  };
+
   return {
     verifyAuthenticatedJwt,
     verifyAdminJwt,
@@ -798,5 +1076,8 @@ export function createSupabaseAdminClient(
     cleanupExpiredSelfies,
     sendNightlyHqDigest,
     fetchMonthlyAdminReport,
+    getFirebaseStatus: firebaseClient.getStatus,
+    archiveToFirebase,
+    dispatchPushReminder,
   };
 }

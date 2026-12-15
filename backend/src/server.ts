@@ -569,6 +569,138 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       return;
     }
 
+    if (method === 'GET' && urlPath === '/api/admin/firebase-status') {
+      const authResult = await adminClient.verifyAdminJwt(
+        req.headers.authorization
+      );
+      if (!authResult.ok) {
+        writeJson(
+          req,
+          res,
+          authResult.statusCode,
+          { error: authResult.error },
+          allowedOrigins
+        );
+        return;
+      }
+      const status = adminClient.getFirebaseStatus
+        ? adminClient.getFirebaseStatus()
+        : {
+            configured: false,
+            archiveEnabled: false,
+            projectId: null,
+            fcmReady: false,
+            firestoreReady: false,
+            reason: 'Firebase client unavailable.',
+          };
+      writeJson(req, res, 200, status, allowedOrigins);
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/jobs/archive-to-firebase') {
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
+      }
+
+      let body: {
+        retentionDays?: unknown;
+        includeAuditLogs?: unknown;
+        dryRun?: unknown;
+      } = {};
+      try {
+        body = await readJsonBody<{
+          retentionDays?: unknown;
+          includeAuditLogs?: unknown;
+          dryRun?: unknown;
+        }>(req);
+      } catch {
+        // Optional body
+      }
+
+      try {
+        if (!adminClient.archiveToFirebase) {
+          throw new Error('Firebase archival service is not initialized.');
+        }
+        const summary = await adminClient.archiveToFirebase({
+          retentionDays:
+            typeof body.retentionDays === 'number'
+              ? body.retentionDays
+              : undefined,
+          includeAuditLogs:
+            typeof body.includeAuditLogs === 'boolean'
+              ? body.includeAuditLogs
+              : undefined,
+          dryRun: typeof body.dryRun === 'boolean' ? body.dryRun : undefined,
+        });
+        writeJson(req, res, 200, summary, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Firebase archival failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/jobs/send-push-reminder') {
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
+      }
+
+      let body: {
+        targetRole?: unknown;
+        title?: unknown;
+        body?: unknown;
+        route?: unknown;
+      } = {};
+      try {
+        body = await readJsonBody<{
+          targetRole?: unknown;
+          title?: unknown;
+          body?: unknown;
+          route?: unknown;
+        }>(req);
+      } catch {
+        // Optional body
+      }
+
+      const targetRole = body.targetRole === 'admin' ? 'admin' : 'staff';
+      try {
+        if (!adminClient.dispatchPushReminder) {
+          throw new Error('Firebase FCM dispatcher is not initialized.');
+        }
+        const summary = await adminClient.dispatchPushReminder({
+          targetRole,
+          title: typeof body.title === 'string' ? body.title : undefined,
+          body: typeof body.body === 'string' ? body.body : undefined,
+          route: typeof body.route === 'string' ? body.route : undefined,
+        });
+        writeJson(req, res, 200, summary, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error ? err.message : 'Push dispatch failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
     writeJson(req, res, 404, { error: 'Not found' }, allowedOrigins);
   });
 }

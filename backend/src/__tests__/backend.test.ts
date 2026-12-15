@@ -1074,4 +1074,255 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
       vi.unstubAllEnvs();
     }
   });
+
+  it('reports real unconfigured Firebase state, archives Supabase telemetry safely to Firestore, and dispatches Admin Checked-In progress FCM notifications', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('CRON_SECRET', 'cron-fb-123');
+    vi.stubEnv('CORS_ORIGIN', 'https://hindusthanscoutsandguidestg.onvoroa.com');
+    try {
+      const firestoreWrites: Array<{ url: string; body: unknown }> = [];
+      const fcmSends: Array<{ url: string; body: unknown }> = [];
+      const auditInserts: Array<unknown> = [];
+
+      const unconfiguredClient = createSupabaseAdminClient({
+        supabaseUrl: 'https://demo.supabase.co',
+        supabaseServiceRoleKey: 'service-role',
+        fetchImpl: (async (url: string | URL) => {
+          const target = String(url);
+          if (target.includes('/auth/v1/user')) {
+            return new Response(
+              JSON.stringify({ id: 'adm-1', email: 'hq@hsgtelangana.in' }),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/admin_emails')) {
+            return new Response(
+              JSON.stringify([{ email: 'hq@hsgtelangana.in' }]),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify([]), { status: 200 });
+        }) as typeof fetch,
+      });
+
+      const unconfServer = createAppServer({ supabaseAdminClient: unconfiguredClient });
+      await new Promise<void>((resolve) => unconfServer.listen(0, resolve));
+      try {
+        const port = (unconfServer.address() as AddressInfo).port;
+        const base = `http://127.0.0.1:${port}`;
+
+        const unauthRes = await fetch(`${base}/api/admin/firebase-status`);
+        expect(unauthRes.status).toBe(401);
+
+        const statusRes = await fetch(`${base}/api/admin/firebase-status`, {
+          headers: { Authorization: 'Bearer adm-jwt' },
+        });
+        expect(statusRes.status).toBe(200);
+        const statusJson = (await statusRes.json()) as {
+          configured: boolean;
+          fcmReady: boolean;
+          firestoreReady: boolean;
+        };
+        expect(statusJson.configured).toBe(false);
+        expect(statusJson.fcmReady).toBe(false);
+        expect(statusJson.firestoreReady).toBe(false);
+
+        const skipArchRes = await fetch(`${base}/api/jobs/archive-to-firebase`, {
+          method: 'POST',
+          headers: { 'x-cron-secret': 'cron-fb-123' },
+        });
+        expect(skipArchRes.status).toBe(200);
+        const skipArchJson = (await skipArchRes.json()) as { skipped?: boolean };
+        expect(skipArchJson.skipped).toBe(true);
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          unconfServer.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+
+      const configuredClient = createSupabaseAdminClient({
+        supabaseUrl: 'https://demo.supabase.co',
+        supabaseServiceRoleKey: 'service-role',
+        firebaseConfig: {
+          projectId: 'hsg-tg-archive',
+          clientEmail: 'firebase-admin@hsg-tg-archive.iam.gserviceaccount.com',
+          privateKey: 'mock-unused-because-override',
+          archiveEnabled: true,
+          accessTokenOverride: 'mock-google-oauth-token',
+        },
+        fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+          const target = String(url);
+          if (target.includes('firestore.googleapis.com')) {
+            firestoreWrites.push({
+              url: target,
+              body: JSON.parse(String(init?.body ?? '{}')),
+            });
+            return new Response(JSON.stringify({ name: target }), { status: 200 });
+          }
+          if (target.includes('fcm.googleapis.com')) {
+            fcmSends.push({
+              url: target,
+              body: JSON.parse(String(init?.body ?? '{}')),
+            });
+            return new Response(JSON.stringify({ name: 'msg-1' }), { status: 200 });
+          }
+          if (target.includes('/rest/v1/admin_audit_logs') && init?.method === 'POST') {
+            auditInserts.push(JSON.parse(String(init.body ?? '{}')));
+            return new Response('', { status: 201 });
+          }
+          if (target.includes('/rest/v1/daily_telemetry_summaries')) {
+            return new Response(
+              JSON.stringify([
+                { employee_id: 'e1', summary_date: '2026-12-10', app_opens: 4 },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/monthly_employee_summaries')) {
+            return new Response(
+              JSON.stringify([
+                { employee_id: 'e1', summary_month: '2026-12', days_worked: 8 },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/telemetry_events')) {
+            return new Response(
+              JSON.stringify([{ id: 'te-old-1', event_type: 'app_open' }]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/device_push_tokens')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  email: 'hq@hsgtelangana.in',
+                  platform: 'android',
+                  fcm_token: 'fcm-admin-device-token-123456',
+                },
+                {
+                  email: 'scout@hsgtelangana.in',
+                  platform: 'android',
+                  fcm_token: 'fcm-staff-device-token-123456',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/admin_emails')) {
+            return new Response(
+              JSON.stringify([{ email: 'hq@hsgtelangana.in' }]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/employees')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  id: 'e1',
+                  full_name: 'Arjun',
+                  hsg_id: 'HSG-1',
+                  email: 'scout@hsgtelangana.in',
+                  designation: 'Scout Master',
+                  approval_status: 'approved',
+                },
+                {
+                  id: 'e2',
+                  full_name: 'Kavya',
+                  hsg_id: 'HSG-2',
+                  email: 'kavya@hsgtelangana.in',
+                  designation: 'Guide Captain',
+                  approval_status: 'approved',
+                },
+                {
+                  id: 'e3',
+                  full_name: 'Ramesh',
+                  hsg_id: 'HSG-3',
+                  email: 'ramesh@hsgtelangana.in',
+                  designation: 'Scout Master',
+                  approval_status: 'approved',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/attendance_records')) {
+            return new Response(
+              JSON.stringify([
+                { employee_id: 'e1', checkin_at: '2026-12-15T04:00:00Z' },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (target.includes('/rest/v1/leave_requests')) {
+            return new Response(
+              JSON.stringify([{ employee_id: 'e3' }]),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify([]), { status: 200 });
+        }) as typeof fetch,
+      });
+
+      const confServer = createAppServer({ supabaseAdminClient: configuredClient });
+      await new Promise<void>((resolve) => confServer.listen(0, resolve));
+      try {
+        const port = (confServer.address() as AddressInfo).port;
+        const base = `http://127.0.0.1:${port}`;
+
+        const archRes = await fetch(`${base}/api/jobs/archive-to-firebase`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-cron-secret': 'cron-fb-123',
+          },
+          body: JSON.stringify({ retentionDays: 15, dryRun: false }),
+        });
+        expect(archRes.status).toBe(200);
+        const archJson = (await archRes.json()) as {
+          ok: boolean;
+          archived: {
+            daily_summaries: number;
+            monthly_summaries: number;
+            telemetry_events: number;
+          };
+        };
+        expect(archJson.ok).toBe(true);
+        expect(archJson.archived.daily_summaries).toBe(1);
+        expect(archJson.archived.monthly_summaries).toBe(1);
+        expect(archJson.archived.telemetry_events).toBe(1);
+        expect(firestoreWrites).toHaveLength(3);
+        expect(auditInserts).toHaveLength(1);
+
+        const pushRes = await fetch(`${base}/api/jobs/send-push-reminder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-cron-secret': 'cron-fb-123',
+          },
+          body: JSON.stringify({ targetRole: 'admin' }),
+        });
+        expect(pushRes.status).toBe(200);
+        const pushJson = (await pushRes.json()) as {
+          ok: boolean;
+          target_tokens: number;
+          fcm: { sentCount: number };
+        };
+        expect(pushJson.ok).toBe(true);
+        expect(pushJson.target_tokens).toBe(1);
+        expect(pushJson.fcm.sentCount).toBe(1);
+        const sentMsg = fcmSends[0].body as {
+          message: { notification: { title: string; body: string } };
+        };
+        // 3 approved minus 1 on approved leave = 2 expected; 1 checked in = 1/2
+        expect(sentMsg.message.notification.title).toContain('1/2 Staff Checked In');
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          confServer.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

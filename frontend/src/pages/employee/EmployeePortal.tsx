@@ -1,27 +1,38 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   CalendarDays,
+  CalendarPlus,
   CheckCircle2,
   ClipboardList,
   Clock,
   Edit3,
+  HelpCircle,
   History,
   Lock,
   LogIn,
   LogOut,
+  RefreshCw,
   ShieldCheck,
   User,
+  WifiOff,
 } from 'lucide-react';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
+import {
+  NotificationCenterDrawer,
+  type StaffReminderNotification,
+} from '../../components/common/NotificationCenterDrawer';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { AttendanceCalendar } from '../../components/common/AttendanceCalendar';
 import { PortalCardSkeleton } from '../../components/common/SkeletonLoaders';
 import { useToast } from '../../components/common/ToastProvider';
+import { ApplyLeaveModal } from '../../components/employee/ApplyLeaveModal';
 import {
   AttendanceActionCard,
   OfficialPunchReceiptCard,
   type AttendanceActionDraft,
 } from '../../components/employee/AttendanceActionCard';
+import { ProductTourModal } from '../../components/employee/ProductTourModal';
 import { ProfileSetupCard } from '../../components/employee/ProfileSetupCard';
 import { EmployeeStandingCard } from '../../components/employee/EmployeeStandingCard';
 import { RequestDocModal } from '../../components/employee/RequestDocModal';
@@ -30,13 +41,25 @@ import {
   type StaffHistoryMode,
 } from '../../components/employee/StaffHistoryPanel';
 import { useAppTelemetry } from '../../hooks/useAppTelemetry';
-import { dataClient } from '../../services/dataClient';
+import { dataClient, getBackendUrl } from '../../services/dataClient';
 import {
+  buildEmployeeApprovedLeaveDateMap,
   computeEmployeeMonthlyProgress,
   formatIstDateTime,
   getIstDateString,
   getTodayHolidayLockStatus,
 } from '../../services/monthlyReport';
+import {
+  anchorAndroidServerTime,
+  getAndroidQueuedPhotoDataUrl,
+  isAndroidOfflineVaultSupported,
+  listAndroidQueuedPunches,
+  loadAndroidOfflineCache,
+  markAndroidTodayReminderDone,
+  removeAndroidQueuedPunch,
+  saveAndroidOfflineCache,
+  scheduleAndroidLocalReminders,
+} from '../../services/offlineVaultService';
 import type {
   AppConfig,
   AttendanceActionType,
@@ -45,6 +68,8 @@ import type {
   Employee,
   EmployeeAttendanceStanding,
   Holiday,
+  LeaveRequest,
+  OfflineQueuedPunch,
   School,
   WorkingDayOverride,
 } from '../../types/domain';
@@ -149,6 +174,17 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [docError, setDocError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [leaveModalOpen, setLeaveModalOpen] = useState<boolean>(false);
+  const [leaveSubmitting, setLeaveSubmitting] = useState<boolean>(false);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
+  const [queuedOfflinePunches, setQueuedOfflinePunches] = useState<
+    OfflineQueuedPunch[]
+  >([]);
+  const [syncingOfflineVault, setSyncingOfflineVault] = useState<boolean>(false);
+  const androidVaultSupported = isAndroidOfflineVaultSupported();
 
   useEffect(() => {
     writeEmployeeSessionDraft(draftStorageKey, { activeAction, drafts });
@@ -212,8 +248,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const loadPortalData = useCallback(async () => {
     setLoadingData(true);
     setLoadError(null);
+    const todayIst = getIstDateString();
     try {
-      const currentMonthIst = getIstDateString().slice(0, 7);
+      const currentMonthIst = todayIst.slice(0, 7);
       const [
         activeSchools,
         today,
@@ -221,6 +258,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         holidayList,
         overrideList,
         myStanding,
+        leaveList,
       ] = await Promise.all([
         dataClient.listSchools(false),
         employee
@@ -238,6 +276,11 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               .getMyAttendanceStanding(currentMonthIst)
               .catch(() => null)
           : Promise.resolve(null),
+        employee && employee.approval_status === 'approved'
+          ? dataClient
+              .listLeaveRequests({ employeeId: employee.id })
+              .catch(() => [] as LeaveRequest[])
+          : Promise.resolve([] as LeaveRequest[]),
       ]);
       setSchools(activeSchools);
       setTodayRecord(today);
@@ -245,7 +288,76 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       setHolidays(holidayList);
       setWorkingDayOverrides(overrideList);
       setStanding(myStanding);
+      setLeaveRequests(leaveList);
+
+      if (androidVaultSupported) {
+        const backendUrl = getBackendUrl();
+        if (backendUrl && typeof fetch === 'function') {
+          void fetch(`${backendUrl}/api/server-time`)
+            .then(async (resp) => {
+              if (!resp.ok) return;
+              const payload = (await resp.json()) as { epochMs?: number };
+              if (
+                typeof payload.epochMs === 'number' &&
+                Number.isFinite(payload.epochMs)
+              ) {
+                await anchorAndroidServerTime(payload.epochMs);
+              }
+            })
+            .catch(() => {});
+        }
+        if (employee) {
+          void saveAndroidOfflineCache({
+            employee,
+            schools: activeSchools,
+            holidays: holidayList,
+            workingDayOverrides: overrideList,
+            leaves: leaveList,
+            todayRecord: today ?? null,
+            appConfig,
+            cachedAtIso: new Date().toISOString(),
+          });
+          const approvedLeaveDates = Array.from(
+            buildEmployeeApprovedLeaveDateMap(leaveList).get(employee.id) ?? []
+          );
+          const skipDates = Array.from(
+            new Set([
+              ...holidayList.map((h) => h.holiday_date),
+              ...approvedLeaveDates,
+            ])
+          );
+          void scheduleAndroidLocalReminders({
+            skipDatesIso: skipDates,
+            workingOverridesIso: overrideList.map((o) => o.override_date),
+          });
+          if (today?.checkin_at) {
+            void markAndroidTodayReminderDone('checkin', todayIst);
+          }
+          if (today?.checkout_at) {
+            void markAndroidTodayReminderDone('checkout', todayIst);
+          }
+        }
+        const pendingVault = await listAndroidQueuedPunches().catch(
+          () => [] as OfflineQueuedPunch[]
+        );
+        setQueuedOfflinePunches(pendingVault);
+      }
     } catch (err) {
+      if (androidVaultSupported) {
+        const cached = await loadAndroidOfflineCache().catch(() => null);
+        const pendingVault = await listAndroidQueuedPunches().catch(
+          () => [] as OfflineQueuedPunch[]
+        );
+        setQueuedOfflinePunches(pendingVault);
+        if (cached) {
+          setSchools(cached.schools);
+          setHolidays(cached.holidays);
+          setWorkingDayOverrides(cached.workingDayOverrides);
+          setLeaveRequests(cached.leaves);
+          setLoadError(null);
+          return;
+        }
+      }
       setLoadError(
         err instanceof Error
           ? err.message
@@ -254,7 +366,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     } finally {
       setLoadingData(false);
     }
-  }, [employee]);
+  }, [androidVaultSupported, appConfig, employee]);
 
   const refreshHistoryOnly = useCallback(async () => {
     if (!employee) return;
@@ -273,6 +385,296 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     void loadPortalData();
   }, [loadPortalData]);
 
+  // First-time guided onboarding tour auto-launch (runs once per approved user)
+  useEffect(() => {
+    if (!employee || employee.approval_status !== 'approved') return;
+    if (employee.dpdp_consent_at === null) return;
+    if (employee.product_tour_completed_at) return;
+    const localKey = `hsg_product_tour_done:${employee.id}`;
+    try {
+      if (window.localStorage?.getItem(localKey) === '1') return;
+    } catch {
+      // Ignore storage access errors
+    }
+    setTourOpen(true);
+  }, [employee]);
+
+  const syncOfflineAndroidVault = useCallback(
+    async (silent = false) => {
+      if (!androidVaultSupported || syncingOfflineVault) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const items = await listAndroidQueuedPunches().catch(
+        () => [] as OfflineQueuedPunch[]
+      );
+      setQueuedOfflinePunches(items);
+      if (items.length === 0) return;
+
+      setSyncingOfflineVault(true);
+      const sorted = [...items].sort((a, b) => {
+        if (a.attendanceDateIst !== b.attendanceDateIst) {
+          return a.attendanceDateIst.localeCompare(b.attendanceDateIst);
+        }
+        if (a.action === b.action) {
+          return a.capturedAtDeviceIso.localeCompare(b.capturedAtDeviceIso);
+        }
+        return a.action === 'checkin' ? -1 : 1;
+      });
+
+      let syncedCount = 0;
+      let lastError: string | null = null;
+      for (const punch of sorted) {
+        try {
+          const photoDataUrl = await getAndroidQueuedPhotoDataUrl(punch.id);
+          if (!photoDataUrl) {
+            await removeAndroidQueuedPunch(punch.id);
+            continue;
+          }
+          let parsedAntiCheatFlags: string[] = [];
+          try {
+            if (punch.antiCheatFlagsJson) {
+              const p = JSON.parse(punch.antiCheatFlagsJson);
+              if (Array.isArray(p)) parsedAntiCheatFlags = p;
+            }
+          } catch {
+            // Ignore malformed JSON flags
+          }
+          let parsedAiFlags: string[] = [];
+          try {
+            if (punch.aiLivenessFlagsJson) {
+              const f = JSON.parse(punch.aiLivenessFlagsJson);
+              if (Array.isArray(f)) parsedAiFlags = f;
+            }
+          } catch {
+            // Ignore malformed AI flags
+          }
+          const res = await dataClient.submitAttendanceAction({
+            action: punch.action,
+            schoolId: punch.schoolId,
+            attendanceType: punch.attendanceType,
+            lat: punch.lat,
+            lng: punch.lng,
+            accuracy: punch.accuracy,
+            isMockGps: punch.isMockGps,
+            photoDataUrlOrBlob: photoDataUrl,
+            antiCheatFlags: parsedAntiCheatFlags,
+            aiLiveness: punch.aiLivenessStatus
+              ? {
+                  status: punch.aiLivenessStatus,
+                  score: punch.aiLivenessScore ?? 0.9,
+                  faceCount: punch.aiLivenessStatus === 'passed' ? 1 : 0,
+                  blinkDetected: false,
+                  frameVarianceOk: true,
+                  flags: parsedAiFlags,
+                  summary: 'Offline on-device selfie check verified.',
+                  modelSource: 'heuristic_fallback',
+                }
+              : undefined,
+            offlineMeta: {
+              is_offline_queued: true,
+              platform: 'android',
+              captured_at_device: punch.capturedAtDeviceIso,
+              device_monotonic_uptime_ms: punch.deviceMonotonicUptimeMs,
+              clock_tamper_suspected: punch.clockTamperSuspected,
+              signature_b64: punch.signatureB64,
+              device_pubkey_b64: punch.devicePubkeyB64,
+            },
+            clientTimestamp: punch.capturedAtDeviceIso,
+          });
+          if (res.success) {
+            await removeAndroidQueuedPunch(punch.id);
+            syncedCount += 1;
+          } else {
+            lastError = res.error ?? 'Offline punch rejected during sync.';
+          }
+        } catch (err) {
+          lastError =
+            err instanceof Error ? err.message : 'Network error during vault sync.';
+        }
+      }
+
+      const remaining = await listAndroidQueuedPunches().catch(
+        () => [] as OfflineQueuedPunch[]
+      );
+      setQueuedOfflinePunches(remaining);
+      setSyncingOfflineVault(false);
+
+      if (syncedCount > 0) {
+        showToast({
+          variant: 'success',
+          title: 'Offline Vault Synced',
+          description: `Uploaded ${syncedCount} sealed attendance punch(es) to State HQ.`,
+        });
+        await loadPortalData();
+      } else if (!silent && lastError) {
+        showToast({
+          variant: 'error',
+          title: 'Vault Sync Pending',
+          description: lastError,
+        });
+      }
+    },
+    [androidVaultSupported, loadPortalData, showToast, syncingOfflineVault]
+  );
+
+  useEffect(() => {
+    if (!androidVaultSupported || typeof window === 'undefined') return undefined;
+    const onOnline = () => {
+      void syncOfflineAndroidVault(true);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [androidVaultSupported, syncOfflineAndroidVault]);
+
+  const handleFinishTour = async () => {
+    setTourOpen(false);
+    if (!employee) return;
+    try {
+      window.localStorage?.setItem(`hsg_product_tour_done:${employee.id}`, '1');
+    } catch {
+      // Ignore storage access errors
+    }
+    try {
+      await dataClient.completeMyProductTour();
+      await onRefreshProfile();
+    } catch {
+      // Tour completion stays recorded locally if network unavailable
+    }
+  };
+
+  const todayIso = getIstDateString();
+  const todayOfflineCheckin =
+    queuedOfflinePunches.find(
+      (p) => p.attendanceDateIst === todayIso && p.action === 'checkin'
+    ) ?? null;
+  const todayOfflineCheckout =
+    queuedOfflinePunches.find(
+      (p) => p.attendanceDateIst === todayIso && p.action === 'checkout'
+    ) ?? null;
+  const approvedLeaveDatesMap = useMemo(
+    () =>
+      employee
+        ? buildEmployeeApprovedLeaveDateMap(leaveRequests).get(employee.id) ??
+          new Set<string>()
+        : new Set<string>(),
+    [employee, leaveRequests]
+  );
+  const todayApprovedLeave = useMemo(
+    () =>
+      employee && approvedLeaveDatesMap.has(todayIso)
+        ? leaveRequests.find(
+            (lr) =>
+              lr.employee_id === employee.id &&
+              lr.status === 'approved' &&
+              lr.start_date <= todayIso &&
+              lr.end_date >= todayIso
+          ) ?? null
+        : null,
+    [approvedLeaveDatesMap, employee, leaveRequests, todayIso]
+  );
+
+  const assignedSchool = schools.find(
+    (s) => s.id === employee?.assigned_school_id
+  );
+  const hasCheckedInToday = Boolean(
+    todayRecord?.checkin_at || todayOfflineCheckin
+  );
+  const hasCheckedOutToday = Boolean(
+    todayRecord?.checkout_at || todayOfflineCheckout
+  );
+  const hasCompletedToday = Boolean(
+    hasCheckedInToday &&
+      (hasCheckedOutToday || todayRecord?.doc_closure_status === 'approved')
+  );
+  const todayHolidayStatus = getTodayHolidayLockStatus(
+    todayIso,
+    holidays,
+    workingDayOverrides
+  );
+  const isHolidayLocked = todayHolidayStatus.isHolidayClosed;
+
+  const [curYearNum, curMonthNum] = todayIso.split('-').map(Number);
+  const monthlyProgress = employee
+    ? computeEmployeeMonthlyProgress({
+        year: curYearNum || new Date().getFullYear(),
+        month1To12: curMonthNum || 1,
+        employee,
+        records: historyRecords,
+        holidays,
+        workingDayOverrides,
+        leaveRequests,
+        workingDaysMode: appConfig.working_days_mode ?? 'mon_sat',
+        todayIso,
+      })
+    : null;
+
+  const staffReminders = useMemo<StaffReminderNotification[]>(() => {
+    if (!employee || employee.approval_status !== 'approved') return [];
+    const list: StaffReminderNotification[] = [];
+    if (!isHolidayLocked && !todayApprovedLeave && !hasCheckedInToday) {
+      list.push({
+        id: `rem-checkin-${todayIso}`,
+        title: 'Check-In Reminder',
+        description: `Complete today's Check-In before ${appConfig.checkin_cutoff_ist ?? '09:30'} IST with live selfie and campus GPS.`,
+        severity: 'warning',
+        actionLabel: 'Check-In Now',
+        onAction: () => {
+          setNotificationsOpen(false);
+          setActiveAction('checkin');
+        },
+      });
+    } else if (
+      !isHolidayLocked &&
+      !todayApprovedLeave &&
+      hasCheckedInToday &&
+      !hasCheckedOutToday
+    ) {
+      list.push({
+        id: `rem-checkout-${todayIso}`,
+        title: 'Pending Check-Out Reminder',
+        description:
+          'Complete Check-Out before leaving campus so today marks Present instead of Pending Check-Out.',
+        severity: 'info',
+        actionLabel: 'Check-Out Now',
+        onAction: () => {
+          setNotificationsOpen(false);
+          setActiveAction('checkout');
+        },
+      });
+    }
+    if (queuedOfflinePunches.length > 0) {
+      list.push({
+        id: 'rem-offline-vault',
+        title: `${queuedOfflinePunches.length} Offline Vault Punch(es) Pending Sync`,
+        description:
+          'Signed offline attendance records are safely sealed on this Android device and will auto-upload when online.',
+        severity: 'warning',
+      });
+    }
+    leaveRequests.slice(0, 3).forEach((lr) => {
+      if (lr.status !== 'pending') {
+        list.push({
+          id: `rem-leave-${lr.id}`,
+          title: `Leave Request ${lr.status === 'approved' ? 'Approved' : 'Declined'} (${lr.start_date})`,
+          description:
+            lr.review_notes?.trim() ||
+            `Leave ${lr.start_date} to ${lr.end_date} reviewed by State HQ.`,
+          severity: 'info',
+        });
+      }
+    });
+    return list;
+  }, [
+    appConfig.checkin_cutoff_ist,
+    employee,
+    hasCheckedInToday,
+    hasCheckedOutToday,
+    isHolidayLocked,
+    leaveRequests,
+    queuedOfflinePunches.length,
+    todayApprovedLeave,
+    todayIso,
+  ]);
+
   if (
     (!employee && appConfig.onboarding_mode === 'pre_registered_only') ||
     employee?.approval_status === 'pending' ||
@@ -288,37 +690,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       />
     );
   }
-
-  const assignedSchool = schools.find(
-    (s) => s.id === employee?.assigned_school_id
-  );
-  const hasCheckedInToday = Boolean(todayRecord?.checkin_at);
-  const hasCheckedOutToday = Boolean(todayRecord?.checkout_at);
-  const hasCompletedToday = Boolean(
-    todayRecord?.checkin_at &&
-      (todayRecord?.checkout_at || todayRecord?.doc_closure_status === 'approved')
-  );
-  const todayHolidayStatus = getTodayHolidayLockStatus(
-    getIstDateString(),
-    holidays,
-    workingDayOverrides
-  );
-  const isHolidayLocked = todayHolidayStatus.isHolidayClosed;
-
-  const todayIso = getIstDateString();
-  const [curYearNum, curMonthNum] = todayIso.split('-').map(Number);
-  const monthlyProgress = employee
-    ? computeEmployeeMonthlyProgress({
-        year: curYearNum || new Date().getFullYear(),
-        month1To12: curMonthNum || 1,
-        employee,
-        records: historyRecords,
-        holidays,
-        workingDayOverrides,
-        workingDaysMode: appConfig.working_days_mode ?? 'mon_sat',
-        todayIso,
-      })
-    : null;
 
   const handlePressCheckin = () => {
     setActionNotice(null);
@@ -452,7 +823,11 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     : undefined;
 
   const todaySchoolName =
-    schools.find((s) => s.id === todayRecord?.school_id)?.name ??
+    schools.find(
+      (s) =>
+        s.id ===
+        (todayRecord?.school_id ?? todayOfflineCheckin?.schoolId ?? null)
+    )?.name ??
     assignedSchool?.name ??
     'Selected School';
 
@@ -464,6 +839,44 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         badgeText={employee?.hsg_id ?? 'ONBOARDING'}
         onSignOut={handleSignOutWithDraftClear}
         quickMenuItems={quickMenuItems}
+        rightSlot={
+          employee && employee.approval_status === 'approved' ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="staff-open-tour-btn"
+                aria-label="Open Product Tour"
+                onClick={() => setTourOpen(true)}
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] sm:min-h-9 sm:px-2.5 sm:text-xs"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tour</span>
+              </button>
+              <button
+                type="button"
+                data-testid="staff-notifications-btn"
+                aria-label="Notifications"
+                onClick={() => setNotificationsOpen(true)}
+                className={`relative inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition sm:min-h-9 sm:px-2.5 sm:text-xs ${
+                  staffReminders.length > 0
+                    ? 'border-amber-300 bg-amber-50 text-[#92400E] hover:bg-amber-100'
+                    : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Alerts</span>
+                {staffReminders.length > 0 && (
+                  <span
+                    data-testid="staff-notifications-badge"
+                    className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#D97706] px-1 text-[10px] font-bold leading-4 text-white tabular-nums"
+                  >
+                    {staffReminders.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          ) : undefined
+        }
       />
 
       <main className="mx-auto max-w-3xl space-y-4 px-4 pb-24 pt-5 sm:px-6 sm:py-6">
@@ -701,7 +1114,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                             {isHolidayLocked
                               ? 'Closed — Holiday'
                               : hasCheckedInToday
-                                ? `Recorded ${formatIstDateTime(todayRecord?.checkin_at)} IST`
+                                ? todayRecord?.checkin_at
+                                  ? `Recorded ${formatIstDateTime(todayRecord.checkin_at)} IST`
+                                  : `Sealed Offline ${formatIstDateTime(todayOfflineCheckin?.capturedAtDeviceIso ?? null)} IST`
                                 : drafts.checkin?.photoDataUrl
                                   ? 'Saved selfie draft ready · tap to resume'
                                   : 'Camera + GPS check-in'}
@@ -749,7 +1164,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                             {isHolidayLocked
                               ? 'Closed — Holiday'
                               : hasCheckedOutToday
-                                ? `Recorded ${formatIstDateTime(todayRecord?.checkout_at)} IST`
+                                ? todayRecord?.checkout_at
+                                  ? `Recorded ${formatIstDateTime(todayRecord.checkout_at)} IST`
+                                  : `Sealed Offline ${formatIstDateTime(todayOfflineCheckout?.capturedAtDeviceIso ?? null)} IST`
                                 : hasCheckedInToday
                                   ? drafts.checkout?.photoDataUrl
                                     ? 'Saved selfie draft ready · tap to resume'
@@ -764,8 +1181,8 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     </button>
                   </div>
 
-                  {/* Three History Buttons + Calendar Option */}
-                  <div className="grid grid-cols-1 gap-2 border-t border-[#E2E8F0] pt-3 sm:grid-cols-4">
+                  {/* Three History Buttons + Calendar + Leave Application */}
+                  <div className="grid grid-cols-2 gap-2 border-t border-[#E2E8F0] pt-3 sm:grid-cols-5">
                     <button
                       type="button"
                       data-testid="staff-checkin-history-btn"
@@ -821,7 +1238,59 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       <CalendarDays className="h-3.5 w-3.5" />
                       Calendar
                     </button>
+
+                    <button
+                      type="button"
+                      data-testid="staff-apply-leave-btn"
+                      onClick={() => {
+                        setLeaveError(null);
+                        setLeaveModalOpen(true);
+                      }}
+                      className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 transition hover:bg-sky-100 sm:col-span-1"
+                    >
+                      <CalendarPlus className="h-3.5 w-3.5" />
+                      Apply Leave
+                    </button>
                   </div>
+
+                  {todayApprovedLeave && (
+                    <div
+                      data-testid="staff-approved-leave-notice"
+                      role="status"
+                      className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-medium text-sky-900"
+                    >
+                      Approved Leave Active ({todayApprovedLeave.start_date} to{' '}
+                      {todayApprovedLeave.end_date}) — your streak is protected
+                      with no absent penalty.
+                    </div>
+                  )}
+
+                  {queuedOfflinePunches.length > 0 && (
+                    <div
+                      data-testid="staff-offline-vault-status"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+                    >
+                      <div className="flex items-center gap-2 font-semibold">
+                        <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
+                        <span>
+                          {queuedOfflinePunches.length} Offline Vault punch(es)
+                          sealed in Keystore awaiting sync.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="sync-offline-vault-btn"
+                        disabled={syncingOfflineVault}
+                        onClick={() => void syncOfflineAndroidVault(false)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${syncingOfflineVault ? 'animate-spin' : ''}`}
+                        />
+                        {syncingOfflineVault ? 'Syncing...' : 'Sync Vault Now'}
+                      </button>
+                    </div>
+                  )}
 
                   {actionNotice && (
                     <div
@@ -861,11 +1330,38 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                         appConfig.enforce_assigned_school ?? false
                       }
                       requestedAction={activeAction}
+                      offlinePendingCheckin={todayOfflineCheckin}
+                      offlinePendingCheckout={todayOfflineCheckout}
+                      currentStreak={monthlyProgress?.streak.currentStreak ?? 0}
+                      isOnApprovedLeaveToday={Boolean(todayApprovedLeave)}
                       draft={drafts[activeAction] ?? null}
                       onDraftChange={(nextDraft) =>
                         handleDraftChange(activeAction, nextDraft)
                       }
                       onClose={() => setActiveAction(null)}
+                      onOfflinePunchQueued={async (queuedPunch) => {
+                        const updated = await listAndroidQueuedPunches().catch(
+                          () => [queuedPunch]
+                        );
+                        setQueuedOfflinePunches(updated);
+                        setActiveAction(null);
+                        setDrafts((prev) => {
+                          const next = { ...prev };
+                          delete next[queuedPunch.action];
+                          return next;
+                        });
+                        if (androidVaultSupported) {
+                          void markAndroidTodayReminderDone(
+                            queuedPunch.action,
+                            queuedPunch.attendanceDateIst
+                          );
+                        }
+                        showToast({
+                          variant: 'info',
+                          title: 'Sealed Offline in Android Keystore',
+                          description: `${queuedPunch.action === 'checkin' ? 'Check-In' : 'Check-Out'} queued safely and will sync when internet returns.`,
+                        });
+                      }}
                       onAttendanceUpdated={async (record) => {
                         const completedAction = activeAction;
                         setTodayRecord(record);
@@ -876,6 +1372,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                             delete next[completedAction];
                             return next;
                           });
+                          if (androidVaultSupported) {
+                            void markAndroidTodayReminderDone(
+                              completedAction,
+                              todayIso
+                            );
+                          }
                         }
                         if (completedAction === 'checkin' && record?.checkin_at) {
                           const msg = `Check-In recorded at ${formatIstDateTime(record.checkin_at)} IST. Live selfie uploaded — thank you for your coordination.`;
@@ -925,6 +1427,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       schools={schools}
                       holidays={holidays}
                       workingDayOverrides={workingDayOverrides}
+                      leaveRequests={leaveRequests}
                       workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
                       onRequestDocClosure={(rec) => {
                         setDocError(null);
@@ -945,7 +1448,30 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       employee={employee}
                       todayRecord={todayRecord}
                       schoolName={todaySchoolName}
+                      currentStreak={monthlyProgress?.streak.currentStreak ?? 0}
                     />
+                  ) : hasCompletedToday &&
+                    todayOfflineCheckin &&
+                    todayOfflineCheckout ? (
+                    <div
+                      data-testid="offline-vault-completed-card"
+                      className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            Android Offline Vault
+                          </p>
+                          <h3 className="text-sm font-bold text-[#0B2545]">
+                            Full-Day Check-In &amp; Check-Out Sealed Offline
+                          </h3>
+                          <p className="text-xs text-slate-600">
+                            Will auto-upload once signal returns.
+                          </p>
+                        </div>
+                        <StatusBadge variant="warning">Pending Sync</StatusBadge>
+                      </div>
+                    </div>
                   ) : (
                     <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
@@ -1237,6 +1763,58 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             }
           }}
         />
+      )}
+      {employee && (
+        <>
+          <NotificationCenterDrawer
+            isOpen={notificationsOpen}
+            onClose={() => setNotificationsOpen(false)}
+            mode="staff"
+            staffReminders={staffReminders}
+          />
+          {leaveModalOpen && (
+            <ApplyLeaveModal
+              existingLeaves={leaveRequests}
+              submitting={leaveSubmitting}
+              error={leaveError}
+              onClose={() => {
+                if (!leaveSubmitting) {
+                  setLeaveModalOpen(false);
+                  setLeaveError(null);
+                }
+              }}
+              onSubmit={async (input) => {
+                setLeaveSubmitting(true);
+                setLeaveError(null);
+                try {
+                  await dataClient.submitLeaveRequest(input);
+                  setLeaveModalOpen(false);
+                  showToast({
+                    variant: 'success',
+                    title: 'Leave Application Submitted',
+                    description: `Sent to State HQ Admin for ${input.startDate} to ${input.endDate}.`,
+                  });
+                  await loadPortalData();
+                } catch (err) {
+                  setLeaveError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Unable to submit leave request.'
+                  );
+                } finally {
+                  setLeaveSubmitting(false);
+                }
+              }}
+            />
+          )}
+          <ProductTourModal
+            isOpen={tourOpen}
+            staffName={employee.full_name}
+            schoolName={assignedSchool?.name ?? schools[0]?.name ?? 'HSG Campus'}
+            onComplete={() => void handleFinishTour()}
+            onSkip={() => void handleFinishTour()}
+          />
+        </>
       )}
     </div>
   );

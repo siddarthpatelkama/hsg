@@ -55,7 +55,90 @@ export type AlertType =
   | 'geofence_outside_exception'
   | 'impossible_travel'
   | 'short_shift_anomaly'
-  | 'unusual_accuracy';
+  | 'unusual_accuracy'
+  | 'clock_tamper_suspected'
+  | 'ai_liveness_flagged'
+  | 'offline_sync_anomaly';
+
+export type AiLivenessStatus = 'passed' | 'flagged' | 'skipped' | 'pending';
+
+export type LeaveType = 'casual' | 'sick' | 'official_duty' | 'earned';
+
+export type LeaveStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AiLivenessResult {
+  status: AiLivenessStatus;
+  score: number;
+  faceCount: number;
+  blinkDetected: boolean;
+  frameVarianceOk: boolean;
+  flags: string[];
+  summary: string;
+  modelSource: 'mediapipe_local' | 'heuristic_fallback';
+}
+
+export interface OfflineQueuedPunch {
+  id: string;
+  employeeId: string;
+  action: AttendanceActionType;
+  schoolId: string;
+  attendanceType: AttendanceType;
+  attendanceDateIst: string;
+  lat: number;
+  lng: number;
+  accuracy: number;
+  isMockGps: boolean;
+  capturedAtDeviceIso: string;
+  capturedAtDeviceMs: number;
+  deviceMonotonicUptimeMs: number;
+  clockTamperSuspected: boolean;
+  autoTimeEnabled: boolean;
+  selfieSha256: string;
+  photoFileName: string;
+  signatureB64: string;
+  devicePubkeyB64: string;
+  aiLivenessStatus?: AiLivenessStatus;
+  aiLivenessScore?: number;
+  aiLivenessFlagsJson?: string;
+  antiCheatFlagsJson?: string;
+}
+
+export interface LeaveRequest {
+  id: string;
+  employee_id: string;
+  leave_type: LeaveType;
+  start_date: string;
+  end_date: string;
+  reason: string;
+  status: LeaveStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_notes: string | null;
+  created_at: string;
+}
+
+export interface FirebaseStatus {
+  configured: boolean;
+  archiveEnabled: boolean;
+  projectId: string | null;
+  fcmReady: boolean;
+  firestoreReady: boolean;
+  reason?: string;
+}
+
+export interface FirebaseArchiveResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  cutoff_date: string;
+  dry_run: boolean;
+  archived: {
+    daily_summaries: number;
+    monthly_summaries: number;
+    telemetry_events: number;
+    audit_logs: number;
+  };
+}
 
 export interface Employee {
   id: string;
@@ -69,6 +152,7 @@ export interface Employee {
   profile_locked: boolean;
   dpdp_consent_at?: string | null;
   dpdp_consent_version?: string | null;
+  product_tour_completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -116,6 +200,16 @@ export interface AttendanceRecord {
   doc_reviewed_by?: string | null;
   doc_reviewed_at?: string | null;
   doc_review_notes?: string | null;
+  is_offline_queued?: boolean;
+  captured_at_device?: string | null;
+  synced_at_server?: string | null;
+  device_monotonic_uptime_ms?: number | null;
+  clock_tamper_suspected?: boolean;
+  offline_signature_b64?: string | null;
+  offline_device_pubkey?: string | null;
+  ai_liveness_status?: AiLivenessStatus | null;
+  ai_liveness_score?: number | null;
+  ai_liveness_flags?: string[];
   risk_score: number;
   flags: Record<string, unknown>;
 }
@@ -195,7 +289,10 @@ export type AuditActionType =
   | 'selfie_cleanup_run'
   | 'telemetry_rollup_run'
   | 'doc_closure_approved'
-  | 'doc_closure_rejected';
+  | 'doc_closure_rejected'
+  | 'leave_approved'
+  | 'leave_rejected'
+  | 'firebase_archive_run';
 
 export interface AdminAuditLog {
   id: string;
@@ -364,6 +461,16 @@ export interface SubmitAttendanceInput {
   photoDataUrlOrBlob: Blob | string;
   antiCheatFlags?: string[];
   clientTimestamp?: string;
+  aiLiveness?: AiLivenessResult;
+  offlineMeta?: {
+    is_offline_queued: boolean;
+    platform: 'android' | 'web';
+    captured_at_device: string;
+    device_monotonic_uptime_ms: number;
+    clock_tamper_suspected: boolean;
+    signature_b64: string;
+    device_pubkey_b64: string;
+  };
 }
 
 export interface SubmitAttendanceResult {

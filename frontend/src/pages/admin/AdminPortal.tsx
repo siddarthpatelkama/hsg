@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -22,7 +22,10 @@ import type {
   DailyTelemetrySummary,
   Designation,
   Employee,
+  FirebaseArchiveResult,
+  FirebaseStatus,
   Holiday,
+  LeaveRequest,
   MonthlyEmployeeSummary,
   NightlyDigestResult,
   School,
@@ -33,6 +36,7 @@ import type {
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import {
+  buildEmployeeApprovedLeaveDateMap,
   computeLastNDaysIso,
   getIstDateString,
 } from '../../services/monthlyReport';
@@ -44,6 +48,7 @@ import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
 import { StaffDirectoryTab } from '../../components/admin/StaffDirectoryTab';
 import { AttendanceCalendar } from '../../components/common/AttendanceCalendar';
 import { InstitutionalHeader } from '../../components/common/InstitutionalHeader';
+import { NotificationCenterDrawer } from '../../components/common/NotificationCenterDrawer';
 import { useToast } from '../../components/common/ToastProvider';
 
 export interface AdminPortalProps {
@@ -91,6 +96,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [pendingDocRequests, setPendingDocRequests] = useState<
     AttendanceRecord[]
   >([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [firebaseStatus, setFirebaseStatus] = useState<FirebaseStatus | null>(
+    null
+  );
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [calendarDrawerOpen, setCalendarDrawerOpen] = useState(false);
   const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
@@ -116,6 +126,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         adminList,
         auditList,
         docRequestList,
+        leaveList,
+        fbStatus,
       ] = await Promise.all([
         dataClient.listEmployees(),
         dataClient.listSchools(true),
@@ -138,6 +150,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient
           .listPendingDocClosureRequests(150)
           .catch(() => [] as AttendanceRecord[]),
+        dataClient.listLeaveRequests().catch(() => [] as LeaveRequest[]),
+        dataClient.getBackendFirebaseStatus().catch(() => null),
       ]);
 
       setEmployees(empList);
@@ -156,6 +170,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setAdminEmails(adminList);
       setAuditLogs(auditList);
       setPendingDocRequests(docRequestList);
+      setLeaveRequests(leaveList);
+      setFirebaseStatus(fbStatus);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -172,6 +188,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       void loadAllAdminData();
     }
   }, [session.isAdmin, loadAllAdminData]);
+
+  const unresolvedAlerts = useMemo(
+    () => alerts.filter((a) => !a.resolved),
+    [alerts]
+  );
+  const unresolvedAlertsCount = unresolvedAlerts.length;
+  const pendingDocCount = pendingDocRequests.length;
+  const pendingLeaveRequests = useMemo(
+    () => leaveRequests.filter((l) => l.status === 'pending'),
+    [leaveRequests]
+  );
+  const employeesById = useMemo(
+    () => Object.fromEntries(employees.map((e) => [e.id, e])),
+    [employees]
+  );
+  const adminCheckinProgress = useMemo(() => {
+    const todayIst = getIstDateString();
+    const approvedStaff = employees.filter(
+      (e) => e.approval_status === 'approved'
+    );
+    const leaveMap = buildEmployeeApprovedLeaveDateMap(leaveRequests);
+    const onLeaveIds = new Set(
+      approvedStaff
+        .filter((e) => leaveMap.get(e.id)?.has(todayIst))
+        .map((e) => e.id)
+    );
+    const checkedInIds = new Set(
+      records
+        .filter((r) => r.attendance_date === todayIst && r.checkin_at !== null)
+        .map((r) => r.employee_id)
+    );
+    const expectedStaff = approvedStaff.filter((e) => !onLeaveIds.has(e.id));
+    const checkedInCount = expectedStaff.filter((e) =>
+      checkedInIds.has(e.id)
+    ).length;
+    const pendingNames = expectedStaff
+      .filter((e) => !checkedInIds.has(e.id))
+      .slice(0, 6)
+      .map((e) => e.full_name);
+    return {
+      checkedInCount,
+      expectedCount: expectedStaff.length,
+      onLeaveCount: onLeaveIds.size,
+      pendingNames,
+    };
+  }, [employees, leaveRequests, records]);
 
   // Defense-in-depth guard: non-admin sessions can never render Admin Portal tabs
   if (!session.isAdmin) {
@@ -196,9 +258,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       </div>
     );
   }
-
-  const unresolvedAlertsCount = alerts.filter((a) => !a.resolved).length;
-  const pendingDocCount = pendingDocRequests.length;
+  const totalNotificationsCount =
+    pendingDocCount + pendingLeaveRequests.length + unresolvedAlertsCount;
   const pendingStaffCount = employees.filter(
     (e) => e.approval_status === 'pending'
   ).length;
@@ -206,6 +267,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleResolveAlert = async (id: string) => {
     await dataClient.resolveCheatAlert(id);
     await loadAllAdminData();
+  };
+
+  const handleReviewLeaveRequest = async (input: {
+    leaveId: string;
+    decision: 'approved' | 'rejected';
+    reviewNotes?: string;
+  }) => {
+    await dataClient.reviewLeaveRequest(input);
+    await loadAllAdminData();
+    showToast({
+      variant: input.decision === 'approved' ? 'success' : 'info',
+      title:
+        input.decision === 'approved' ? 'Leave Approved' : 'Leave Declined',
+      description:
+        input.decision === 'approved'
+          ? 'Approved Leave updated — calendar updated and staff streak protected.'
+          : 'Leave request declined.',
+    });
+  };
+
+  const handleArchiveToFirebase = async (): Promise<FirebaseArchiveResult> => {
+    const res = await dataClient.triggerFirebaseArchive();
+    const updatedFbStatus = await dataClient
+      .getBackendFirebaseStatus()
+      .catch(() => firebaseStatus);
+    if (updatedFbStatus) setFirebaseStatus(updatedFbStatus);
+    showToast({
+      variant: res.skipped ? 'info' : 'success',
+      title: res.skipped
+        ? 'Firebase Archival Notice'
+        : 'Firebase Cold Archival Completed',
+      description: res.skipped
+        ? res.reason ?? 'Firebase environment variables are not configured yet.'
+        : `Archived ${res.archived.daily_summaries} daily, ${res.archived.monthly_summaries} monthly, ${res.archived.telemetry_events} trace, and ${res.archived.audit_logs} audit docs.`,
+    });
+    return res;
   };
 
   const handleReviewDocClosure = async (input: {
@@ -458,9 +555,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       mobileLabel: 'Overview',
       icon: <LayoutDashboard className="h-4 w-4" />,
       badge:
-        unresolvedAlertsCount + pendingDocCount > 0
-          ? unresolvedAlertsCount + pendingDocCount
-          : undefined,
+        totalNotificationsCount > 0 ? totalNotificationsCount : undefined,
     },
     {
       id: 'register',
@@ -502,30 +597,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <button
                 type="button"
                 data-testid="admin-doc-notifications-btn"
-                aria-label="DOC Requests"
-                onClick={() => {
-                  setActiveTab('overview');
-                  setCalendarDrawerOpen(false);
-                  window.setTimeout(() => {
-                    document
-                      .getElementById('admin-doc-requests-panel')
-                      ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-                  }, 60);
-                }}
+                aria-label="Notifications"
+                onClick={() => setNotificationsOpen(true)}
                 className={`relative inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs ${
-                  pendingDocCount > 0
+                  totalNotificationsCount > 0
                     ? 'border-amber-300 bg-amber-50 text-[#92400E] hover:bg-amber-100'
                     : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
                 }`}
               >
                 <Bell className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">DOC Requests</span>
-                {pendingDocCount > 0 && (
+                <span className="hidden sm:inline">Notifications</span>
+                {totalNotificationsCount > 0 && (
                   <span
                     data-testid="admin-doc-notifications-badge"
                     className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#D97706] px-1 text-[10px] font-bold leading-4 text-white tabular-nums"
                   >
-                    {pendingDocCount}
+                    {totalNotificationsCount}
                   </span>
                 )}
               </button>
@@ -621,6 +708,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               schools={schools}
               holidays={holidays}
               workingDayOverrides={workingDayOverrides}
+              leaveRequests={leaveRequests}
               workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
               canManageCalendar
               onDeclareHoliday={handleAddHoliday}
@@ -641,7 +729,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             records={records}
             alerts={alerts}
             pendingDocRequests={pendingDocRequests}
+            leaveRequests={leaveRequests}
+            adminCheckinProgress={adminCheckinProgress}
             onReviewDocClosure={handleReviewDocClosure}
+            onReviewLeaveRequest={handleReviewLeaveRequest}
             onResolveAlert={handleResolveAlert}
             onRefresh={loadAllAdminData}
             loading={loading}
@@ -676,6 +767,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             telemetryRetentionDays={appConfig.telemetry_retention_days ?? 30}
             holidays={holidays}
             workingDayOverrides={workingDayOverrides}
+            leaveRequests={leaveRequests}
             workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
             onAddHoliday={handleAddHoliday}
             onAddHolidayRange={handleAddHolidayRange}
@@ -684,6 +776,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onDeclareWorkingDay={handleDeclareWorkingDay}
             onRemoveWorkingOverride={handleRemoveWorkingOverride}
             onRunTelemetryRollup={() => handleRunTelemetryRollup()}
+            firebaseStatus={firebaseStatus}
+            onArchiveToFirebase={handleArchiveToFirebase}
             auditLogs={auditLogs}
             adminEmail={session.email}
             onRefresh={loadAllAdminData}
@@ -727,10 +821,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onRunTelemetryRollup={handleRunTelemetryRollup}
         onRunSelfieCleanup={handleRunSelfieCleanup}
         onSendNightlyDigest={handleSendNightlyDigest}
+        firebaseStatus={firebaseStatus}
+        onArchiveToFirebase={handleArchiveToFirebase}
         onAddAdminEmail={handleAddAdminEmail}
         onDeleteAdminEmail={handleDeleteAdminEmail}
         onRefresh={loadAllAdminData}
         loading={loading}
+      />
+
+      <NotificationCenterDrawer
+        isOpen={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        mode="admin"
+        adminCheckinProgress={adminCheckinProgress}
+        employeesById={employeesById}
+        pendingDocRequests={pendingDocRequests}
+        pendingLeaveRequests={pendingLeaveRequests}
+        unresolvedAlerts={unresolvedAlerts}
+        onJumpToDocPanel={() => {
+          setActiveTab('overview');
+          setCalendarDrawerOpen(false);
+          window.setTimeout(() => {
+            document
+              .getElementById('admin-doc-requests-panel')
+              ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+          }, 60);
+        }}
+        onReviewLeave={handleReviewLeaveRequest}
       />
 
       {/* Mobile Concept 1: Fixed Pure-White 5-Tab Bottom Navigation Bar (<640px) */}

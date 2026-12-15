@@ -17,8 +17,10 @@ interface MockScenarioOptions {
   fullName?: string;
   email?: string;
   dpdpConsentAt?: string | null;
+  productTourCompletedAt?: string | null;
   workingDayOverrideToday?: boolean;
   sharedRecordHolder?: { record: Record<string, unknown> | null };
+  sharedLeaveHolder?: { leaves: Array<Record<string, unknown>> };
 }
 
 async function setupMockSessionAndRoutes(
@@ -77,6 +79,10 @@ async function setupMockSessionAndRoutes(
           profile_locked: true,
           dpdp_consent_at: opts.dpdpConsentAt !== undefined ? opts.dpdpConsentAt : null,
           dpdp_consent_version: '2026-12-v1',
+          product_tour_completed_at:
+            opts.productTourCompletedAt !== undefined
+              ? opts.productTourCompletedAt
+              : '2026-12-01T00:00:00Z',
           created_at: '2026-01-01T00:00:00Z',
           updated_at: '2026-01-01T00:00:00Z',
         };
@@ -199,6 +205,64 @@ async function setupMockSessionAndRoutes(
       return json(currentEmployee);
     }
 
+    if (pathname === '/rest/v1/rpc/complete_my_product_tour') {
+      if (currentEmployee) {
+        currentEmployee = {
+          ...currentEmployee,
+          product_tour_completed_at: new Date().toISOString(),
+        };
+      }
+      return json(currentEmployee);
+    }
+
+    if (pathname === '/rest/v1/leave_requests') {
+      return json(opts.sharedLeaveHolder?.leaves ?? []);
+    }
+
+    if (pathname === '/rest/v1/rpc/submit_leave_request') {
+      const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      const row = {
+        id: 'leave-e2e-1',
+        employee_id: 'emp-e2e-1',
+        leave_type: payload.p_leave_type ?? 'casual',
+        start_date: payload.p_start_date ?? todayIst,
+        end_date: payload.p_end_date ?? todayIst,
+        reason: payload.p_reason ?? 'Official Leave',
+        status: 'pending',
+        reviewed_by: null,
+        reviewed_at: null,
+        review_notes: null,
+        created_at: new Date().toISOString(),
+      };
+      if (opts.sharedLeaveHolder) {
+        opts.sharedLeaveHolder.leaves = [row, ...opts.sharedLeaveHolder.leaves];
+      }
+      return json(row);
+    }
+
+    if (pathname === '/rest/v1/rpc/review_leave_request') {
+      const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      const list = opts.sharedLeaveHolder?.leaves ?? [];
+      let updated: Record<string, unknown> | null = null;
+      const next = list.map((l) => {
+        if (l.id === payload.p_leave_id) {
+          updated = {
+            ...l,
+            status: payload.p_decision ?? 'approved',
+            reviewed_by: 'hsg.admin@telangana.gov.in',
+            reviewed_at: new Date().toISOString(),
+            review_notes: payload.p_review_notes ?? null,
+          };
+          return updated;
+        }
+        return l;
+      });
+      if (opts.sharedLeaveHolder) {
+        opts.sharedLeaveHolder.leaves = next;
+      }
+      return json(updated);
+    }
+
     if (pathname === '/rest/v1/schools') {
       return json([schoolRow]);
     }
@@ -207,7 +271,7 @@ async function setupMockSessionAndRoutes(
       if (currentEmployee) {
         return json([currentEmployee]);
       }
-      if (opts.sharedRecordHolder) {
+      if (opts.sharedRecordHolder || opts.sharedLeaveHolder) {
         return json([
           {
             id: 'emp-e2e-1',
@@ -617,6 +681,83 @@ test.describe('HSG Telangana E2E Flows', () => {
     await expect(page.getByTestId(`cal-day-${todayIst}`)).toHaveAttribute(
       'data-status',
       'present_full'
+    );
+  });
+
+  test('6. Guided Product Tour Zero-Storage Sandbox -> Apply Leave -> Admin Notification Center (Checked-In Fraction + Leave Approve) -> On-Leave Calendar', async ({
+    page,
+  }) => {
+    const todayIst = getTodayIstDate();
+    const sharedLeaveHolder: { leaves: Array<Record<string, unknown>> } = {
+      leaves: [],
+    };
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { submittedActions } = await setupMockSessionAndRoutes(page, {
+      role: 'approved_staff',
+      fullName: 'R. Sai',
+      dpdpConsentAt: '2026-12-01T00:00:00Z',
+      productTourCompletedAt: null,
+      sharedLeaveHolder,
+    });
+    await page.goto('/');
+
+    // 1. First-login Guided Tour opens automatically + Step 3 Zero-Storage Practice Selfie never triggers punch upload
+    const tourModal = page.getByTestId('product-tour-modal');
+    await expect(tourModal).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('tour-next-btn').click();
+    await page.getByTestId('tour-simulate-gps-btn').click();
+    await expect(page.getByTestId('tour-gps-sim-result')).toBeVisible();
+    await page.getByTestId('tour-next-btn').click();
+
+    await expect(page.getByTestId('tour-zero-storage-banner')).toBeVisible();
+    await page.getByTestId('tour-capture-sandbox-btn').click();
+    await expect(page.getByTestId('tour-practice-preview-img')).toBeVisible();
+    expect(submittedActions).toHaveLength(0);
+
+    await page.getByTestId('tour-next-btn').click();
+    await page.getByTestId('tour-finish-btn').click();
+    await expect(tourModal).toBeHidden();
+
+    // 2. Staff applies for Casual Leave from the in-app modal
+    await page.getByTestId('staff-apply-leave-btn').click();
+    await expect(page.getByTestId('apply-leave-modal')).toBeVisible();
+    await page
+      .getByTestId('leave-reason-input')
+      .fill('Attending State Scout District Planning Workshop');
+    await page.getByTestId('submit-leave-request-btn').click();
+    await expect(page.getByTestId('apply-leave-modal')).toBeHidden();
+
+    // 3. State HQ Admin opens Notification Center drawer, reviews X/Y Checked-In fraction, approves Leave -> Calendar flips to on_leave
+    await page.setViewportSize({ width: 1366, height: 860 });
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await setupMockSessionAndRoutes(page, {
+      role: 'admin',
+      sharedLeaveHolder,
+    });
+    await page.goto('/');
+
+    await expect(
+      page.getByTestId('admin-doc-notifications-badge')
+    ).toHaveText('1', { timeout: 15_000 });
+    await page.getByTestId('admin-doc-notifications-btn').click();
+
+    const drawer = page.getByTestId('notification-center-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByTestId('admin-checkin-fraction-text')).toHaveText(
+      '0 / 1'
+    );
+    await drawer.getByTestId('approve-leave-leave-e2e-1').click();
+    await expect(drawer.getByTestId('approve-leave-leave-e2e-1')).toHaveCount(
+      0,
+      { timeout: 10_000 }
+    );
+    await drawer.getByTestId('notification-center-close-btn').click();
+
+    await page.getByTestId('admin-calendar-btn').click();
+    await expect(page.getByTestId(`cal-day-${todayIst}`)).toHaveAttribute(
+      'data-status',
+      'on_leave'
     );
   });
 });

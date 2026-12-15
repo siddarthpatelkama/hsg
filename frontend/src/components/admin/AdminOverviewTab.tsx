@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  Calendar,
   Camera,
   CheckCircle2,
   Clock,
@@ -18,6 +19,7 @@ import type {
   AttendanceType,
   CheatAlert,
   Employee,
+  LeaveRequest,
   School,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
@@ -31,10 +33,22 @@ export interface AdminOverviewTabProps {
   records: AttendanceRecord[];
   alerts: CheatAlert[];
   pendingDocRequests?: AttendanceRecord[];
+  leaveRequests?: LeaveRequest[];
+  adminCheckinProgress?: {
+    checkedInCount: number;
+    expectedCount: number;
+    onLeaveCount: number;
+    pendingNames: string[];
+  };
   onReviewDocClosure?: (input: {
     attendanceId: string;
     decision: 'approved' | 'rejected';
     approvedType?: AttendanceType;
+    reviewNotes?: string;
+  }) => Promise<void>;
+  onReviewLeaveRequest?: (input: {
+    leaveId: string;
+    decision: 'approved' | 'rejected';
     reviewNotes?: string;
   }) => Promise<void>;
   onResolveAlert: (id: string) => Promise<void>;
@@ -64,7 +78,10 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
   records,
   alerts,
   pendingDocRequests = [],
+  leaveRequests = [],
+  adminCheckinProgress,
   onReviewDocClosure,
+  onReviewLeaveRequest,
   onResolveAlert,
   onRefresh,
   loading = false,
@@ -73,6 +90,7 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
   const [severityFilter, setSeverityFilter] = useState<'all' | AlertSeverity>('all');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [reviewingDocId, setReviewingDocId] = useState<string | null>(null);
+  const [reviewingLeaveId, setReviewingLeaveId] = useState<string | null>(null);
   const [docReviewNotes, setDocReviewNotes] = useState<Record<string, string>>(
     {}
   );
@@ -81,6 +99,28 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
     Record<string, { url?: string; loading?: boolean; error?: string }>
   >({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const pendingLeaveRequests = useMemo(
+    () => leaveRequests.filter((l) => l.status === 'pending'),
+    [leaveRequests]
+  );
+
+  const handleLeaveDecision = async (
+    leaveId: string,
+    decision: 'approved' | 'rejected'
+  ) => {
+    if (!onReviewLeaveRequest) return;
+    setActionError(null);
+    setReviewingLeaveId(leaveId);
+    try {
+      await onReviewLeaveRequest({ leaveId, decision });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to update leave request.'
+      );
+    } finally {
+      setReviewingLeaveId(null);
+    }
+  };
 
   const todayIst = getIstDateString();
 
@@ -706,6 +746,98 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
           </div>
         )}
       </section>
+
+      {(adminCheckinProgress || pendingLeaveRequests.length > 0) && (
+        <section
+          data-testid="admin-leave-requests-panel"
+          className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+            <div className="flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-[#0B2545]" />
+              <div>
+                <h3 className="text-sm font-bold text-[#0B2545]">
+                  Daily Roll-Call &amp; Staff Leave Requests
+                </h3>
+                {adminCheckinProgress && (
+                  <p className="text-xs text-slate-600">
+                    <strong>
+                      {adminCheckinProgress.checkedInCount}/
+                      {adminCheckinProgress.expectedCount}
+                    </strong>{' '}
+                    active staff checked in today ({adminCheckinProgress.onLeaveCount}{' '}
+                    on approved leave)
+                  </p>
+                )}
+              </div>
+            </div>
+            {pendingLeaveRequests.length > 0 && (
+              <StatusBadge variant="warning">
+                {pendingLeaveRequests.length} Leave Pending
+              </StatusBadge>
+            )}
+          </div>
+
+          {pendingLeaveRequests.length === 0 ? (
+            <p className="pt-3 text-xs text-slate-500">
+              No pending staff leave requests. Approved leave dates automatically protect staff streaks and exempt working-day totals.
+            </p>
+          ) : (
+            <div className="mt-3 divide-y divide-slate-100">
+              {pendingLeaveRequests.map((lr) => {
+                const emp = employeesById[lr.employee_id];
+                const busy = reviewingLeaveId === lr.id;
+                return (
+                  <div
+                    key={lr.id}
+                    data-testid={`overview-leave-item-${lr.id}`}
+                    className="flex flex-col gap-2 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[#0F172A]">
+                        {emp?.full_name ?? 'Staff Member'}{' '}
+                        <span className="font-mono text-[11px] font-normal text-slate-500">
+                          ({emp?.hsg_id ?? '—'})
+                        </span>
+                      </p>
+                      <p className="text-slate-600">
+                        <span className="font-semibold uppercase">
+                          {lr.leave_type.replace('_', ' ')}
+                        </span>{' '}
+                        · {lr.start_date} to {lr.end_date} · {lr.reason}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid={`overview-approve-leave-${lr.id}`}
+                        disabled={busy || !onReviewLeaveRequest}
+                        onClick={() =>
+                          void handleLeaveDecision(lr.id, 'approved')
+                        }
+                        className="rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
+                      >
+                        Approve Leave
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`overview-decline-leave-${lr.id}`}
+                        disabled={busy || !onReviewLeaveRequest}
+                        onClick={() =>
+                          void handleLeaveDecision(lr.id, 'rejected')
+                        }
+                        className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Real-time Security & Cheat Alert Feed */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm">

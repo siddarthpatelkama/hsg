@@ -18,6 +18,7 @@ import {
   type Designation,
   type Employee,
   type Holiday,
+  type LeaveRequest,
   type MonthlyEmployeeSummary,
   type TelemetryEvent,
   type WorkingDayOverride,
@@ -38,6 +39,7 @@ export interface MonthlyReportTabProps {
   records: AttendanceRecord[];
   holidays: Holiday[];
   workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
   telemetryEvents: TelemetryEvent[];
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
@@ -63,6 +65,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
   records,
   holidays,
   workingDayOverrides = [],
+  leaveRequests = [],
   telemetryEvents,
   dailyTelemetrySummaries = [],
   monthlyEmployeeSummaries = [],
@@ -125,6 +128,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
         records,
         holidays,
         workingDayOverrides,
+        leaveRequests,
         telemetryEvents,
         dailyTelemetrySummaries,
         monthlyEmployeeSummaries,
@@ -138,6 +142,7 @@ export const MonthlyReportTab: React.FC<MonthlyReportTabProps> = ({
       records,
       holidays,
       workingDayOverrides,
+      leaveRequests,
       telemetryEvents,
       dailyTelemetrySummaries,
       monthlyEmployeeSummaries,
