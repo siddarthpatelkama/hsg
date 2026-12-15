@@ -24,6 +24,7 @@ import {
 } from '../../components/employee/AttendanceActionCard';
 import { ProfileSetupCard } from '../../components/employee/ProfileSetupCard';
 import { EmployeeStandingCard } from '../../components/employee/EmployeeStandingCard';
+import { RequestDocModal } from '../../components/employee/RequestDocModal';
 import {
   StaffHistoryPanel,
   type StaffHistoryMode,
@@ -142,6 +143,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     null
   );
   const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
+  const [docModalRecord, setDocModalRecord] =
+    useState<AttendanceRecord | null>(null);
+  const [docSubmitting, setDocSubmitting] = useState<boolean>(false);
+  const [docError, setDocError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
@@ -289,6 +294,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   );
   const hasCheckedInToday = Boolean(todayRecord?.checkin_at);
   const hasCheckedOutToday = Boolean(todayRecord?.checkout_at);
+  const hasCompletedToday = Boolean(
+    todayRecord?.checkin_at &&
+      (todayRecord?.checkout_at || todayRecord?.doc_closure_status === 'approved')
+  );
   const todayHolidayStatus = getTodayHolidayLockStatus(
     getIstDateString(),
     holidays,
@@ -330,6 +339,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       );
       return;
     }
+    setCalendarOpen(false);
     setActiveAction('checkin');
   };
 
@@ -916,6 +926,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       holidays={holidays}
                       workingDayOverrides={workingDayOverrides}
                       workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+                      onRequestDocClosure={(rec) => {
+                        setDocError(null);
+                        setDocModalRecord(rec);
+                      }}
                       onClose={() => setCalendarOpen(false)}
                     />
                   </div>
@@ -926,7 +940,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                   ref={actionSectionRef}
                   data-testid="todays-attendance-box"
                 >
-                  {hasCheckedInToday && hasCheckedOutToday && todayRecord ? (
+                  {hasCompletedToday && todayRecord ? (
                     <OfficialPunchReceiptCard
                       employee={employee}
                       todayRecord={todayRecord}
@@ -953,7 +967,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                           {isHolidayLocked
                             ? 'Holiday Closed'
                             : hasCheckedInToday
-                              ? 'Check-Out Pending'
+                              ? todayRecord?.doc_closure_status === 'pending'
+                                ? 'Pending Check-Out · DOC Requested'
+                                : 'Pending Check-Out'
                               : 'Pending'}
                         </StatusBadge>
                       </div>
@@ -977,20 +993,56 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                                 : 'Half Day'}
                               )
                             </p>
-                            <p className="text-[11px] text-amber-700">
-                              Check-Out is still pending for today ({todayIso}).
+                            <p className="text-[11px] font-medium text-[#B45309]">
+                              Calendar status is{' '}
+                              <span className="font-bold">Pending Check-Out</span>{' '}
+                              (not Full Day) until you complete Check-Out or State HQ Admin approves a DOC closure request.
                             </p>
+                            {todayRecord.doc_closure_status === 'pending' && (
+                              <p
+                                data-testid="todays-doc-pending-note"
+                                className="text-[11px] font-semibold text-[#92400E]"
+                              >
+                                Request DOC submitted · Awaiting State HQ Admin review.
+                              </p>
+                            )}
+                            {todayRecord.doc_closure_status === 'rejected' && (
+                              <p className="text-[11px] font-semibold text-rose-700">
+                                Previous Request DOC was rejected
+                                {todayRecord.doc_review_notes
+                                  ? `: ${todayRecord.doc_review_notes}`
+                                  : '.'}
+                              </p>
+                            )}
                           </div>
-                          {activeAction !== 'checkout' && (
-                            <button
-                              type="button"
-                              onClick={handlePressCheckout}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#133560]"
-                            >
-                              <LogOut className="h-3.5 w-3.5" />
-                              Complete Check-Out
-                            </button>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            {todayRecord.doc_closure_status !== 'pending' && (
+                              <button
+                                type="button"
+                                data-testid="todays-request-doc-btn"
+                                onClick={() => {
+                                  setDocError(null);
+                                  setDocModalRecord(todayRecord);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-semibold text-[#92400E] hover:bg-amber-100"
+                              >
+                                <ClipboardList className="h-3.5 w-3.5" />
+                                {todayRecord.doc_closure_status === 'rejected'
+                                  ? 'Request DOC Again'
+                                  : 'Request DOC'}
+                              </button>
+                            )}
+                            {activeAction !== 'checkout' && (
+                              <button
+                                type="button"
+                                onClick={handlePressCheckout}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#133560]"
+                              >
+                                <LogOut className="h-3.5 w-3.5" />
+                                Complete Check-Out
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ) : (
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1127,6 +1179,64 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
             </button>
           </div>
         </nav>
+      )}
+      {docModalRecord && (
+        <RequestDocModal
+          record={docModalRecord}
+          schoolName={
+            schools.find((s) => s.id === docModalRecord.school_id)?.name ??
+            docModalRecord.school_id
+          }
+          submitting={docSubmitting}
+          error={docError}
+          onClose={() => {
+            if (!docSubmitting) {
+              setDocModalRecord(null);
+              setDocError(null);
+            }
+          }}
+          onSubmit={async ({ attendanceId, reason, requestedType }) => {
+            setDocSubmitting(true);
+            setDocError(null);
+            try {
+              const res = await dataClient.requestDocCheckoutClosure({
+                attendanceId,
+                reason,
+                requestedType,
+              });
+              if (!res.success) {
+                setDocError(res.error ?? 'Unable to submit Request DOC.');
+                return;
+              }
+              if (res.record) {
+                if (todayRecord?.id === res.record.id) {
+                  setTodayRecord(res.record);
+                }
+                setHistoryRecords((prev) =>
+                  prev.map((item) =>
+                    item.id === res.record!.id ? res.record! : item
+                  )
+                );
+              }
+              setDocModalRecord(null);
+              showToast({
+                variant: 'success',
+                title: 'Request DOC Submitted',
+                description:
+                  'Your pending check-out closure request was sent to State HQ Admin for verification.',
+              });
+              await loadPortalData();
+            } catch (err) {
+              setDocError(
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to submit Request DOC.'
+              );
+            } finally {
+              setDocSubmitting(false);
+            }
+          }}
+        />
       )}
     </div>
   );

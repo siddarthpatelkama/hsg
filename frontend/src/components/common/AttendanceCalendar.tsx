@@ -72,6 +72,7 @@ export interface AttendanceCalendarProps {
     reason: string;
   }) => Promise<void>;
   onRemoveWorkingOverride?: (id: string) => Promise<void>;
+  onRequestDocClosure?: (record: AttendanceRecord) => void;
   onClose?: () => void;
 }
 
@@ -106,6 +107,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   onRemoveHoliday,
   onDeclareWorkingDay,
   onRemoveWorkingOverride,
+  onRequestDocClosure,
   onClose,
 }) => {
   const todayIst = getIstDateString();
@@ -398,6 +400,9 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       case 'all_partial':
         // Distinct lighter soft green for Half Day / partial team attendance
         return `border-emerald-300 bg-emerald-50 text-[#059669] hover:bg-emerald-100/75 ${ring}`;
+      case 'pending_checkout':
+        // Warm amber for Check-In without Check-Out (not yet Full Day)
+        return `border-amber-400 bg-amber-50 text-[#B45309] hover:bg-amber-100/80 ${ring}`;
       case 'absent':
       case 'all_absent':
         return `border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100/70 ${ring}`;
@@ -415,6 +420,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   const summaryStats = useMemo(() => {
     let full = 0;
     let half = 0;
+    let pendingCheckout = 0;
     let absent = 0;
     let holidaysCount = 0;
     let overridesCount = 0;
@@ -433,11 +439,17 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         if (!team || team.teamStatus === 'upcoming') return;
         const pCount =
           team.presentFullEmployees.length + team.presentHalfEmployees.length;
-        if (pCount > 0) full += 1;
-        else absent += 1;
+        if (team.pendingCheckoutEmployees.length > 0 && pCount === 0) {
+          pendingCheckout += 1;
+        } else if (pCount > 0) {
+          full += 1;
+        } else {
+          absent += 1;
+        }
       } else if (effectiveInspectMode === 'single') {
         if (c.status === 'present_full') full += 1;
         else if (c.status === 'present_half') half += 1;
+        else if (c.status === 'pending_checkout') pendingCheckout += 1;
         else if (c.status === 'absent') absent += 1;
       }
     });
@@ -446,6 +458,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       present: full + half,
       full,
       half,
+      pendingCheckout,
       absent,
       holidaysCount,
       overridesCount,
@@ -492,8 +505,8 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
               {effectiveInspectMode === 'none'
                 ? `Working Days: ${summaryStats.workingScheduledCount} · Overrides: ${summaryStats.overridesCount} · Holidays/Sundays: ${summaryStats.holidaysCount}`
                 : effectiveInspectMode === 'all'
-                  ? `Active Team Days: ${summaryStats.present} · Full-Absent Days: ${summaryStats.absent} · Holidays/Sundays: ${summaryStats.holidaysCount}`
-                  : `Full: ${summaryStats.full} · Half: ${summaryStats.half} · Absent: ${summaryStats.absent} · Holidays/Sundays: ${summaryStats.holidaysCount}`}
+                  ? `Active Team Days: ${summaryStats.present}${summaryStats.pendingCheckout > 0 ? ` · Pending Out Only: ${summaryStats.pendingCheckout}` : ''} · Full-Absent Days: ${summaryStats.absent} · Holidays/Sundays: ${summaryStats.holidaysCount}`
+                  : `Full: ${summaryStats.full} · Half: ${summaryStats.half}${summaryStats.pendingCheckout > 0 ? ` · Pending Check-Out: ${summaryStats.pendingCheckout}` : ''} · Absent: ${summaryStats.absent} · Holidays/Sundays: ${summaryStats.holidaysCount}`}
             </p>
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               <span
@@ -729,6 +742,18 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                   </span>
                   <span className="text-slate-600">Present</span>
                 </div>
+                {summaryStats.pendingCheckout > 0 && (
+                  <div
+                    data-testid="calendar-summary-pending-checkout"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs"
+                  >
+                    <Clock className="h-3.5 w-3.5 text-[#B45309]" />
+                    <span className="font-bold tabular-nums text-[#92400E]">
+                      {summaryStats.pendingCheckout}
+                    </span>
+                    <span className="text-[#92400E]">Pending Out</span>
+                  </div>
+                )}
                 <div
                   data-testid="calendar-summary-absent"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs"
@@ -801,6 +826,10 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                 Present · Half Day (Lighter Green)
               </span>
               <span className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded border border-amber-400 bg-amber-50" />
+                Pending Check-Out
+              </span>
+              <span className="inline-flex items-center gap-1.5">
                 <span className="h-3 w-3 rounded border border-rose-400 bg-rose-100" />
                 Absent
               </span>
@@ -864,6 +893,11 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                   type="button"
                   data-testid={`cal-day-${cell.isoDate}`}
                   data-status={visualState}
+                  title={
+                    visualState === 'pending_checkout'
+                      ? 'Pending Check-Out (Check-In recorded without Check-Out)'
+                      : undefined
+                  }
                   onClick={() => setSelectedIsoDate(cell.isoDate)}
                   className={`flex h-12 flex-col items-center justify-center rounded-lg border text-xs font-bold transition sm:h-14 ${tileClassesForState(
                     visualState,
@@ -884,6 +918,13 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                   {!isGrayHoliday && visualState === 'present_half' && (
                     <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide">
                       Half
+                    </span>
+                  )}
+                  {!isGrayHoliday && visualState === 'pending_checkout' && (
+                    <span className="mt-0.5 text-[9px] font-bold uppercase tracking-tight">
+                      {cell.record?.doc_closure_status === 'pending'
+                        ? 'DOC Req'
+                        : 'Pending'}
                     </span>
                   )}
                   {!isGrayHoliday && visualState === 'absent' && (
@@ -929,15 +970,47 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   {effectiveInspectMode === 'single' &&
                     selectedCell.status === 'present_full' && (
-                      <StatusBadge variant="success">
-                        Present · Full Day
-                      </StatusBadge>
+                      <>
+                        <StatusBadge variant="success">
+                          Present · Full Day
+                        </StatusBadge>
+                        {selectedCell.record?.doc_closure_status ===
+                          'approved' && (
+                          <StatusBadge variant="info">DOC Approved</StatusBadge>
+                        )}
+                      </>
                     )}
                   {effectiveInspectMode === 'single' &&
                     selectedCell.status === 'present_half' && (
-                      <StatusBadge variant="success">
-                        Present · Half Day
-                      </StatusBadge>
+                      <>
+                        <StatusBadge variant="success">
+                          Present · Half Day
+                        </StatusBadge>
+                        {selectedCell.record?.doc_closure_status ===
+                          'approved' && (
+                          <StatusBadge variant="info">DOC Approved</StatusBadge>
+                        )}
+                      </>
+                    )}
+                  {effectiveInspectMode === 'single' &&
+                    selectedCell.status === 'pending_checkout' && (
+                      <>
+                        <StatusBadge variant="warning">
+                          Pending Check-Out
+                        </StatusBadge>
+                        {selectedCell.record?.doc_closure_status ===
+                          'pending' && (
+                          <StatusBadge variant="warning">
+                            Request DOC Pending
+                          </StatusBadge>
+                        )}
+                        {selectedCell.record?.doc_closure_status ===
+                          'rejected' && (
+                          <StatusBadge variant="danger">
+                            DOC Rejected
+                          </StatusBadge>
+                        )}
+                      </>
                     )}
                   {effectiveInspectMode === 'single' &&
                     selectedCell.status === 'absent' && (
@@ -977,7 +1050,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
             selectedCell.status !== 'holiday' &&
             selectedCell.status !== 'sunday' &&
             selectedCell.isoDate <= todayIst ? (
-              <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-[#E2E8F0] bg-white p-3 text-xs sm:grid-cols-3">
+              <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-[#E2E8F0] bg-white p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <span className="text-[11px] font-bold text-[#14532D]">
                     Full Day (
@@ -1009,6 +1082,21 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                   </p>
                 </div>
                 <div>
+                  <span className="text-[11px] font-bold text-[#B45309]">
+                    Pending Out (
+                    {allStaffDayMap[selectedCell.isoDate].pendingCheckoutEmployees.length}
+                    )
+                  </span>
+                  <p className="mt-1 text-slate-700">
+                    {allStaffDayMap[selectedCell.isoDate].pendingCheckoutEmployees
+                      .length === 0
+                      ? 'None'
+                      : allStaffDayMap[selectedCell.isoDate].pendingCheckoutEmployees
+                          .map((e) => e.full_name)
+                          .join(', ')}
+                  </p>
+                </div>
+                <div>
                   <span className="text-[11px] font-bold text-rose-700">
                     Absent (
                     {allStaffDayMap[selectedCell.isoDate].absentEmployees.length}
@@ -1027,34 +1115,83 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
             ) : effectiveInspectMode === 'single' &&
               selectedCell.record &&
               selectedCell.record.checkin_at ? (
-              <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-[#E2E8F0] bg-white p-3 text-xs sm:grid-cols-3">
-                <div>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
-                    <MapPin className="h-3 w-3" /> School / HQ
-                  </span>
-                  <p className="mt-0.5 font-semibold text-[#0F172A]">
-                    {schoolsById[selectedCell.record.school_id]?.name ??
-                      selectedCell.record.school_id}
-                  </p>
+              <div className="mt-3 space-y-2.5">
+                <div className="grid grid-cols-1 gap-2 rounded-lg border border-[#E2E8F0] bg-white p-3 text-xs sm:grid-cols-3">
+                  <div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                      <MapPin className="h-3 w-3" /> School / HQ
+                    </span>
+                    <p className="mt-0.5 font-semibold text-[#0F172A]">
+                      {schoolsById[selectedCell.record.school_id]?.name ??
+                        selectedCell.record.school_id}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                      <Clock className="h-3 w-3" /> Check-In (IST)
+                    </span>
+                    <p className="mt-0.5 font-semibold tabular-nums text-[#0F172A]">
+                      {formatIstDateTime(selectedCell.record.checkin_at)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                      <Clock className="h-3 w-3" /> Check-Out (IST)
+                    </span>
+                    <p className="mt-0.5 font-semibold tabular-nums text-[#0F172A]">
+                      {selectedCell.record.checkout_at
+                        ? formatIstDateTime(selectedCell.record.checkout_at)
+                        : selectedCell.record.doc_closure_status === 'approved'
+                          ? 'Closed via DOC Approval'
+                          : 'Pending check-out'}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
-                    <Clock className="h-3 w-3" /> Check-In (IST)
-                  </span>
-                  <p className="mt-0.5 font-semibold tabular-nums text-[#0F172A]">
-                    {formatIstDateTime(selectedCell.record.checkin_at)}
-                  </p>
-                </div>
-                <div>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
-                    <Clock className="h-3 w-3" /> Check-Out (IST)
-                  </span>
-                  <p className="mt-0.5 font-semibold tabular-nums text-[#0F172A]">
-                    {selectedCell.record.checkout_at
-                      ? formatIstDateTime(selectedCell.record.checkout_at)
-                      : 'Not checked out'}
-                  </p>
-                </div>
+
+                {selectedCell.status === 'pending_checkout' && (
+                  <div
+                    data-testid="calendar-pending-checkout-notice"
+                    className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-[#92400E] sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-[#92400E]">
+                        Check-In recorded without Check-Out — not counted as Full Day until Check-Out or Admin DOC Approval.
+                      </p>
+                      {selectedCell.record.doc_closure_status === 'pending' && (
+                        <p className="text-[11px] text-[#B45309]">
+                          Request DOC submitted
+                          {selectedCell.record.doc_request_reason
+                            ? `: “${selectedCell.record.doc_request_reason}”`
+                            : '.'}{' '}
+                          Awaiting State HQ Admin approval.
+                        </p>
+                      )}
+                      {selectedCell.record.doc_closure_status === 'rejected' && (
+                        <p className="text-[11px] text-rose-700">
+                          Previous DOC Request was not approved
+                          {selectedCell.record.doc_review_notes
+                            ? ` (${selectedCell.record.doc_review_notes})`
+                            : ''}
+                          . You may submit Check-Out on campus or request DOC again.
+                        </p>
+                      )}
+                    </div>
+
+                    {onRequestDocClosure &&
+                      selectedCell.record.doc_closure_status !== 'pending' && (
+                        <button
+                          type="button"
+                          data-testid="calendar-request-doc-btn"
+                          onClick={() => onRequestDocClosure(selectedCell.record!)}
+                          className="shrink-0 rounded-lg border border-[#0B2545] bg-[#0B2545] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#133560]"
+                        >
+                          {selectedCell.record.doc_closure_status === 'rejected'
+                            ? 'Request DOC Again'
+                            : 'Request DOC'}
+                        </button>
+                      )}
+                  </div>
+                )}
               </div>
             ) : (
               <p className="mt-2 text-xs text-slate-600">

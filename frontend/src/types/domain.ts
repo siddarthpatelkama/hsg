@@ -87,6 +87,8 @@ export interface School {
   created_at: string;
 }
 
+export type DocClosureStatus = 'pending' | 'approved' | 'rejected';
+
 export interface AttendanceRecord {
   id: string;
   employee_id: string;
@@ -107,6 +109,13 @@ export interface AttendanceRecord {
   checkout_distance_m: number | null;
   checkout_photo_path: string | null;
   checkout_geofence_status: GeofenceStatus | null;
+  doc_closure_status?: DocClosureStatus | null;
+  doc_request_reason?: string | null;
+  doc_requested_attendance_type?: AttendanceType | null;
+  doc_requested_at?: string | null;
+  doc_reviewed_by?: string | null;
+  doc_reviewed_at?: string | null;
+  doc_review_notes?: string | null;
   risk_score: number;
   flags: Record<string, unknown>;
 }
@@ -184,7 +193,9 @@ export type AuditActionType =
   | 'admin_email_added'
   | 'admin_email_removed'
   | 'selfie_cleanup_run'
-  | 'telemetry_rollup_run';
+  | 'telemetry_rollup_run'
+  | 'doc_closure_approved'
+  | 'doc_closure_rejected';
 
 export interface AdminAuditLog {
   id: string;
@@ -225,10 +236,17 @@ export interface MonthlyStaffSummary {
   days_worked: number;
   full_days: number;
   half_days: number;
+  pending_checkout_days?: number;
   missing_checkins_count: number;
   missing_dates: string[];
   geofence_violations_count: number;
   total_app_opens: number;
+}
+
+export interface DocClosureRpcResult {
+  success: boolean;
+  record: AttendanceRecord | null;
+  error?: string | null;
 }
 
 export interface StreakMetrics {

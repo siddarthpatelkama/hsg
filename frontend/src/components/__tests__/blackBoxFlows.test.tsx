@@ -228,6 +228,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     vi.spyOn(dataClient, 'recordTelemetry').mockResolvedValue(undefined);
     vi.spyOn(dataClient, 'getMyAttendanceStanding').mockResolvedValue(null);
     vi.spyOn(dataClient, 'listAdminAuditLogs').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listPendingDocClosureRequests').mockResolvedValue([]);
     vi.spyOn(dataClient, 'createCheatAlert').mockResolvedValue({
       id: 'alert-1',
       employee_id: 'emp-1',
@@ -2052,5 +2053,184 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     const auditPanel = await screen.findByTestId('immutable-audit-log-panel');
     expect(auditPanel.textContent).toContain('Approved R. Sai');
     expect(within(auditPanel).getByTestId('export-audit-csv-btn')).toBeTruthy();
+  });
+
+  it('Pending Check-Out & Request DOC Flow: shows Pending Check-Out on Calendar, submits Request DOC, Admin Notification approves Full Day, Calendar flips green', async () => {
+    const todayIst = getIstDateString();
+    const checkinOnlyRec: AttendanceRecord = {
+      id: 'att-pending-doc-1',
+      employee_id: EMPLOYEE_PROFILE.id,
+      school_id: 'sch-hq',
+      attendance_date: todayIst,
+      attendance_type: 'full_day',
+      checkin_at: `${todayIst}T04:00:00.000Z`,
+      checkin_lat: 17.40365,
+      checkin_lng: 78.51445,
+      checkin_accuracy: 12,
+      checkin_distance_m: 8,
+      checkin_photo_path: 'uid-staff-1/today/checkin.jpg',
+      checkin_geofence_status: 'inside',
+      checkout_at: null,
+      checkout_lat: null,
+      checkout_lng: null,
+      checkout_accuracy: null,
+      checkout_distance_m: null,
+      checkout_photo_path: null,
+      checkout_geofence_status: null,
+      doc_closure_status: null,
+      risk_score: 0,
+      flags: {},
+    };
+
+    let currentRec: AttendanceRecord = { ...checkinOnlyRec };
+
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockImplementation(
+      async () => currentRec
+    );
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockImplementation(
+      async () => [currentRec]
+    );
+    const reqDocSpy = vi
+      .spyOn(dataClient, 'requestDocCheckoutClosure')
+      .mockImplementation(async ({ reason, requestedType }) => {
+        currentRec = {
+          ...currentRec,
+          doc_closure_status: 'pending',
+          doc_request_reason: reason,
+          doc_requested_attendance_type: requestedType ?? 'full_day',
+          doc_requested_at: `${todayIst}T13:10:00.000Z`,
+        };
+        return { success: true, record: currentRec, error: null };
+      });
+
+    // 1. Scoutmaster opens portal with check-in only -> sees Pending Check-Out & Calendar amber tile
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(EmployeePortal, {
+          session: STAFF_SESSION,
+          employee: EMPLOYEE_PROFILE,
+          appConfig: APP_CONFIG,
+          onRefreshProfile: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const todayBox = await screen.findByTestId('todays-attendance-box');
+    expect(within(todayBox).getAllByText(/Pending Check-Out/i).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByTestId('staff-calendar-btn'));
+    const staffCal = await screen.findByTestId('attendance-calendar-panel');
+    const pendingTile = within(staffCal).getByTestId(`cal-day-${todayIst}`);
+    expect(pendingTile.getAttribute('data-status')).toBe('pending_checkout');
+    expect(pendingTile.className).toContain('bg-amber-50');
+    expect(
+      within(staffCal).getByTestId('calendar-summary-pending-checkout').textContent
+    ).toContain('1');
+
+    // Submit Request DOC right from Calendar Day Detail
+    fireEvent.click(within(staffCal).getByTestId('calendar-request-doc-btn'));
+    const docModal = await screen.findByTestId('request-doc-modal');
+    fireEvent.change(within(docModal).getByTestId('doc-closure-reason-input'), {
+      target: { value: 'Camp duty extended late with no battery at exit' },
+    });
+    fireEvent.click(within(docModal).getByTestId('submit-doc-closure-btn'));
+
+    await waitFor(() => {
+      expect(reqDocSpy).toHaveBeenCalledWith({
+        attendanceId: checkinOnlyRec.id,
+        reason: 'Camp duty extended late with no battery at exit',
+        requestedType: 'full_day',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('request-doc-modal')).toBeNull();
+    });
+    cleanup();
+
+    // 2. State HQ Admin opens portal -> Notification bell shows 1, approves Full Day -> Calendar becomes green
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockImplementation(
+      async () => [currentRec]
+    );
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([
+      {
+        id: 'adm-1',
+        email: ADMIN_SESSION.email,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+    vi.spyOn(dataClient, 'listPendingDocClosureRequests').mockImplementation(
+      async () =>
+        currentRec.doc_closure_status === 'pending' ? [currentRec] : []
+    );
+    const reviewDocSpy = vi
+      .spyOn(dataClient, 'reviewDocCheckoutClosure')
+      .mockImplementation(async ({ decision, approvedType, reviewNotes }) => {
+        currentRec = {
+          ...currentRec,
+          doc_closure_status: decision,
+          attendance_type: approvedType ?? currentRec.attendance_type,
+          doc_reviewed_by: ADMIN_SESSION.email,
+          doc_reviewed_at: `${todayIst}T14:00:00.000Z`,
+          doc_review_notes: reviewNotes ?? '',
+        };
+        return { success: true, record: currentRec, error: null };
+      });
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(AdminPortal, {
+          session: ADMIN_SESSION,
+          appConfig: APP_CONFIG,
+          onRefreshConfig: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const notifBadge = await screen.findByTestId('admin-doc-notifications-badge');
+    expect(notifBadge.textContent?.trim()).toBe('1');
+
+    const docPanel = await screen.findByTestId('admin-doc-requests-panel');
+    expect(docPanel.textContent).toContain('Arjun Rao');
+    expect(docPanel.textContent).toContain(
+      'Camp duty extended late with no battery at exit'
+    );
+
+    fireEvent.click(
+      within(docPanel).getByTestId(`doc-approve-full-${checkinOnlyRec.id}`)
+    );
+
+    await waitFor(() => {
+      expect(reviewDocSpy).toHaveBeenCalledWith({
+        attendanceId: checkinOnlyRec.id,
+        decision: 'approved',
+        approvedType: 'full_day',
+        reviewNotes: '',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-doc-notifications-badge')).toBeNull();
+    });
+
+    fireEvent.click(screen.getByTestId('admin-calendar-btn'));
+    const adminCal = await screen.findByTestId('attendance-calendar-panel');
+    const approvedTile = within(adminCal).getByTestId(`cal-day-${todayIst}`);
+    expect(approvedTile.getAttribute('data-status')).toBe('present_full');
+    expect(approvedTile.className).toContain('#BBF7D0');
+    expect(within(adminCal).getByText('DOC Approved')).toBeTruthy();
   });
 });

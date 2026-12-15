@@ -104,8 +104,17 @@ interface RawAttendanceRecord {
   attendance_date: string;
   attendance_type: string;
   checkin_at: string | null;
+  checkout_at?: string | null;
+  doc_closure_status?: string | null;
   checkin_geofence_status: string | null;
   checkout_geofence_status: string | null;
+}
+
+function isCompletedRecord(rec: RawAttendanceRecord): boolean {
+  return (
+    rec.checkin_at !== null &&
+    (Boolean(rec.checkout_at) || rec.doc_closure_status === 'approved')
+  );
 }
 
 interface RawHoliday {
@@ -428,7 +437,7 @@ export function createSupabaseAdminClient(
         'employees?select=id,full_name,hsg_id,email,designation,approval_status&approval_status=eq.approved&order=full_name.asc'
       ),
       restGet<RawAttendanceRecord[]>(
-        `attendance_records?select=employee_id,attendance_date,attendance_type,checkin_at,checkin_geofence_status,checkout_geofence_status&attendance_date=gte.${start}&attendance_date=lte.${end}`
+        `attendance_records?select=employee_id,attendance_date,attendance_type,checkin_at,checkout_at,doc_closure_status,checkin_geofence_status,checkout_geofence_status&attendance_date=gte.${start}&attendance_date=lte.${end}`
       ),
       restGet<RawHoliday[]>(
         `holidays?select=holiday_date&holiday_date=gte.${start}&holiday_date=lte.${end}`
@@ -460,8 +469,8 @@ export function createSupabaseAdminClient(
 
     const rows: MonthlyAdminEmployeeRow[] = employees.map((emp) => {
       const empRecords = records.filter((r) => r.employee_id === emp.id);
-      const checkedIn = empRecords.filter((r) => r.checkin_at !== null);
-      const workedDates = new Set(checkedIn.map((r) => r.attendance_date));
+      const completed = empRecords.filter(isCompletedRecord);
+      const workedDates = new Set(completed.map((r) => r.attendance_date));
       const missingDates = workingDays.filter((d) => !workedDates.has(d));
 
       const exceptionCount = empRecords.filter(
@@ -519,9 +528,9 @@ export function createSupabaseAdminClient(
         designation: emp.designation,
         working_days_in_scope: workingDays.length,
         days_worked: workedDates.size,
-        full_days: checkedIn.filter((r) => r.attendance_type === 'full_day')
+        full_days: completed.filter((r) => r.attendance_type === 'full_day')
           .length,
-        half_days: checkedIn.filter((r) => r.attendance_type === 'half_day')
+        half_days: completed.filter((r) => r.attendance_type === 'half_day')
           .length,
         missing_checkins_count: missingDates.length,
         missing_dates: missingDates,
@@ -664,7 +673,7 @@ export function createSupabaseAdminClient(
         'employees?select=id,full_name,hsg_id,email,designation,approval_status&approval_status=eq.approved&order=full_name.asc'
       ),
       restGet<RawAttendanceRecord[]>(
-        `attendance_records?select=employee_id,attendance_date,attendance_type,checkin_at,checkin_geofence_status,checkout_geofence_status&attendance_date=eq.${todayIst}`
+        `attendance_records?select=employee_id,attendance_date,attendance_type,checkin_at,checkout_at,doc_closure_status,checkin_geofence_status,checkout_geofence_status&attendance_date=eq.${todayIst}`
       ),
       restGet<Array<{ name: string }>>(
         `holidays?select=name&holiday_date=eq.${todayIst}`
@@ -703,14 +712,15 @@ export function createSupabaseAdminClient(
       ])
     );
 
+    const completedRecords = todayRecords.filter(isCompletedRecord);
     const checkedInIds = new Set(
-      todayRecords.filter((r) => r.checkin_at).map((r) => r.employee_id)
+      completedRecords.map((r) => r.employee_id)
     );
-    const presentFull = todayRecords.filter(
-      (r) => r.checkin_at && r.attendance_type === 'full_day'
+    const presentFull = completedRecords.filter(
+      (r) => r.attendance_type === 'full_day'
     ).length;
-    const presentHalf = todayRecords.filter(
-      (r) => r.checkin_at && r.attendance_type === 'half_day'
+    const presentHalf = completedRecords.filter(
+      (r) => r.attendance_type === 'half_day'
     ).length;
     const absentEmployees = employees.filter((e) => !checkedInIds.has(e.id));
 

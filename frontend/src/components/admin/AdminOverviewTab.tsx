@@ -1,20 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  Camera,
   CheckCircle2,
   Clock,
+  FileCheck2,
   MapPinOff,
   RefreshCw,
   ShieldAlert,
   Users,
+  XCircle,
 } from 'lucide-react';
 import type {
   AlertSeverity,
   AttendanceRecord,
+  AttendanceType,
   CheatAlert,
   Employee,
   School,
 } from '../../types/domain';
+import { dataClient } from '../../services/dataClient';
 import { formatIstDateTime, getIstDateString } from '../../services/monthlyReport';
 import { KpiRowSkeleton, TableRowsSkeleton } from '../common/SkeletonLoaders';
 import { StatusBadge } from '../common/StatusBadge';
@@ -24,6 +30,13 @@ export interface AdminOverviewTabProps {
   schools: School[];
   records: AttendanceRecord[];
   alerts: CheatAlert[];
+  pendingDocRequests?: AttendanceRecord[];
+  onReviewDocClosure?: (input: {
+    attendanceId: string;
+    decision: 'approved' | 'rejected';
+    approvedType?: AttendanceType;
+    reviewNotes?: string;
+  }) => Promise<void>;
   onResolveAlert: (id: string) => Promise<void>;
   onRefresh: () => Promise<void>;
   loading?: boolean;
@@ -50,6 +63,8 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
   schools,
   records,
   alerts,
+  pendingDocRequests = [],
+  onReviewDocClosure,
   onResolveAlert,
   onRefresh,
   loading = false,
@@ -57,6 +72,14 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
   const [showResolved, setShowResolved] = useState(false);
   const [severityFilter, setSeverityFilter] = useState<'all' | AlertSeverity>('all');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [reviewingDocId, setReviewingDocId] = useState<string | null>(null);
+  const [docReviewNotes, setDocReviewNotes] = useState<Record<string, string>>(
+    {}
+  );
+  const [docActionError, setDocActionError] = useState<string | null>(null);
+  const [selfiePreviews, setSelfiePreviews] = useState<
+    Record<string, { url?: string; loading?: boolean; error?: string }>
+  >({});
   const [actionError, setActionError] = useState<string | null>(null);
 
   const todayIst = getIstDateString();
@@ -81,13 +104,23 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
 
     const todayRecords = records.filter((r) => r.attendance_date === todayIst);
     const checkedInToday = todayRecords.filter((r) => r.checkin_at !== null).length;
-    const checkedOutToday = todayRecords.filter((r) => r.checkout_at !== null).length;
+    const checkedOutToday = todayRecords.filter(
+      (r) =>
+        r.checkin_at !== null &&
+        (r.checkout_at !== null || r.doc_closure_status === 'approved')
+    ).length;
 
     const fullDayToday = todayRecords.filter(
-      (r) => r.checkin_at !== null && r.attendance_type === 'full_day'
+      (r) =>
+        r.checkin_at !== null &&
+        (r.checkout_at !== null || r.doc_closure_status === 'approved') &&
+        r.attendance_type === 'full_day'
     ).length;
     const halfDayToday = todayRecords.filter(
-      (r) => r.checkin_at !== null && r.attendance_type === 'half_day'
+      (r) =>
+        r.checkin_at !== null &&
+        (r.checkout_at !== null || r.doc_closure_status === 'approved') &&
+        r.attendance_type === 'half_day'
     ).length;
 
     const outsideExceptionsToday = todayRecords.filter(
@@ -139,6 +172,61 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
       );
     } finally {
       setResolvingId(null);
+    }
+  };
+
+  const handleLoadCheckinSelfie = async (rec: AttendanceRecord) => {
+    if (!rec.checkin_photo_path) {
+      setSelfiePreviews((prev) => ({
+        ...prev,
+        [rec.id]: { error: 'No Check-In photo path recorded.' },
+      }));
+      return;
+    }
+    setSelfiePreviews((prev) => ({
+      ...prev,
+      [rec.id]: { loading: true },
+    }));
+    try {
+      const signed = await dataClient.getSelfieSignedUrl(rec.checkin_photo_path);
+      setSelfiePreviews((prev) => ({
+        ...prev,
+        [rec.id]: { url: signed },
+      }));
+    } catch (err) {
+      setSelfiePreviews((prev) => ({
+        ...prev,
+        [rec.id]: {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed to load Check-In selfie.',
+        },
+      }));
+    }
+  };
+
+  const handleDocReview = async (
+    rec: AttendanceRecord,
+    decision: 'approved' | 'rejected',
+    approvedType?: AttendanceType
+  ) => {
+    if (!onReviewDocClosure) return;
+    setDocActionError(null);
+    setReviewingDocId(rec.id);
+    try {
+      await onReviewDocClosure({
+        attendanceId: rec.id,
+        decision,
+        approvedType,
+        reviewNotes: docReviewNotes[rec.id] ?? '',
+      });
+    } catch (err) {
+      setDocActionError(
+        err instanceof Error ? err.message : 'Failed to update DOC request.'
+      );
+    } finally {
+      setReviewingDocId(null);
     }
   };
 
@@ -400,6 +488,224 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Pending Check-Out Closure Notifications (Request DOC Queue) */}
+      <section
+        id="admin-doc-requests-panel"
+        data-testid="admin-doc-requests-panel"
+        className="rounded-xl border border-[#E2E8F0] bg-white shadow-sm"
+      >
+        <div className="flex flex-col gap-2 border-b border-[#E2E8F0] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div className="flex items-center gap-2.5">
+            <Bell
+              className={`h-5 w-5 ${
+                pendingDocRequests.length > 0
+                  ? 'text-[#D97706]'
+                  : 'text-[#0B2545]'
+              }`}
+            />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-bold text-[#0B2545]">
+                  Pending Check-Out Closure Notifications (Request DOC)
+                </h3>
+                {pendingDocRequests.length > 0 && (
+                  <StatusBadge variant="warning">
+                    {pendingDocRequests.length} Awaiting Review
+                  </StatusBadge>
+                )}
+              </div>
+              <p className="text-xs text-slate-500">
+                Staff who checked in without Check-Out stay as Pending Check-Out on the calendar until approved here.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {docActionError && (
+          <div
+            role="alert"
+            className="mx-4 mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 sm:mx-5"
+          >
+            {docActionError}
+          </div>
+        )}
+
+        {pendingDocRequests.length === 0 ? (
+          <div className="px-5 py-8 text-center">
+            <FileCheck2 className="mx-auto h-8 w-8 text-slate-400" />
+            <p className="mt-2 text-sm font-semibold text-slate-700">
+              No pending DOC closure requests
+            </p>
+            <p className="text-xs text-slate-500">
+              Submitted Check-Out closure requests from field staff will appear here for verification.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {pendingDocRequests.map((rec) => {
+              const emp = employeesById[rec.employee_id];
+              const school = schoolsById[rec.school_id];
+              const preview = selfiePreviews[rec.id];
+              const isBusy = reviewingDocId === rec.id;
+
+              return (
+                <div
+                  key={rec.id}
+                  data-testid={`doc-request-item-${rec.id}`}
+                  className="space-y-3 px-4 py-4 sm:px-5"
+                >
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge variant="warning">
+                          Pending Check-Out
+                        </StatusBadge>
+                        <StatusBadge variant="info">
+                          Requested:{' '}
+                          {(rec.doc_requested_attendance_type ??
+                            rec.attendance_type) === 'half_day'
+                            ? 'Half Day'
+                            : 'Full Day'}
+                        </StatusBadge>
+                        <span className="font-mono text-xs font-bold text-[#0B2545]">
+                          {rec.attendance_date}
+                        </span>
+                      </div>
+
+                      <div>
+                        <p className="text-sm font-bold text-[#0F172A]">
+                          {emp?.full_name ?? 'Staff Member'}{' '}
+                          <span className="font-mono text-xs font-semibold text-slate-500">
+                            ({emp?.hsg_id ?? '—'})
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-600">
+                          {emp?.designation ?? 'Staff'} ·{' '}
+                          {school?.name ?? rec.school_id}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                        <span>
+                          Check-In (IST):{' '}
+                          <strong className="tabular-nums text-[#0F172A]">
+                            {formatIstDateTime(rec.checkin_at)}
+                          </strong>
+                        </span>
+                        {rec.checkin_geofence_status && (
+                          <StatusBadge
+                            variant={
+                              rec.checkin_geofence_status === 'inside'
+                                ? 'success'
+                                : 'warning'
+                            }
+                          >
+                            {rec.checkin_geofence_status}
+                          </StatusBadge>
+                        )}
+                        {rec.doc_requested_at && (
+                          <span className="text-[11px] text-slate-500">
+                            Requested: {formatIstDateTime(rec.doc_requested_at)}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-[#92400E]">
+                        <strong className="font-semibold">Staff Reason:</strong>{' '}
+                        {rec.doc_request_reason?.trim() || 'No reason text supplied.'}
+                      </p>
+
+                      {preview && (
+                        <div className="pt-1">
+                          {preview.loading ? (
+                            <p className="text-[11px] text-slate-500">
+                              Loading signed Check-In selfie...
+                            </p>
+                          ) : preview.error ? (
+                            <p className="text-[11px] text-rose-600">
+                              {preview.error}
+                            </p>
+                          ) : preview.url ? (
+                            <img
+                              src={preview.url}
+                              alt="Check-In verification selfie"
+                              className="h-36 w-48 rounded-lg border border-[#E2E8F0] bg-slate-900 object-contain"
+                            />
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 flex-col gap-2 sm:min-w-64">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleLoadCheckinSelfie(rec)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-slate-100"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          View Check-In Selfie
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        aria-label={`Review note for ${emp?.full_name ?? rec.id}`}
+                        value={docReviewNotes[rec.id] ?? ''}
+                        onChange={(e) =>
+                          setDocReviewNotes((prev) => ({
+                            ...prev,
+                            [rec.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Optional review note (visible to staff)"
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#0B2545] focus:outline-none"
+                      />
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`doc-approve-full-${rec.id}`}
+                          disabled={isBusy || !onReviewDocClosure}
+                          onClick={() =>
+                            void handleDocReview(rec, 'approved', 'full_day')
+                          }
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#15803D] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Approve Full Day
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`doc-approve-half-${rec.id}`}
+                          disabled={isBusy || !onReviewDocClosure}
+                          onClick={() =>
+                            void handleDocReview(rec, 'approved', 'half_day')
+                          }
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-[#14532D] hover:bg-emerald-100 disabled:opacity-60"
+                        >
+                          Approve Half Day
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`doc-reject-${rec.id}`}
+                          disabled={isBusy || !onReviewDocClosure}
+                          onClick={() => void handleDocReview(rec, 'rejected')}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Real-time Security & Cheat Alert Feed */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm">

@@ -18,6 +18,7 @@ interface MockScenarioOptions {
   email?: string;
   dpdpConsentAt?: string | null;
   workingDayOverrideToday?: boolean;
+  sharedRecordHolder?: { record: Record<string, unknown> | null };
 }
 
 async function setupMockSessionAndRoutes(
@@ -80,7 +81,14 @@ async function setupMockSessionAndRoutes(
           updated_at: '2026-01-01T00:00:00Z',
         };
 
-  let todayAttendance: Record<string, unknown> | null = null;
+  let todayAttendance: Record<string, unknown> | null =
+    opts.sharedRecordHolder?.record ?? null;
+  const setTodayAttendance = (next: Record<string, unknown> | null) => {
+    todayAttendance = next;
+    if (opts.sharedRecordHolder) {
+      opts.sharedRecordHolder.record = next;
+    }
+  };
   const submittedActions: Array<Record<string, unknown>> = [];
   const consentCalls: number[] = [];
 
@@ -196,7 +204,27 @@ async function setupMockSessionAndRoutes(
     }
 
     if (pathname === '/rest/v1/employees') {
-      return json(currentEmployee ? [currentEmployee] : [
+      if (currentEmployee) {
+        return json([currentEmployee]);
+      }
+      if (opts.sharedRecordHolder) {
+        return json([
+          {
+            id: 'emp-e2e-1',
+            auth_user_id: '00000000-0000-0000-0000-000000000003',
+            email: 'approved.scout@example.com',
+            full_name: 'R. Sai',
+            hsg_id: 'HSG/TS/9001/2026',
+            designation: 'Scout Master',
+            assigned_school_id: schoolRow.id,
+            approval_status: 'approved',
+            profile_locked: true,
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+          },
+        ]);
+      }
+      return json([
         {
           id: 'emp-e2e-99',
           auth_user_id: '00000000-0000-0000-0000-000000000099',
@@ -234,7 +262,16 @@ async function setupMockSessionAndRoutes(
     }
 
     if (pathname === '/rest/v1/attendance_records') {
-      const rows = todayAttendance ? [todayAttendance] : [];
+      const latestRecord = opts.sharedRecordHolder
+        ? opts.sharedRecordHolder.record
+        : todayAttendance;
+      const docStatusFilter = url.searchParams.get('doc_closure_status');
+      let rows = latestRecord ? [latestRecord] : [];
+      if (docStatusFilter === 'eq.pending') {
+        rows = rows.filter(
+          (r) => r.doc_closure_status === 'pending' && r.checkout_at === null
+        );
+      }
       if (wantsSingleObject) {
         return json(rows[0] ?? null);
       }
@@ -273,12 +310,55 @@ async function setupMockSessionAndRoutes(
       return json({ Key: pathname.replace('/storage/v1/object/', '') });
     }
 
+    if (pathname === '/rest/v1/rpc/request_doc_checkout_closure') {
+      const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      const latestRecord = opts.sharedRecordHolder
+        ? opts.sharedRecordHolder.record
+        : todayAttendance;
+      if (!latestRecord || latestRecord.id !== payload.p_attendance_id) {
+        return json({ success: false, error: 'Attendance record not found.' });
+      }
+      const updated = {
+        ...latestRecord,
+        doc_closure_status: 'pending',
+        doc_request_reason: payload.p_reason,
+        doc_requested_attendance_type: payload.p_requested_type ?? 'full_day',
+        doc_requested_at: new Date().toISOString(),
+      };
+      setTodayAttendance(updated);
+      return json({ success: true, record: updated, error: null });
+    }
+
+    if (pathname === '/rest/v1/rpc/review_doc_checkout_closure') {
+      const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      const latestRecord = opts.sharedRecordHolder
+        ? opts.sharedRecordHolder.record
+        : todayAttendance;
+      if (!latestRecord || latestRecord.id !== payload.p_attendance_id) {
+        return json({ success: false, error: 'Attendance record not found.' });
+      }
+      const decision = String(payload.p_decision ?? 'approved');
+      const updated = {
+        ...latestRecord,
+        doc_closure_status: decision,
+        attendance_type:
+          decision === 'approved'
+            ? (payload.p_approved_type ?? latestRecord.attendance_type)
+            : latestRecord.attendance_type,
+        doc_reviewed_by: 'hsg.admin@telangana.gov.in',
+        doc_reviewed_at: new Date().toISOString(),
+        doc_review_notes: payload.p_review_notes ?? '',
+      };
+      setTodayAttendance(updated);
+      return json({ success: true, record: updated, error: null });
+    }
+
     if (pathname === '/rest/v1/rpc/submit_attendance_action') {
       const payload = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
       submittedActions.push(payload);
       const nowIso = new Date().toISOString();
       if (payload.p_action === 'checkin') {
-        todayAttendance = {
+        setTodayAttendance({
           id: 'att-e2e-1',
           employee_id: 'emp-e2e-1',
           school_id: payload.p_school_id,
@@ -298,13 +378,14 @@ async function setupMockSessionAndRoutes(
           checkout_distance_m: null,
           checkout_geofence_status: null,
           checkout_photo_path: null,
+          doc_closure_status: null,
           is_mock_gps_flagged: false,
           risk_score: 0,
           anti_cheat_flags: [],
           submitted_by_email: email,
           created_at: nowIso,
           updated_at: nowIso,
-        };
+        });
       }
       return json({
         success: true,
@@ -445,5 +526,97 @@ test.describe('HSG Telangana E2E Flows', () => {
       () => document.documentElement.scrollWidth > window.innerWidth
     );
     expect(adminOverflow).toBe(false);
+  });
+
+  test('5. Pending Check-Out & Request DOC workflow: Calendar shows amber pending_checkout, Admin approves DOC notification, Calendar turns green Full Day (Desktop + Mobile)', async ({
+    page,
+  }) => {
+    const todayIst = getTodayIstDate();
+    const sharedRecordHolder: { record: Record<string, unknown> | null } = {
+      record: {
+        id: 'att-e2e-doc-1',
+        employee_id: 'emp-e2e-1',
+        school_id: 'sch-e2e-1',
+        attendance_date: todayIst,
+        attendance_type: 'full_day',
+        checkin_at: `${todayIst}T04:00:00.000Z`,
+        checkin_lat: 17.4071,
+        checkin_lng: 78.6042,
+        checkin_accuracy: 10,
+        checkin_distance_m: 9,
+        checkin_geofence_status: 'inside',
+        checkin_photo_path: '00000000-0000-0000-0000-000000000003/checkin.jpg',
+        checkout_at: null,
+        checkout_lat: null,
+        checkout_lng: null,
+        checkout_accuracy: null,
+        checkout_distance_m: null,
+        checkout_geofence_status: null,
+        checkout_photo_path: null,
+        doc_closure_status: null,
+        risk_score: 0,
+        flags: {},
+      },
+    };
+
+    // Scoutmaster sees Pending Check-Out (not green Full Day) on Calendar and submits Request DOC
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupMockSessionAndRoutes(page, {
+      role: 'approved_staff',
+      fullName: 'R. Sai',
+      dpdpConsentAt: '2026-12-01T00:00:00Z',
+      sharedRecordHolder,
+    });
+    await page.goto('/');
+
+    await expect(page.getByTestId('todays-attendance-box')).toContainText(
+      /Pending Check-Out/i,
+      { timeout: 15_000 }
+    );
+    await page.getByTestId('staff-calendar-btn').click();
+    const calTile = page.getByTestId(`cal-day-${todayIst}`);
+    await expect(calTile).toHaveAttribute('data-status', 'pending_checkout');
+
+    await page.getByTestId('todays-request-doc-btn').click();
+    await expect(page.getByTestId('request-doc-modal')).toBeVisible();
+    await page
+      .getByTestId('doc-closure-reason-input')
+      .fill('Field camp ran late; phone battery drained before Check-Out');
+    await page.getByTestId('submit-doc-closure-btn').click();
+    await expect(page.getByTestId('request-doc-modal')).toBeHidden();
+    await expect(page.getByTestId('todays-doc-pending-note')).toBeVisible();
+
+    const mobileStaffOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth
+    );
+    expect(mobileStaffOverflow).toBe(false);
+
+    // State HQ Admin reviews DOC Request notification on Desktop, approves Full Day, verifies Green Calendar
+    await page.setViewportSize({ width: 1366, height: 860 });
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await setupMockSessionAndRoutes(page, {
+      role: 'admin',
+      sharedRecordHolder,
+    });
+    await page.goto('/');
+
+    await expect(
+      page.getByTestId('admin-doc-notifications-badge')
+    ).toHaveText('1', { timeout: 15_000 });
+    const panel = page.getByTestId('admin-doc-requests-panel');
+    await expect(panel).toContainText(
+      'Field camp ran late; phone battery drained before Check-Out'
+    );
+
+    await page.getByTestId('doc-approve-full-att-e2e-doc-1').click();
+    await expect(
+      page.getByTestId('admin-doc-notifications-badge')
+    ).toHaveCount(0);
+
+    await page.getByTestId('admin-calendar-btn').click();
+    await expect(page.getByTestId(`cal-day-${todayIst}`)).toHaveAttribute(
+      'data-status',
+      'present_full'
+    );
   });
 });

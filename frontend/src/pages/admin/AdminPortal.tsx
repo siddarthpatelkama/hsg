@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Bell,
   Building2,
   CalendarDays,
   ClipboardList,
@@ -14,6 +15,7 @@ import type {
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
+  AttendanceType,
   AuthSession,
   CalendarInspectMode,
   CheatAlert,
@@ -86,6 +88,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   >([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmail[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [pendingDocRequests, setPendingDocRequests] = useState<
+    AttendanceRecord[]
+  >([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [calendarDrawerOpen, setCalendarDrawerOpen] = useState(false);
   const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
@@ -110,6 +115,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         monthlySumList,
         adminList,
         auditList,
+        docRequestList,
       ] = await Promise.all([
         dataClient.listEmployees(),
         dataClient.listSchools(true),
@@ -129,6 +135,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient
           .listAdminAuditLogs({ limit: 150 })
           .catch(() => [] as AdminAuditLog[]),
+        dataClient
+          .listPendingDocClosureRequests(150)
+          .catch(() => [] as AttendanceRecord[]),
       ]);
 
       setEmployees(empList);
@@ -146,6 +155,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setMonthlyEmployeeSummaries(monthlySumList);
       setAdminEmails(adminList);
       setAuditLogs(auditList);
+      setPendingDocRequests(docRequestList);
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -188,6 +198,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }
 
   const unresolvedAlertsCount = alerts.filter((a) => !a.resolved).length;
+  const pendingDocCount = pendingDocRequests.length;
   const pendingStaffCount = employees.filter(
     (e) => e.approval_status === 'pending'
   ).length;
@@ -195,6 +206,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleResolveAlert = async (id: string) => {
     await dataClient.resolveCheatAlert(id);
     await loadAllAdminData();
+  };
+
+  const handleReviewDocClosure = async (input: {
+    attendanceId: string;
+    decision: 'approved' | 'rejected';
+    approvedType?: AttendanceType;
+    reviewNotes?: string;
+  }) => {
+    const res = await dataClient.reviewDocCheckoutClosure(input);
+    if (!res.success) {
+      throw new Error(res.error ?? 'Failed to review DOC request.');
+    }
+    await loadAllAdminData();
+    showToast({
+      variant: input.decision === 'approved' ? 'success' : 'info',
+      title:
+        input.decision === 'approved'
+          ? 'DOC Check-Out Approved'
+          : 'DOC Request Rejected',
+      description:
+        input.decision === 'approved'
+          ? `Attendance closed as ${input.approvedType === 'half_day' ? 'Half Day' : 'Full Day'} and calendar updated.`
+          : 'Staff record stays Pending Check-Out until Check-Out or re-request.',
+    });
   };
 
   const handleAddHoliday = async (input: {
@@ -422,7 +457,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       label: 'Overview',
       mobileLabel: 'Overview',
       icon: <LayoutDashboard className="h-4 w-4" />,
-      badge: unresolvedAlertsCount > 0 ? unresolvedAlertsCount : undefined,
+      badge:
+        unresolvedAlertsCount + pendingDocCount > 0
+          ? unresolvedAlertsCount + pendingDocCount
+          : undefined,
     },
     {
       id: 'register',
@@ -461,6 +499,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           onSignOut={onSignOut}
           rightSlot={
             <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                data-testid="admin-doc-notifications-btn"
+                aria-label="DOC Requests"
+                onClick={() => {
+                  setActiveTab('overview');
+                  setCalendarDrawerOpen(false);
+                  window.setTimeout(() => {
+                    document
+                      .getElementById('admin-doc-requests-panel')
+                      ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                  }, 60);
+                }}
+                className={`relative inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs ${
+                  pendingDocCount > 0
+                    ? 'border-amber-300 bg-amber-50 text-[#92400E] hover:bg-amber-100'
+                    : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">DOC Requests</span>
+                {pendingDocCount > 0 && (
+                  <span
+                    data-testid="admin-doc-notifications-badge"
+                    className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#D97706] px-1 text-[10px] font-bold leading-4 text-white tabular-nums"
+                  >
+                    {pendingDocCount}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 data-testid="admin-calendar-btn"
@@ -572,6 +640,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             schools={schools}
             records={records}
             alerts={alerts}
+            pendingDocRequests={pendingDocRequests}
+            onReviewDocClosure={handleReviewDocClosure}
             onResolveAlert={handleResolveAlert}
             onRefresh={loadAllAdminData}
             loading={loading}

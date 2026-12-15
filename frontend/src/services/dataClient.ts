@@ -7,10 +7,12 @@ import type {
   AppConfig,
   ApprovalStatus,
   AttendanceRecord,
+  AttendanceType,
   AuthSession,
   CheatAlert,
   DailyTelemetrySummary,
   Designation,
+  DocClosureRpcResult,
   Employee,
   EmployeeAttendanceStanding,
   Holiday,
@@ -1594,5 +1596,86 @@ export const dataClient = {
       throw toError(error, 'Failed to load immutable admin audit log.');
     }
     return (data ?? []) as AdminAuditLog[];
+  },
+
+  async requestDocCheckoutClosure(input: {
+    attendanceId: string;
+    reason: string;
+    requestedType?: AttendanceType;
+  }): Promise<DocClosureRpcResult> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('request_doc_checkout_closure', {
+      p_attendance_id: input.attendanceId,
+      p_reason: input.reason.trim(),
+      p_requested_type: input.requestedType ?? 'full_day',
+    });
+    if (error) {
+      return {
+        success: false,
+        record: null,
+        error: error.message,
+      };
+    }
+    const res = (data ?? {}) as Record<string, unknown>;
+    return {
+      success: Boolean(res.success),
+      record: (res.record as AttendanceRecord | null) ?? null,
+      error: (res.error as string | null) ?? null,
+    };
+  },
+
+  async reviewDocCheckoutClosure(input: {
+    attendanceId: string;
+    decision: 'approved' | 'rejected';
+    approvedType?: AttendanceType;
+    reviewNotes?: string;
+  }): Promise<DocClosureRpcResult> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('review_doc_checkout_closure', {
+      p_attendance_id: input.attendanceId,
+      p_decision: input.decision,
+      p_approved_type: input.approvedType ?? null,
+      p_review_notes: (input.reviewNotes ?? '').trim(),
+    });
+    if (error) {
+      return {
+        success: false,
+        record: null,
+        error: error.message,
+      };
+    }
+    const res = (data ?? {}) as Record<string, unknown>;
+    return {
+      success: Boolean(res.success),
+      record: (res.record as AttendanceRecord | null) ?? null,
+      error: (res.error as string | null) ?? null,
+    };
+  },
+
+  async listPendingDocClosureRequests(
+    limit = 100
+  ): Promise<AttendanceRecord[]> {
+    const client = requireSupabase();
+    const capped = Math.min(500, Math.max(1, Math.round(limit)));
+    const { data, error } = await client
+      .from('attendance_records')
+      .select('*')
+      .eq('doc_closure_status', 'pending')
+      .is('checkout_at', null)
+      .order('doc_requested_at', { ascending: true })
+      .limit(capped);
+
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (
+        error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        /doc_closure_status/i.test(msg)
+      ) {
+        return [];
+      }
+      throw toError(error, 'Failed to load pending Request DOC notifications.');
+    }
+    return (data ?? []) as AttendanceRecord[];
   },
 };

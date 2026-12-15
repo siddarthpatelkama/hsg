@@ -10,6 +10,7 @@ import {
   buildAllStaffCalendarDayMap,
   buildMonthCalendarDays,
   computeEmployeeFailProofStreak,
+  computeEmployeeMonthlyProgress,
   computeLastNDaysIso,
   computeMonthlyStaffReport,
   computeMonthlyWorkingDays,
@@ -22,6 +23,8 @@ import {
   getDateRangeInclusive,
   getFixedHolidaysForYear,
   getTodayHolidayLockStatus,
+  isAttendanceCompleted,
+  isAttendancePendingCheckout,
   isCheckinAfterCutoff,
   isFullDayCheckoutBeforeTiming,
   parseStaffRosterCsv,
@@ -745,5 +748,129 @@ describe('CSV escaping and exports', () => {
       assigned_school_id: 'sch-hq',
     });
     expect(parsed.errors).toHaveLength(2);
+  });
+
+  it('marks check-in without check-out as pending_checkout and only credits Full/Half Day after check-out or DOC approval', () => {
+    const emp = makeEmployee({
+      id: 'emp-pending',
+      full_name: 'Daud Sushmita',
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    const checkinOnlyRecord: AttendanceRecord = {
+      ...makeRecord({
+        id: 'att-only-in',
+        employee_id: emp.id,
+        attendance_date: '2026-12-14',
+        attendance_type: 'full_day',
+      }),
+      checkout_at: null,
+      checkout_lat: null,
+      checkout_lng: null,
+      checkout_accuracy: null,
+      checkout_distance_m: null,
+      checkout_photo_path: null,
+      checkout_geofence_status: null,
+      doc_closure_status: null,
+    };
+
+    expect(isAttendanceCompleted(checkinOnlyRecord)).toBe(false);
+    expect(isAttendancePendingCheckout(checkinOnlyRecord)).toBe(true);
+
+    // 1. Before Check-Out or DOC approval -> calendar is pending_checkout (NEVER present_full)
+    const calBefore = buildMonthCalendarDays({
+      year: 2026,
+      month1To12: 12,
+      records: [checkinOnlyRecord],
+      holidays: [],
+      todayIso: '2026-12-14',
+    });
+    expect(calBefore.find((c) => c.isoDate === '2026-12-14')?.status).toBe(
+      'pending_checkout'
+    );
+
+    const progressBefore = computeEmployeeMonthlyProgress({
+      year: 2026,
+      month1To12: 12,
+      employee: emp,
+      records: [checkinOnlyRecord],
+      holidays: [],
+      todayIso: '2026-12-14',
+    });
+    expect(progressBefore.daysWorked).toBe(0);
+    expect(progressBefore.fullDays).toBe(0);
+    expect(progressBefore.streak.currentStreak).toBe(0);
+
+    const reportBefore = computeMonthlyStaffReport({
+      year: 2026,
+      month1To12: 12,
+      employees: [emp],
+      records: [checkinOnlyRecord],
+      holidays: [],
+      upToIsoDate: '2026-12-14',
+    });
+    expect(reportBefore[0].days_worked).toBe(0);
+    expect(reportBefore[0].pending_checkout_days).toBe(1);
+
+    const teamMapBefore = buildAllStaffCalendarDayMap({
+      year: 2026,
+      month1To12: 12,
+      employees: [emp],
+      records: [checkinOnlyRecord],
+      holidays: [],
+      todayIso: '2026-12-14',
+    });
+    expect(teamMapBefore['2026-12-14'].presentFullEmployees).toHaveLength(0);
+    expect(teamMapBefore['2026-12-14'].pendingCheckoutEmployees).toHaveLength(1);
+    expect(teamMapBefore['2026-12-14'].teamStatus).toBe('all_partial');
+
+    // 2. DOC Submitted ('pending') -> STILL pending_checkout until Admin explicitly approves
+    const docRequested: AttendanceRecord = {
+      ...checkinOnlyRecord,
+      doc_closure_status: 'pending',
+      doc_request_reason: 'Network drop at rural gate',
+      doc_requested_attendance_type: 'full_day',
+    };
+    expect(isAttendanceCompleted(docRequested)).toBe(false);
+    expect(
+      buildMonthCalendarDays({
+        year: 2026,
+        month1To12: 12,
+        records: [docRequested],
+        holidays: [],
+        todayIso: '2026-12-14',
+      }).find((c) => c.isoDate === '2026-12-14')?.status
+    ).toBe('pending_checkout');
+
+    // 3. State HQ Admin approves DOC -> flips cleanly to present_full and credits totals + streak
+    const docApproved: AttendanceRecord = {
+      ...docRequested,
+      doc_closure_status: 'approved',
+      doc_reviewed_by: 'hindustanscoutsandguidestg@gmail.com',
+      doc_reviewed_at: '2026-12-14T16:30:00.000Z',
+    };
+    expect(isAttendanceCompleted(docApproved)).toBe(true);
+    expect(isAttendancePendingCheckout(docApproved)).toBe(false);
+    expect(
+      buildMonthCalendarDays({
+        year: 2026,
+        month1To12: 12,
+        records: [docApproved],
+        holidays: [],
+        todayIso: '2026-12-14',
+      }).find((c) => c.isoDate === '2026-12-14')?.status
+    ).toBe('present_full');
+
+    const progressAfter = computeEmployeeMonthlyProgress({
+      year: 2026,
+      month1To12: 12,
+      employee: emp,
+      records: [docApproved],
+      holidays: [],
+      todayIso: '2026-12-14',
+    });
+    expect(progressAfter.daysWorked).toBe(1);
+    expect(progressAfter.fullDays).toBe(1);
+    expect(progressAfter.streak.currentStreak).toBe(1);
   });
 });

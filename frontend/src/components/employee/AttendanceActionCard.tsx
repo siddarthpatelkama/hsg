@@ -141,30 +141,51 @@ export const OfficialPunchReceiptCard: React.FC<
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Check-Out Receipt ({todayRecord.attendance_date})
           </p>
-          <p className="mt-1 text-sm font-bold tabular-nums text-[#0F172A]">
-            {formatIstDateTime(todayRecord.checkout_at)} IST
-          </p>
-          <p className="mt-1 text-xs tabular-nums text-slate-600">
-            Distance:{' '}
-            <span className="font-semibold text-[#0F172A]">
-              {todayRecord.checkout_distance_m !== null
-                ? `${Math.round(todayRecord.checkout_distance_m)} m`
-                : '—'}
-            </span>
-          </p>
-          <div className="mt-2">
-            <StatusBadge
-              variant={
-                todayRecord.checkout_geofence_status === 'inside'
-                  ? 'success'
-                  : 'warning'
-              }
-            >
-              {todayRecord.checkout_geofence_status === 'inside'
-                ? 'Inside Geofence'
-                : 'Outside Exception'}
-            </StatusBadge>
-          </div>
+          {todayRecord.checkout_at ? (
+            <>
+              <p className="mt-1 text-sm font-bold tabular-nums text-[#0F172A]">
+                {formatIstDateTime(todayRecord.checkout_at)} IST
+              </p>
+              <p className="mt-1 text-xs tabular-nums text-slate-600">
+                Distance:{' '}
+                <span className="font-semibold text-[#0F172A]">
+                  {todayRecord.checkout_distance_m !== null
+                    ? `${Math.round(todayRecord.checkout_distance_m)} m`
+                    : '—'}
+                </span>
+              </p>
+              <div className="mt-2">
+                <StatusBadge
+                  variant={
+                    todayRecord.checkout_geofence_status === 'inside'
+                      ? 'success'
+                      : 'warning'
+                  }
+                >
+                  {todayRecord.checkout_geofence_status === 'inside'
+                    ? 'Inside Geofence'
+                    : 'Outside Exception'}
+                </StatusBadge>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="mt-1 text-sm font-bold text-[#0F172A]">
+                Closed via DOC Approval
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                Reviewed:{' '}
+                <span className="font-semibold text-[#0F172A]">
+                  {todayRecord.doc_reviewed_at
+                    ? `${formatIstDateTime(todayRecord.doc_reviewed_at)} IST`
+                    : 'State HQ Admin'}
+                </span>
+              </p>
+              <div className="mt-2">
+                <StatusBadge variant="success">DOC Approved</StatusBadge>
+              </div>
+            </>
+          )}
         </div>
       </div>
 

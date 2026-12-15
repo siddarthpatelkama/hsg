@@ -42,6 +42,30 @@ export function formatHHMMTo12Hour(hhmm: string): string {
   return `${String(h12).padStart(2, '0')}:${mStr} ${period}`;
 }
 
+/**
+ * Attendance counts as worked/complete ONLY when Check-In is present AND
+ * either Check-Out is recorded OR a State HQ Admin approved a Request DOC closure.
+ */
+export function isAttendanceCompleted(
+  record:
+    | Pick<AttendanceRecord, 'checkin_at' | 'checkout_at' | 'doc_closure_status'>
+    | null
+    | undefined
+): boolean {
+  if (!record || !record.checkin_at) return false;
+  return Boolean(record.checkout_at || record.doc_closure_status === 'approved');
+}
+
+export function isAttendancePendingCheckout(
+  record:
+    | Pick<AttendanceRecord, 'checkin_at' | 'checkout_at' | 'doc_closure_status'>
+    | null
+    | undefined
+): boolean {
+  if (!record || !record.checkin_at) return false;
+  return !record.checkout_at && record.doc_closure_status !== 'approved';
+}
+
 export function isCheckinAfterCutoff(
   iso: string | null | undefined,
   cutoffHHMM = '09:30'
@@ -194,17 +218,22 @@ export function computeMonthlyStaffReport(params: {
         rec.employee_id === emp.id &&
         rec.attendance_date.startsWith(monthPrefix)
     );
-    const checkedInRecords = empRecords.filter((rec) => rec.checkin_at !== null);
+    const completedRecords = empRecords.filter((rec) =>
+      isAttendanceCompleted(rec)
+    );
+    const pendingCheckoutDays = empRecords.filter((rec) =>
+      isAttendancePendingCheckout(rec)
+    ).length;
 
-    const fullDays = checkedInRecords.filter(
+    const fullDays = completedRecords.filter(
       (rec) => rec.attendance_type === 'full_day'
     ).length;
-    const halfDays = checkedInRecords.filter(
+    const halfDays = completedRecords.filter(
       (rec) => rec.attendance_type === 'half_day'
     ).length;
 
     const workedDates = new Set(
-      checkedInRecords.map((rec) => rec.attendance_date)
+      completedRecords.map((rec) => rec.attendance_date)
     );
     const missingDates = workingDays.filter((d) => !workedDates.has(d));
 
@@ -274,6 +303,7 @@ export function computeMonthlyStaffReport(params: {
       days_worked: workedDates.size,
       full_days: fullDays,
       half_days: halfDays,
+      pending_checkout_days: pendingCheckoutDays,
       missing_checkins_count: missingDates.length,
       missing_dates: missingDates,
       geofence_violations_count: exceptionCount + blockedEventsCount,
@@ -449,6 +479,7 @@ export function getTodayHolidayLockStatus(
 export type CalendarDayVisualStatus =
   | 'present_full'
   | 'present_half'
+  | 'pending_checkout'
   | 'absent'
   | 'holiday'
   | 'sunday'
@@ -510,11 +541,13 @@ export function buildMonthCalendarDays(params: {
     const workingOverride = overrideByDate.get(isoDate) ?? null;
 
     let status: CalendarDayVisualStatus;
-    if (record && record.checkin_at !== null) {
+    if (record && isAttendanceCompleted(record)) {
       status =
         record.attendance_type === 'half_day'
           ? 'present_half'
           : 'present_full';
+    } else if (record && isAttendancePendingCheckout(record)) {
+      status = 'pending_checkout';
     } else if (workingOverride) {
       status = isoDate <= todayIso ? 'absent' : 'upcoming';
     } else if (holiday) {
@@ -582,7 +615,7 @@ export function computeEmployeeFailProofStreak(params: {
   const empAttendedDates = new Set<string>();
   let earliestAttended: string | null = null;
   for (const rec of records) {
-    if (rec.employee_id === employee.id && rec.checkin_at !== null) {
+    if (rec.employee_id === employee.id && isAttendanceCompleted(rec)) {
       empAttendedDates.add(rec.attendance_date);
       if (!earliestAttended || rec.attendance_date < earliestAttended) {
         earliestAttended = rec.attendance_date;
@@ -688,7 +721,7 @@ export function computeEmployeeMonthlyProgress(params: {
   const empMonthRecords = records.filter(
     (r) =>
       r.employee_id === employee.id &&
-      r.checkin_at !== null &&
+      isAttendanceCompleted(r) &&
       r.attendance_date.startsWith(monthPrefix) &&
       r.attendance_date <= todayIso
   );
@@ -831,6 +864,7 @@ export interface AllStaffCalendarDaySummary {
   isoDate: string;
   presentFullEmployees: Employee[];
   presentHalfEmployees: Employee[];
+  pendingCheckoutEmployees: Employee[];
   absentEmployees: Employee[];
   totalApproved: number;
   teamStatus:
@@ -890,16 +924,19 @@ export function buildAllStaffCalendarDayMap(params: {
     const dayRecords = recordsByDate.get(cell.isoDate);
     const presentFullEmployees: Employee[] = [];
     const presentHalfEmployees: Employee[] = [];
+    const pendingCheckoutEmployees: Employee[] = [];
     const absentEmployees: Employee[] = [];
 
     for (const emp of approved) {
       const rec = dayRecords?.get(emp.id);
-      if (rec && rec.checkin_at) {
+      if (rec && isAttendanceCompleted(rec)) {
         if (rec.attendance_type === 'half_day') {
           presentHalfEmployees.push(emp);
         } else {
           presentFullEmployees.push(emp);
         }
+      } else if (rec && isAttendancePendingCheckout(rec)) {
+        pendingCheckoutEmployees.push(emp);
       } else if (cell.status !== 'holiday' && cell.status !== 'sunday' && cell.isoDate <= todayIso) {
         absentEmployees.push(emp);
       }
@@ -918,7 +955,7 @@ export function buildAllStaffCalendarDayMap(params: {
       teamStatus = 'all_absent';
     } else if (presentTotal >= approved.length) {
       teamStatus = 'all_present';
-    } else if (presentTotal > 0) {
+    } else if (presentTotal > 0 || pendingCheckoutEmployees.length > 0) {
       teamStatus = 'all_partial';
     } else {
       teamStatus = 'all_absent';
@@ -928,6 +965,7 @@ export function buildAllStaffCalendarDayMap(params: {
       isoDate: cell.isoDate,
       presentFullEmployees,
       presentHalfEmployees,
+      pendingCheckoutEmployees,
       absentEmployees,
       totalApproved: approved.length,
       teamStatus,

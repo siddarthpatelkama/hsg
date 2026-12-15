@@ -677,15 +677,22 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       </td>
 
                       <td className="whitespace-nowrap px-3 py-3">
-                        <StatusBadge
-                          variant={
-                            rec.attendance_type === 'full_day' ? 'info' : 'warning'
-                          }
-                        >
-                          {rec.attendance_type === 'full_day'
-                            ? 'Full Day'
-                            : 'Half Day'}
-                        </StatusBadge>
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge
+                            variant={
+                              rec.attendance_type === 'full_day' ? 'info' : 'warning'
+                            }
+                          >
+                            {rec.attendance_type === 'full_day'
+                              ? 'Full Day'
+                              : 'Half Day'}
+                          </StatusBadge>
+                          {rec.doc_closure_status === 'approved' && (
+                            <StatusBadge variant="success">
+                              DOC Approved
+                            </StatusBadge>
+                          )}
+                        </div>
                       </td>
 
                       <td className="px-3 py-3">
@@ -748,8 +755,29 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                               </StatusBadge>
                             </div>
                           </div>
+                        ) : rec.doc_closure_status === 'approved' ? (
+                          <div className="space-y-1">
+                            <StatusBadge variant="success">
+                              Closed via DOC
+                            </StatusBadge>
+                            {rec.doc_reviewed_at && (
+                              <div className="text-[11px] text-slate-500">
+                                {formatIstDateTime(rec.doc_reviewed_at)}
+                              </div>
+                            )}
+                          </div>
+                        ) : rec.doc_closure_status === 'pending' ? (
+                          <StatusBadge variant="warning">
+                            Pending Out · DOC Requested
+                          </StatusBadge>
+                        ) : rec.doc_closure_status === 'rejected' ? (
+                          <StatusBadge variant="danger">
+                            Pending Out · DOC Rejected
+                          </StatusBadge>
                         ) : (
-                          <span className="text-amber-600">Pending check-out</span>
+                          <StatusBadge variant="warning">
+                            Pending check-out
+                          </StatusBadge>
                         )}
                       </td>
 
@@ -981,8 +1009,12 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white text-xs text-slate-400">
-                        No Check-Out photo recorded yet
+                      <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white px-4 text-center text-xs text-slate-500">
+                        {selfieModal.record.doc_closure_status === 'approved'
+                          ? 'Check-Out closed via State HQ DOC Approval (no exit selfie captured).'
+                          : selfieModal.record.doc_closure_status === 'pending'
+                            ? 'Pending Check-Out · Request DOC submitted and awaiting Admin review.'
+                            : 'No Check-Out photo recorded yet'}
                       </div>
                     )}
                     <div className="mt-2 space-y-0.5 text-[11px] text-slate-600">

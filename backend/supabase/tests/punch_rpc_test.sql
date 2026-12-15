@@ -290,6 +290,50 @@ BEGIN
     RAISE EXCEPTION 'TEST 7B FAILED (force_delete_school_cascade allowed invalid confirmation phrase)';
   END IF;
 
+  -- ------------------------------------------------------------------------
+  -- TEST 8: Request DOC Checkout Closure & Admin Approval (016 Migration)
+  -- ------------------------------------------------------------------------
+  IF to_regprocedure('public.request_doc_checkout_closure(uuid,text,text)') IS NOT NULL THEN
+    DECLARE
+      v_att_id uuid;
+      v_doc_row public.attendance_records;
+      v_standing jsonb;
+    BEGIN
+      SELECT id INTO v_att_id
+      FROM public.attendance_records
+      WHERE employee_id = v_emp_id AND attendance_date = v_today
+      LIMIT 1;
+
+      -- Before checkout or DOC approval, standing must NOT credit v_today as worked
+      PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_uid::text, 'email', v_email, 'role', 'authenticated')::text, true);
+      v_standing := public.get_my_attendance_standing(to_char(v_today, 'YYYY-MM'));
+      IF coalesce((v_standing ->> 'days_worked')::integer, -1) <> 0 THEN
+        RAISE EXCEPTION 'TEST 8A FAILED (checkin-only wrongly counted as days_worked): got %', v_standing;
+      END IF;
+
+      -- Employee submits Request DOC
+      v_doc_row := public.request_doc_checkout_closure(v_att_id, 'District camp extended past school hours', 'full_day');
+      IF v_doc_row.doc_closure_status <> 'pending' THEN
+        RAISE EXCEPTION 'TEST 8B FAILED (Request DOC did not store pending status): got %', v_doc_row.doc_closure_status;
+      END IF;
+
+      -- Admin approves DOC closure -> standing credits Full Day cleanly
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_uid::text, 'email', 'sql.admin@example.com', 'role', 'authenticated')::text, true);
+      v_doc_row := public.review_doc_checkout_closure(v_att_id, 'approved', 'full_day', 'Verified with DOC');
+      IF v_doc_row.doc_closure_status <> 'approved' THEN
+        RAISE EXCEPTION 'TEST 8C FAILED (Admin DOC approval failed): got %', v_doc_row.doc_closure_status;
+      END IF;
+
+      PERFORM set_config('request.jwt.claim.sub', v_uid::text, true);
+      PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_uid::text, 'email', v_email, 'role', 'authenticated')::text, true);
+      v_standing := public.get_my_attendance_standing(to_char(v_today, 'YYYY-MM'));
+      IF coalesce((v_standing ->> 'full_days')::integer, 0) < 1 THEN
+        RAISE EXCEPTION 'TEST 8D FAILED (DOC-approved full day not reflected in standing): got %', v_standing;
+      END IF;
+    END;
+  END IF;
+
   RAISE NOTICE 'All server-authoritative punch_rpc_test.sql assertions passed for IST date %.', v_today;
 END $$;
 
