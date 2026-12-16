@@ -35,6 +35,8 @@ describe('appUpdater native APK update comparison', () => {
     expect(isUpdateNewer(2, '1.1', 2, '1.1')).toBe(false);
     expect(isUpdateNewer(3, '1.2', 2, '1.1')).toBe(false);
     expect(isUpdateNewer(2, '1.1', 2, '1.2')).toBe(true);
+    // Same semantic version must not loop when GitHub tag uses synthetic 10200 encoding
+    expect(isUpdateNewer(3, '1.2.0', 10200, '1.2.0')).toBe(false);
   });
 
   it('prefers direct .apk asset URL from GitHub Releases over generic webpage URLs on tie or newer builds', async () => {

@@ -48,12 +48,23 @@ export function isUpdateNewer(
   remoteCode: number,
   remoteName: string
 ): boolean {
+  const cleanCurrent = currentName.replace(/^v/i, '').trim();
+  const cleanRemote = remoteName.replace(/^v/i, '').trim();
+  // Prevent synthetic semver math (e.g. v1.2.0 -> 10200) from nagging an app already on v1.2.0
+  if (
+    cleanCurrent &&
+    cleanRemote &&
+    cleanCurrent === cleanRemote &&
+    currentCode > 0 &&
+    currentCode < 10000 &&
+    remoteCode === parseVersionCodeFromTag(cleanRemote)
+  ) {
+    return false;
+  }
   if (Number.isFinite(remoteCode) && remoteCode > 0 && Number.isFinite(currentCode)) {
     if (remoteCode > currentCode) return true;
     if (remoteCode < currentCode) return false;
   }
-  const cleanCurrent = currentName.replace(/^v/i, '').trim();
-  const cleanRemote = remoteName.replace(/^v/i, '').trim();
   if (!cleanRemote || !cleanCurrent || cleanRemote === cleanCurrent) {
     return false;
   }
@@ -114,7 +125,11 @@ async function fetchGithubLatestRelease(
       assets?: Array<{ name?: string; browser_download_url?: string }>;
     };
     const tag = json.tag_name ?? json.name ?? '';
-    const versionCode = parseVersionCodeFromTag(tag);
+    const buildFromTitle = String(json.name ?? '').match(/\(Build\s+(\d+)\)/i)?.[1];
+    const parsedFromTag = parseVersionCodeFromTag(tag);
+    const versionCode = tag.includes('+')
+      ? parsedFromTag
+      : Number(buildFromTitle) || parsedFromTag;
     if (!versionCode) return null;
 
     const apkAsset = (json.assets ?? []).find((a) =>

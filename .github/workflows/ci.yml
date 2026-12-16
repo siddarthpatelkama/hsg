@@ -19,10 +19,13 @@ jobs:
         run: node scripts/sync-version.mjs --check
       - name: Verify SQL migrations and punch RPC test cases exist
         run: |
+          test -f AGENTS.md
+          test -f RELEASE_WORKFLOW.md
           test -f backend/supabase/migrations/015_immutable_audit_log_and_dpdp.sql
           test -f backend/supabase/migrations/016_pending_checkout_doc_closure.sql
           test -f backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
           test -f backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql
+          test -f backend/supabase/migrations/019_permanent_selfies_and_transfer_telemetry.sql
           test -f backend/supabase/tests/punch_rpc_test.sql
           grep -q "submit_attendance_action" backend/supabase/tests/punch_rpc_test.sql
           grep -q "force_delete_school_cascade" backend/supabase/migrations/015_immutable_audit_log_and_dpdp.sql
@@ -32,6 +35,7 @@ jobs:
           grep -q "review_leave_request" backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
           grep -q "complete_my_product_tour" backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql
           grep -q "weekly_admin_email_enabled" backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql
+          grep -q "rollup_and_prune_telemetry" backend/supabase/migrations/019_permanent_selfies_and_transfer_telemetry.sql
 
   backend-ci:
     name: Backend Typecheck, Tests & Build

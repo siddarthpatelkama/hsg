@@ -96,11 +96,30 @@ Then click **Manual Deploy** on Voroa so Vite bakes `VITE_BACKEND_URL` into the 
 
 ---
 
-## Step 4 — Android Firebase (`google-services.json` + Gradle Wired)
+## Step 4 — Android Firebase & GitHub Automatic In-App APK Updates (One-Time Setup)
 
-Your `frontend/android/app/google-services.json` is now aligned cleanly with `applicationId "in.hsgtelangana.attendance"` (and safely ignored in `.gitignore`), and `com.google.gms:google-services:4.6.0`, Firebase BoM `35.3.0` (`firebase-analytics` + `firebase-messaging`), and `@capacitor/push-notifications` are wired.
+Your `frontend/android/app/google-services.json` is wired for `in.hsgtelangana.attendance` (safely git-ignored), and GitHub Actions (`Release Android APK & Sync Version Metadata`) builds `hsg-telangana-latest.apk` directly into GitHub Releases on every `v*.*.*` tag push.
 
-To build an updated signed APK anytime:
+### Do You Need to Send APKs on WhatsApp?
+- **Website / PWA (`https://hindusthanscoutsandguidestg.onvoroa.com/`)**: Updates automatically with zero manual sending.
+- **Staff already on `v1.1` (build with in-app updater)**: They **already** check GitHub Releases + Voroa `app-version.json` on startup and show a 1-tap **Download Latest APK** banner — **NO WhatsApp needed IF** you put the **exact same keystore** that built `v1.1` into GitHub Secrets (`ANDROID_DEBUG_KEYSTORE_BASE64`, command below).
+- **Staff on older `v1.0` (before updater existed)** — *or if you switch to a brand-new Release Keystore (`ANDROID_KEYSTORE_BASE64`)*: Send this **`v1.2.0`** APK via WhatsApp **one final time** (if changing keystore, ask them to uninstall the old build once first). From `v1.2.0` onward, **every future GitHub Release updates in one tap inside the app forever — zero WhatsApp needed**.
+
+### Add GitHub Repository Secrets (Repo → Settings → Secrets and variables → Actions)
+
+Add all `VITE_*` variables from Step 3 (except Voroa-only build toggle) PLUS:
+1. Copy Base64 of your Firebase `google-services.json` (`GOOGLE_SERVICES_JSON_BASE64`):
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("P:\hsg\frontend\android\app\google-services.json")) | Set-Clipboard
+   ```
+2. Copy Base64 of your Windows Android Studio `debug.keystore` so GitHub APKs update **over existing phones without uninstalling** (`ANDROID_DEBUG_KEYSTORE_BASE64`):
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.android\debug.keystore")) | Set-Clipboard
+   ```
+   *(Or use a permanent Release `.jks` with `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.)*
+3. Once added, open **GitHub → Actions → Release Android APK & Sync Version Metadata** on tag **`v1.2.0`** and click **Re-run all jobs** if the first run paused on missing secrets.
+
+To build an APK manually on Android Studio anytime:
 ```powershell
 cd P:\hsg\frontend
 npm run build

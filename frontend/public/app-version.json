@@ -1,8 +1,8 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1",
-  "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases",
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
-  "notes": "Updated Scoutmaster Check-In/Check-Out flow, 3 History views, Selfie Camera Flip/Retake, accurate Android GPS geofencing, Admin Settings, and Admin Selfie viewer fixes.",
+  "notes": "Single-step cumulative update: permanent selfies, Firebase telemetry transfer & retrieval, simple English Weekly Performance emails with rank & 70%/85% tiers, and startup notifications.",
   "forceUpdate": false
 }
