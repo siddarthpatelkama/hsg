@@ -1,5 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { MapPin, Navigation } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import type { GeoJsonObject, Feature, Geometry } from 'geojson';
+import { MapPin, RefreshCw } from 'lucide-react';
 import type { PublicAnalyticsSummary } from '../../types/domain';
 
 type PublicAnalyticsDistrictRow =
@@ -10,430 +13,677 @@ export interface TelanganaFootprintMapCardProps {
   selectedMonth: string;
 }
 
-const TELANGANA_STATE_PATH =
-  'M 97 25 L 121 36 L 147 50 L 173 61 L 187 84 L 199 103 L 219 121 L 237 148 L 229 161 L 205 178 L 183 190 L 174 201 L 149 211 L 133 226 L 115 245 L 87 255 L 63 252 L 42 241 L 38 215 L 44 192 L 47 175 L 46 154 L 49 137 L 52 112 L 58 89 L 67 70 L 71 47 L 81 33 Z';
-
-interface DistrictPinCoord {
-  x: number;
-  y: number;
-  inTelangana: boolean;
+interface TelanganaGeoProperties {
+  dt_code?: string;
+  district?: string;
+  dtname?: string;
+  DTNAME?: string;
+  DISTRICT?: string;
+  DIST_NAME?: string;
+  district_name?: string;
+  District?: string;
+  name?: string;
+  NAME?: string;
+  dt_name?: string;
 }
 
-const DISTRICT_COORDS: Array<{ keywords: string[]; coord: DistrictPinCoord }> = [
-  { keywords: ['hyderabad', 'secunderabad', 'golconda', 'charminar'], coord: { x: 94, y: 172, inTelangana: true } },
-  { keywords: ['medchal', 'malkajgiri', 'kompally', 'alwal', 'kapra'], coord: { x: 96, y: 152, inTelangana: true } },
-  { keywords: ['medipally', 'uppal', 'ghatkesar', 'boduppal'], coord: { x: 112, y: 168, inTelangana: true } },
-  { keywords: ['swarnagiri', 'yadadri', 'bhuvanagiri', 'bhongir', 'bibinagar'], coord: { x: 129, y: 158, inTelangana: true } },
-  { keywords: ['atmakur', 'wanaparthy'], coord: { x: 70, y: 222, inTelangana: true } },
-  { keywords: ['rangareddy', 'ranga reddy', 'shamshabad', 'rajendranagar', 'ibrahimpatnam'], coord: { x: 82, y: 187, inTelangana: true } },
-  { keywords: ['sangareddy', 'patancheru', 'zaheerabad'], coord: { x: 70, y: 154, inTelangana: true } },
-  { keywords: ['vikarabad', 'tandur', 'parigi'], coord: { x: 61, y: 174, inTelangana: true } },
-  { keywords: ['siddipet', 'gajwel', 'husnabad'], coord: { x: 115, y: 128, inTelangana: true } },
-  { keywords: ['karimnagar', 'huzurabad'], coord: { x: 130, y: 109, inTelangana: true } },
-  { keywords: ['warangal', 'narsampet'], coord: { x: 158, y: 137, inTelangana: true } },
-  { keywords: ['hanumakonda', 'hanamkonda', 'kazipet'], coord: { x: 147, y: 129, inTelangana: true } },
-  { keywords: ['khammam', 'madhira', 'wyra'], coord: { x: 185, y: 177, inTelangana: true } },
-  { keywords: ['bhadradri', 'kothagudem', 'bhadrachalam', 'palwancha'], coord: { x: 210, y: 159, inTelangana: true } },
-  { keywords: ['nalgonda', 'miryalaguda', 'devarakonda'], coord: { x: 138, y: 188, inTelangana: true } },
-  { keywords: ['suryapet', 'kodad', 'huzurnagar'], coord: { x: 157, y: 183, inTelangana: true } },
-  { keywords: ['mahabubnagar', 'jadcherla'], coord: { x: 69, y: 205, inTelangana: true } },
-  { keywords: ['nagarkurnool', 'kalwakurthy', 'achampet'], coord: { x: 92, y: 220, inTelangana: true } },
-  { keywords: ['nizamabad', 'bodhan', 'armoor'], coord: { x: 75, y: 96, inTelangana: true } },
-  { keywords: ['kamareddy', 'banswada'], coord: { x: 88, y: 116, inTelangana: true } },
-  { keywords: ['medak', 'narsapur', 'toopran'], coord: { x: 84, y: 131, inTelangana: true } },
-  { keywords: ['adilabad', 'utnoor'], coord: { x: 98, y: 39, inTelangana: true } },
-  { keywords: ['nirmal', 'bhainsa'], coord: { x: 88, y: 71, inTelangana: true } },
-  { keywords: ['mancherial', 'bellampalli'], coord: { x: 147, y: 84, inTelangana: true } },
-  { keywords: ['jagtial', 'korutla', 'metpally'], coord: { x: 119, y: 89, inTelangana: true } },
-  { keywords: ['peddapalli', 'ramagundam', 'godavarikhani'], coord: { x: 143, y: 99, inTelangana: true } },
-  { keywords: ['jogulamba', 'gadwal', 'alampur'], coord: { x: 59, y: 235, inTelangana: true } },
-  { keywords: ['narayanpet', 'makthal'], coord: { x: 46, y: 205, inTelangana: true } },
-  { keywords: ['mahabubabad', 'dornakal'], coord: { x: 177, y: 157, inTelangana: true } },
-  { keywords: ['jangaon', 'station ghanpur'], coord: { x: 131, y: 149, inTelangana: true } },
-  { keywords: ['mulugu', 'eturunagaram'], coord: { x: 174, y: 123, inTelangana: true } },
-  { keywords: ['bhupalpally', 'jayashankar'], coord: { x: 170, y: 109, inTelangana: true } },
-  { keywords: ['kumuram', 'komaram', 'asifabad', 'kagaznagar'], coord: { x: 139, y: 56, inTelangana: true } },
-  { keywords: ['sircilla', 'rajanna', 'vemulawada'], coord: { x: 113, y: 112, inTelangana: true } },
-  {
-    keywords: ['tiruvallur', 'chennai', 'vel tech', 'tamil', 'outstation'],
-    coord: { x: 234, y: 234, inTelangana: false },
-  },
-];
+interface TelanganaGeoFeatureCollection {
+  type: 'FeatureCollection';
+  features: Array<Feature<Geometry, TelanganaGeoProperties>>;
+}
 
-const FALLBACK_INNER_COORDS: DistrictPinCoord[] = [
-  { x: 104, y: 144, inTelangana: true },
-  { x: 132, y: 168, inTelangana: true },
-  { x: 92, y: 184, inTelangana: true },
-  { x: 152, y: 144, inTelangana: true },
-  { x: 112, y: 202, inTelangana: true },
-  { x: 122, y: 124, inTelangana: true },
-];
+interface NormalizedDistrictMetrics {
+  campuses: number;
+  punches: number;
+  completedShifts: number;
+  insidePunches: number;
+  insideRate: number | null;
+}
 
-function resolveDistrictPinCoord(
-  districtName: string,
-  index: number
-): DistrictPinCoord {
-  const lower = districtName.trim().toLowerCase();
-  for (const entry of DISTRICT_COORDS) {
-    if (entry.keywords.some((kw) => lower.includes(kw))) {
-      return entry.coord;
+const DISTRICT_ALIAS_TO_CANONICAL: Record<string, string> = {
+  rangareddy: 'rangareddy',
+  medchalmalkajgiri: 'medchalmalkajgiri',
+  medchal: 'medchalmalkajgiri',
+  malkajgiri: 'medchalmalkajgiri',
+  yadadri: 'yadadribhuvanagiri',
+  yadadribhuvanagiri: 'yadadribhuvanagiri',
+  bhuvanagiri: 'yadadribhuvanagiri',
+  hanumakonda: 'warangalurban',
+  hanamkonda: 'warangalurban',
+  warangalurban: 'warangalurban',
+  warangal: 'warangalrural',
+  warangalrural: 'warangalrural',
+  bhadradrikothagudem: 'bhadradrikothagudem',
+  kothagudem: 'bhadradrikothagudem',
+  jayashankarbhupalapally: 'jayashankarbhupalapally',
+  bhupalpally: 'jayashankarbhupalapally',
+  jogulambagadwal: 'jogulambagadwal',
+  gadwal: 'jogulambagadwal',
+  rajannasircilla: 'rajannasircilla',
+  sircilla: 'rajannasircilla',
+  komarambheem: 'komarambheem',
+  kumurambheem: 'komarambheem',
+  kumurambheemasifabad: 'komarambheem',
+  asifabad: 'komarambheem',
+};
+
+function normalizeDistrictKey(value: string): string {
+  const cleaned = String(value || '')
+    .toLowerCase()
+    .replace(/\bdistrict\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+  return DISTRICT_ALIAS_TO_CANONICAL[cleaned] ?? cleaned;
+}
+
+function getFeatureDistrictName(
+  feature: Feature<Geometry, TelanganaGeoProperties>
+): string {
+  const p = feature.properties || {};
+  const candidate =
+    p.district ??
+    p.dtname ??
+    p.DTNAME ??
+    p.DISTRICT ??
+    p.DIST_NAME ??
+    p.district_name ??
+    p.District ??
+    p.name ??
+    p.NAME ??
+    p.dt_name;
+  return String(candidate || 'Unknown District').trim();
+}
+
+function getChoroplethFill(metrics: NormalizedDistrictMetrics | null): string {
+  if (!metrics) return '#e9f3ec';
+  if (metrics.campuses >= 10) return '#087443';
+  if (metrics.campuses >= 5) return '#15965b';
+  if (metrics.campuses > 0) return '#7bc99b';
+  return '#e9f3ec';
+}
+
+function buildPolygonStyle(
+  metrics: NormalizedDistrictMetrics | null,
+  isSelected: boolean
+): L.PathOptions {
+  return {
+    fillColor: getChoroplethFill(metrics),
+    weight: isSelected ? 3 : 1.5,
+    opacity: 1,
+    color: isSelected ? '#064e3b' : '#ffffff',
+    fillOpacity: isSelected ? 0.98 : metrics ? 0.85 : 0.65,
+  };
+}
+
+export const TelanganaFootprintMapCard: React.FC<
+  TelanganaFootprintMapCardProps
+> = ({ districtRows, selectedMonth }) => {
+  const [geoData, setGeoData] =
+    useState<TelanganaGeoFeatureCollection | null>(null);
+  const [geoError, setGeoError] = useState<string>('');
+  const [selectedDistrictName, setSelectedDistrictName] = useState<
+    string | null
+  >(null);
+  const [filterMode, setFilterMode] = useState<'all' | 'active'>('all');
+
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const geoLayerRef = useRef<L.GeoJSON | null>(null);
+  const layerByKeyRef = useRef<Map<string, L.Layer>>(new Map());
+  const selectedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/data/telangana-districts.geojson')
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error('Could not load Telangana district boundaries.');
+        }
+        return res.json() as Promise<TelanganaGeoFeatureCollection>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (!data?.features?.length) {
+          throw new Error('Telangana GeoJSON contains no district features.');
+        }
+        setGeoData(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setGeoError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load Telangana district boundaries.'
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Build normalized lookup exclusively for recognizable Telangana district polygons;
+  // do NOT force sub-district mandal strings or outstation names onto wrong polygons.
+  const { districtMetricsMap, recognizedGeoKeys } = useMemo(() => {
+    const keys = new Set<string>();
+    if (geoData) {
+      for (const f of geoData.features) {
+        keys.add(normalizeDistrictKey(getFeatureDistrictName(f)));
+      }
     }
-  }
-  return FALLBACK_INNER_COORDS[index % FALLBACK_INNER_COORDS.length];
-}
 
-function getPinFillColor(row: PublicAnalyticsDistrictRow): string {
-  if (row.total_punches === 0) return '#64748B';
-  if (row.compliance_pct !== null && row.compliance_pct >= 90) return '#15803D';
-  return '#0B2545';
-}
+    const map = new Map<string, NormalizedDistrictMetrics>();
+    for (const row of districtRows) {
+      const key = normalizeDistrictKey(row.district);
+      // Only match cleanly to an official Telangana district key
+      if (geoData && !keys.has(key)) {
+        continue;
+      }
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, {
+          campuses: row.campuses,
+          punches: row.total_punches,
+          completedShifts: row.completed_shifts,
+          insidePunches: row.inside_punches,
+          insideRate: row.compliance_pct,
+        });
+      } else {
+        const nextPunches = prev.punches + row.total_punches;
+        const nextInside = prev.insidePunches + row.inside_punches;
+        map.set(key, {
+          campuses: prev.campuses + row.campuses,
+          punches: nextPunches,
+          completedShifts: prev.completedShifts + row.completed_shifts,
+          insidePunches: nextInside,
+          insideRate:
+            nextPunches > 0
+              ? Math.round((nextInside / nextPunches) * 1000) / 10
+              : null,
+        });
+      }
+    }
+    return { districtMetricsMap: map, recognizedGeoKeys: keys };
+  }, [districtRows, geoData]);
 
-export const TelanganaFootprintMapCard: React.FC<TelanganaFootprintMapCardProps> = ({
-  districtRows,
-  selectedMonth,
-}) => {
-  const [selectedDistrictName, setSelectedDistrictName] = useState<string | null>(
-    null
+  // Any raw Supabase rows that are sub-district mandal labels or outside Telangana
+  const unmappedRows = useMemo(() => {
+    if (!geoData) return [] as PublicAnalyticsDistrictRow[];
+    return districtRows.filter(
+      (r) => !recognizedGeoKeys.has(normalizeDistrictKey(r.district))
+    );
+  }, [districtRows, geoData, recognizedGeoKeys]);
+
+  const mappedDistrictList = useMemo(() => {
+    if (!geoData) return [];
+    return geoData.features
+      .map((feature) => {
+        const name = getFeatureDistrictName(feature);
+        const key = normalizeDistrictKey(name);
+        const metrics = districtMetricsMap.get(key) ?? null;
+        return { name, key, metrics };
+      })
+      .sort((a, b) => {
+        const aScore = a.metrics ? a.metrics.campuses * 100 + a.metrics.punches : -1;
+        const bScore = b.metrics ? b.metrics.campuses * 100 + b.metrics.punches : -1;
+        if (bScore !== aScore) return bScore - aScore;
+        return a.name.localeCompare(b.name);
+      });
+  }, [geoData, districtMetricsMap]);
+
+  const visibleDistrictList = useMemo(() => {
+    if (filterMode === 'active') {
+      const onlyActive = mappedDistrictList.filter((d) => d.metrics !== null);
+      return onlyActive.length > 0 ? onlyActive : mappedDistrictList;
+    }
+    return mappedDistrictList;
+  }, [mappedDistrictList, filterMode]);
+
+  const activeDistrict = useMemo(() => {
+    if (mappedDistrictList.length === 0) return null;
+    if (selectedDistrictName) {
+      const exact = mappedDistrictList.find(
+        (d) => d.name === selectedDistrictName
+      );
+      if (exact) return exact;
+    }
+    return (
+      mappedDistrictList.find((d) => d.metrics !== null) ??
+      mappedDistrictList[0]
+    );
+  }, [mappedDistrictList, selectedDistrictName]);
+
+  selectedKeyRef.current = activeDistrict?.key ?? null;
+
+  const totalMappedCampuses = useMemo(
+    () =>
+      Array.from(districtMetricsMap.values()).reduce(
+        (sum, item) => sum + item.campuses,
+        0
+      ),
+    [districtMetricsMap]
   );
 
-  const mappedPins = useMemo(() => {
-    const placed: Array<
-      DistrictPinCoord & { row: PublicAnalyticsDistrictRow }
-    > = [];
-    districtRows.forEach((row, index) => {
-      const base = resolveDistrictPinCoord(row.district, index);
-      let x = base.x;
-      let y = base.y;
-      // Nudge pins cleanly apart if two regional mandals share close geography
-      for (const prev of placed) {
-        const dx = x - prev.x;
-        const dy = y - prev.y;
-        if (Math.hypot(dx, dy) < 13) {
-          x += index % 2 === 0 ? 11 : -11;
-          y += index % 3 === 0 ? -9 : 9;
+  const totalMappedPunches = useMemo(
+    () =>
+      Array.from(districtMetricsMap.values()).reduce(
+        (sum, item) => sum + item.punches,
+        0
+      ),
+    [districtMetricsMap]
+  );
+
+  // Initialize Leaflet + OpenStreetMap/CARTO Positron + GeoJSON polygons
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container || !geoData) return undefined;
+    if (typeof L.map !== 'function') return undefined;
+
+    try {
+      if (mapRef.current) {
+        mapRef.current.remove();
+        mapRef.current = null;
+      }
+
+      const map = L.map(container, {
+        center: [17.9, 79.0],
+        zoom: 7,
+        minZoom: 6,
+        maxZoom: 11,
+        scrollWheelZoom: false,
+        zoomControl: true,
+      });
+
+      if (typeof L.tileLayer === 'function') {
+        L.tileLayer(
+          'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+          {
+            attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+            subdomains: 'abcd',
+            maxZoom: 18,
+          }
+        ).addTo(map);
+      }
+
+      layerByKeyRef.current.clear();
+
+      if (typeof L.geoJSON === 'function') {
+        const geoLayer = L.geoJSON(geoData as unknown as GeoJsonObject, {
+          style: (feature) => {
+            if (!feature) return buildPolygonStyle(null, false);
+            const fname = getFeatureDistrictName(
+              feature as Feature<Geometry, TelanganaGeoProperties>
+            );
+            const key = normalizeDistrictKey(fname);
+            const metrics = districtMetricsMap.get(key) ?? null;
+            return buildPolygonStyle(metrics, selectedKeyRef.current === key);
+          },
+          onEachFeature: (feature, layer) => {
+            const typed = feature as Feature<Geometry, TelanganaGeoProperties>;
+            const name = getFeatureDistrictName(typed);
+            const key = normalizeDistrictKey(name);
+            const metrics = districtMetricsMap.get(key) ?? null;
+            layerByKeyRef.current.set(key, layer);
+
+            const tooltipText = metrics
+              ? `${name} · ${metrics.campuses} campuses · ${metrics.punches} punches${
+                  metrics.insideRate !== null
+                    ? ` · ${metrics.insideRate}% inside`
+                    : ''
+                }`
+              : `${name} · No mapped campuses`;
+
+            if ('bindTooltip' in layer && typeof layer.bindTooltip === 'function') {
+              layer.bindTooltip(tooltipText, {
+                sticky: true,
+                direction: 'top',
+                className: 'hsg-district-tooltip',
+              });
+            }
+
+            layer.on({
+              mouseover: (event: L.LeafletMouseEvent) => {
+                const target = event.target as L.Path;
+                target.setStyle({
+                  weight: 3,
+                  color: '#064e3b',
+                  fillOpacity: 1,
+                });
+                if (typeof target.bringToFront === 'function') {
+                  target.bringToFront();
+                }
+              },
+              mouseout: (event: L.LeafletMouseEvent) => {
+                const target = event.target as L.Path;
+                target.setStyle(
+                  buildPolygonStyle(metrics, selectedKeyRef.current === key)
+                );
+              },
+              click: () => {
+                setSelectedDistrictName(name);
+              },
+            });
+          },
+        }).addTo(map);
+
+        geoLayerRef.current = geoLayer;
+
+        if (typeof geoLayer.getBounds === 'function') {
+          const bounds = geoLayer.getBounds();
+          if (bounds?.isValid?.()) {
+            map.fitBounds(bounds, { padding: [16, 16] });
+          }
         }
       }
-      placed.push({ x, y, inTelangana: base.inTelangana, row });
-    });
-    return placed;
-  }, [districtRows]);
 
-  const activePin = useMemo(() => {
-    if (mappedPins.length === 0) return null;
-    if (selectedDistrictName) {
-      const found = mappedPins.find(
-        (p) => p.row.district === selectedDistrictName
-      );
-      if (found) return found;
+      mapRef.current = map;
+      window.setTimeout(() => {
+        try {
+          mapRef.current?.invalidateSize();
+        } catch {
+          // Ignore size invalidation if already unmounted
+        }
+      }, 150);
+
+      return () => {
+        layerByKeyRef.current.clear();
+        geoLayerRef.current = null;
+        if (mapRef.current) {
+          mapRef.current.remove();
+          mapRef.current = null;
+        }
+      };
+    } catch {
+      return undefined;
     }
-    return mappedPins[0];
-  }, [mappedPins, selectedDistrictName]);
+  }, [geoData, districtMetricsMap]);
 
-  const outstationPins = mappedPins.filter((p) => !p.inTelangana);
+  // Keep selected polygon border highlighted cleanly when user clicks table list
+  useEffect(() => {
+    layerByKeyRef.current.forEach((layer, key) => {
+      const path = layer as L.Path;
+      if (typeof path.setStyle !== 'function') return;
+      const metrics = districtMetricsMap.get(key) ?? null;
+      const isSelected = activeDistrict?.key === key;
+      path.setStyle(buildPolygonStyle(metrics, isSelected));
+      if (isSelected && typeof path.bringToFront === 'function') {
+        path.bringToFront();
+      }
+    });
+  }, [activeDistrict, districtMetricsMap]);
 
   return (
     <section
       data-testid="telangana-district-map-card"
-      className="overflow-hidden rounded-xl border border-[#E5E5E0] bg-white"
+      className="overflow-hidden rounded-xl border border-[#EAEAEA] bg-white"
     >
-      {/* Header matching Swiss Minimalist footprint design */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAEAEA] px-5 py-4 sm:px-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAEAEA] px-5 py-4 sm:px-6">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#C6E7D1] bg-[#EDF7F0] text-[#15803D]">
             <MapPin className="h-4 w-4" strokeWidth={2} />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-[#0F172A] sm:text-base">
+            <span className="block text-[10px] font-bold uppercase tracking-widest text-[#15803D]">
+              Geographical Analytics · {selectedMonth}
+            </span>
+            <h2 className="text-base font-semibold text-[#111827] sm:text-lg">
               Regional District Footprint
             </h2>
             <p className="text-xs text-slate-500">
-              Campus distribution and real-time verification impact across Telangana
+              Interactive Telangana 33-district map &amp; real-time verification activity
             </p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E5E0] bg-[#FBFBFA] px-2.5 py-1 text-[11px] font-medium text-slate-600">
-          <Navigation className="h-3 w-3 text-[#15803D]" />
-          Interactive Map · {districtRows.length} Hub(s)
-        </span>
+
+        <div className="text-right tabular-nums">
+          <strong className="block font-mono text-2xl font-bold text-[#087443]">
+            {geoData?.features.length ?? '--'}
+          </strong>
+          <span className="text-[11px] text-slate-500">District polygons</span>
+        </div>
       </div>
 
-      {districtRows.length === 0 ? (
-        <p className="px-6 py-12 text-center text-xs text-slate-500">
-          No active campus district data recorded yet for {selectedMonth}.
-        </p>
+      {/* Summary Strip */}
+      <div className="grid grid-cols-1 divide-y divide-[#EAEAEA] border-b border-[#EAEAEA] bg-[#FBFBFA] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <div className="px-5 py-3">
+          <span className="block text-[11px] text-slate-500">
+            Mapped District Campuses
+          </span>
+          <strong className="mt-0.5 block font-mono text-xl font-semibold tabular-nums text-[#087443]">
+            {totalMappedCampuses}
+          </strong>
+        </div>
+        <div className="px-5 py-3">
+          <span className="block text-[11px] text-slate-500">
+            Mapped District Punches
+          </span>
+          <strong className="mt-0.5 block font-mono text-xl font-semibold tabular-nums text-[#087443]">
+            {totalMappedPunches}
+          </strong>
+        </div>
+        <div className="px-5 py-3">
+          <span className="block text-[11px] text-slate-500">
+            Matched Districts Active
+          </span>
+          <strong className="mt-0.5 block font-mono text-xl font-semibold tabular-nums text-[#0B2545]">
+            {districtMetricsMap.size}
+            {unmappedRows.length > 0 && (
+              <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                (+{unmappedRows.length} locality tag{unmappedRows.length > 1 ? 's' : ''})
+              </span>
+            )}
+          </strong>
+        </div>
+      </div>
+
+      {geoError ? (
+        <div className="p-6 text-xs text-red-800">
+          <p className="font-semibold">Unable to load Telangana district map</p>
+          <p className="mt-1 text-red-700">{geoError}</p>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 divide-y divide-[#EAEAEA] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-          {/* Left 5: Interactive Telangana Outline SVG Map + Active Pin Impact */}
-          <div className="flex flex-col justify-between bg-[#FBFBFA] p-5 lg:col-span-5">
-            <div className="relative flex flex-col items-center">
-              <svg
-                viewBox="0 0 280 272"
-                role="img"
-                aria-label="Interactive Telangana district attendance impact map"
-                className="h-60 w-full max-w-[290px] select-none sm:h-64"
-              >
-                {/* Telangana State Silhouette */}
-                <path
-                  d={TELANGANA_STATE_PATH}
-                  fill="#EDF7F0"
-                  stroke="#5E8B73"
-                  strokeWidth="1.75"
-                  strokeLinejoin="round"
-                />
+        <div className="grid grid-cols-1 gap-5 p-5 lg:grid-cols-12">
+          {/* Left 7: Real Leaflet + GeoJSON Interactive Telangana Map */}
+          <div className="lg:col-span-7">
+            <div className="relative h-[400px] overflow-hidden rounded-xl border border-[#E2ECE5] bg-[#F2F7F3] sm:h-[470px]">
+              {!geoData && (
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  Loading Telangana district boundaries...
+                </div>
+              )}
+              <div
+                ref={mapContainerRef}
+                data-testid="telangana-leaflet-map"
+                className="h-full w-full"
+              />
+            </div>
+          </div>
 
-                {/* Subtle state grid lines */}
-                <line
-                  x1="36"
-                  y1="145"
-                  x2="236"
-                  y2="145"
-                  stroke="#D3E7DA"
-                  strokeWidth="0.75"
-                  strokeDasharray="3 3"
-                />
-                <line
-                  x1="125"
-                  y1="30"
-                  x2="125"
-                  y2="248"
-                  stroke="#D3E7DA"
-                  strokeWidth="0.75"
-                  strokeDasharray="3 3"
-                />
+          {/* Right 5: Interactive District Inspector & Searchable 33-District Panel */}
+          <aside className="flex flex-col justify-between rounded-xl border border-[#E7EEE8] bg-[#FBFBFA] p-4 lg:col-span-5">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#111827]">
+                    District Overview
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Click any map polygon or row below
+                  </p>
+                </div>
+                <div className="inline-flex rounded-md border border-[#EAEAEA] bg-white p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('all')}
+                    className={`rounded px-2 py-0.5 font-medium transition ${
+                      filterMode === 'all'
+                        ? 'bg-[#087443] text-white'
+                        : 'text-slate-600 hover:text-[#111827]'
+                    }`}
+                  >
+                    All 33
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('active')}
+                    className={`rounded px-2 py-0.5 font-medium transition ${
+                      filterMode === 'active'
+                        ? 'bg-[#087443] text-white'
+                        : 'text-slate-600 hover:text-[#111827]'
+                    }`}
+                  >
+                    Active ({districtMetricsMap.size})
+                  </button>
+                </div>
+              </div>
 
-                {/* Outstation external link arc if any non-TG campus exists */}
-                {outstationPins.length > 0 && (
-                  <g>
-                    <line
-                      x1="94"
-                      y1="172"
-                      x2={outstationPins[0].x}
-                      y2={outstationPins[0].y}
-                      stroke="#94A3B8"
-                      strokeWidth="1"
-                      strokeDasharray="3 3"
-                    />
-                    <rect
-                      x="194"
-                      y="214"
-                      width="78"
-                      height="38"
-                      rx="6"
-                      fill="#FFFFFF"
-                      stroke="#CBD5E1"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x="202"
-                      y="226"
-                      fontSize="7.5"
-                      fontWeight="600"
-                      fill="#64748B"
-                    >
-                      EXTERNAL HUB
-                    </text>
-                  </g>
-                )}
+              {/* Selected District Real-Time Impact Box */}
+              {activeDistrict && (
+                <div
+                  data-testid="map-selected-district-impact"
+                  className="mt-3 rounded-lg border-l-4 border-[#15803D] bg-[#EAF6EE] p-3.5"
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#15803D]">
+                    Selected District
+                  </span>
+                  <h4 className="mt-1 text-base font-bold text-[#142C24]">
+                    {activeDistrict.name}
+                  </h4>
+                  {activeDistrict.metrics ? (
+                    <div className="mt-2 grid grid-cols-3 gap-2 border-t border-[#C6E7D1] pt-2 text-xs tabular-nums">
+                      <div>
+                        <span className="block text-[10px] text-slate-600">
+                          Campuses
+                        </span>
+                        <strong className="font-mono text-sm text-[#087443]">
+                          {activeDistrict.metrics.campuses}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-600">
+                          Punches
+                        </span>
+                        <strong className="font-mono text-sm text-[#0B2545]">
+                          {activeDistrict.metrics.punches}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-600">
+                          Inside Rate
+                        </span>
+                        <strong className="font-mono text-sm text-[#15803D]">
+                          {activeDistrict.metrics.insideRate !== null
+                            ? `${activeDistrict.metrics.insideRate}%`
+                            : '-'}
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-1.5 text-xs text-slate-600">
+                      No campuses assigned in this district yet.
+                    </p>
+                  )}
+                </div>
+              )}
 
-                {/* Interactive District Pins */}
-                {mappedPins.map((pin) => {
-                  const isActive =
-                    activePin?.row.district === pin.row.district;
-                  const fill = getPinFillColor(pin.row);
-                  const baseRadius = pin.row.total_punches > 0 ? 5.5 : 4.5;
+              {/* Choropleth Legend */}
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-[#EAEAEA] pb-3 text-[11px] text-slate-600">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#087443]" />
+                  10+ campuses
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#15965b]" />
+                  5-9 campuses
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#7bc99b]" />
+                  1-4 campuses
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-full border border-[#bdd5c4] bg-[#e9f3ec]" />
+                  No data
+                </span>
+              </div>
+
+              {/* Scrollable District List */}
+              <div className="mt-2 max-h-48 space-y-1 overflow-y-auto pr-1">
+                {visibleDistrictList.map((d) => {
+                  const isSelected = activeDistrict?.key === d.key;
+                  const slug = d.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
                   return (
-                    <g
-                      key={pin.row.district}
-                      data-testid={`map-pin-${pin.row.district
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, '-')}`}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`${pin.row.district}: ${pin.row.campuses} campuses, ${pin.row.total_punches} punches`}
-                      onClick={() => setSelectedDistrictName(pin.row.district)}
-                      onMouseEnter={() =>
-                        setSelectedDistrictName(pin.row.district)
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedDistrictName(pin.row.district);
-                        }
-                      }}
-                      className="cursor-pointer focus:outline-none"
+                    <button
+                      key={d.name}
+                      type="button"
+                      data-testid={`district-row-${slug}`}
+                      onClick={() => setSelectedDistrictName(d.name)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md border-b border-[#EDF1EE] px-2.5 py-2 text-left text-xs transition ${
+                        isSelected
+                          ? 'bg-[#EAF6EE] font-semibold text-[#0B2545]'
+                          : 'bg-transparent text-slate-700 hover:bg-white'
+                      }`}
                     >
-                      {isActive && (
-                        <>
-                          <circle
-                            cx={pin.x}
-                            cy={pin.y}
-                            r={13}
-                            fill={fill}
-                            fillOpacity="0.14"
-                          />
-                          <circle
-                            cx={pin.x}
-                            cy={pin.y}
-                            r={9}
-                            fill="none"
-                            stroke={fill}
-                            strokeWidth="1.25"
-                            strokeOpacity="0.55"
-                          />
-                        </>
-                      )}
-                      <circle
-                        cx={pin.x}
-                        cy={pin.y}
-                        r={isActive ? baseRadius + 1.5 : baseRadius}
-                        fill={fill}
-                        stroke="#FFFFFF"
-                        strokeWidth="1.75"
-                      />
-                    </g>
+                      <span className="truncate">{d.name}</span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                        {d.metrics ? (
+                          <span className="rounded-full bg-[#DCFCE7] px-2 py-0.5 font-semibold text-[#15803D]">
+                            {d.metrics.campuses}c · {d.metrics.punches}p
+                            {d.metrics.insideRate !== null
+                              ? ` · ${d.metrics.insideRate}%`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">No data</span>
+                        )}
+                      </span>
+                    </button>
                   );
                 })}
-              </svg>
-
-              {/* Map Legend */}
-              <div className="mt-1 flex flex-wrap items-center justify-center gap-3 text-[11px] text-slate-600">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#15803D]" />
-                  Verified &ge;90%
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#0B2545]" />
-                  Active Hub
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#64748B]" />
-                  Standby
-                </span>
               </div>
             </div>
 
-            {/* Real-Time Pin Impact Detail Strip */}
-            {activePin && (
+            {/* Sub-district / Outstation rows surfaced transparently without guessing GeoJSON */}
+            {unmappedRows.length > 0 && (
               <div
-                data-testid="map-selected-district-impact"
-                className="mt-4 rounded-lg border border-[#E5E5E0] bg-white px-3.5 py-2.5"
+                data-testid="unmapped-locality-clusters"
+                className="mt-3 rounded-lg border border-[#EAEAEA] bg-white p-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-[#0F172A]">
-                    {activePin.row.district}
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                      activePin.row.compliance_pct !== null
-                        ? 'bg-[#DCFCE7] text-[#15803D]'
-                        : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {activePin.row.compliance_pct !== null
-                      ? `${activePin.row.compliance_pct}% inside`
-                      : 'No punches yet'}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 tabular-nums">
-                  <span>
-                    <strong className="font-mono text-[#0F172A]">
-                      {activePin.row.campuses}
-                    </strong>{' '}
-                    campuses
-                  </span>
-                  <span>
-                    <strong className="font-mono text-[#0F172A]">
-                      {activePin.row.total_punches}
-                    </strong>{' '}
-                    punches
-                  </span>
-                  <span>
-                    <strong className="font-mono text-[#0B2545]">
-                      {activePin.row.completed_shifts}
-                    </strong>{' '}
-                    shifts done
-                  </span>
-                  <span>
-                    <strong className="font-mono text-[#15803D]">
-                      {activePin.row.inside_punches}
-                    </strong>{' '}
-                    in fence
-                  </span>
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Mandal / External Locality Entries ({unmappedRows.length})
+                </p>
+                <div className="mt-1.5 space-y-1 text-[11px] tabular-nums">
+                  {unmappedRows.map((row) => (
+                    <div
+                      key={row.district}
+                      className="flex items-center justify-between gap-2 text-slate-700"
+                    >
+                      <span className="truncate">{row.district}</span>
+                      <span className="shrink-0 font-mono text-slate-600">
+                        {row.campuses}c · {row.total_punches}p
+                        {row.compliance_pct !== null
+                          ? ` · ${row.compliance_pct}%`
+                          : ''}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
-          </div>
-
-          {/* Right 7: Clean Synchronized District Metrics Table */}
-          <div className="flex flex-col justify-between overflow-x-auto lg:col-span-7">
-            <table className="min-w-full divide-y divide-[#EAEAEA] text-left text-xs">
-              <thead className="bg-[#FAFAFA] text-[11px] font-medium text-slate-500">
-                <tr>
-                  <th className="px-5 py-3">District</th>
-                  <th className="px-3 py-3 text-right">Campuses</th>
-                  <th className="px-3 py-3 text-right">Punches</th>
-                  <th className="px-3 py-3 text-right hidden sm:table-cell">
-                    Shifts Done
-                  </th>
-                  <th className="px-5 py-3 text-right">Inside %</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EAEAEA]">
-                {districtRows.map((d) => {
-                  const isSelected = activePin?.row.district === d.district;
-                  return (
-                    <tr
-                      key={d.district}
-                      data-testid={`district-row-${d.district
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, '-')}`}
-                      onClick={() => setSelectedDistrictName(d.district)}
-                      onMouseEnter={() => setSelectedDistrictName(d.district)}
-                      className={`cursor-pointer transition ${
-                        isSelected ? 'bg-[#EDF7F0]/75' : 'hover:bg-[#FAFAFA]'
-                      }`}
-                    >
-                      <td className="px-5 py-3 font-medium text-[#0F172A]">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: getPinFillColor(d) }}
-                          />
-                          <span
-                            className={
-                              isSelected ? 'font-semibold text-[#0B2545]' : ''
-                            }
-                          >
-                            {d.district}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
-                        {d.campuses}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums text-[#0F172A]">
-                        {d.total_punches}
-                      </td>
-                      <td className="hidden px-3 py-3 text-right font-mono tabular-nums text-slate-600 sm:table-cell">
-                        {d.completed_shifts}
-                      </td>
-                      <td className="px-5 py-3 text-right font-mono tabular-nums">
-                        {d.compliance_pct !== null ? (
-                          <span className="inline-block rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D]">
-                            {d.compliance_pct}%
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          </aside>
         </div>
       )}
+
+      {/* Footer */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EAEAEA] bg-[#FBFBFA] px-5 py-2.5 text-[11px] text-slate-500 sm:px-6">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
+          District-level live telemetry
+        </span>
+        <span>
+          Source: 33 Telangana district GeoJSON boundaries (CartoDB Positron / OSM)
+        </span>
+      </div>
     </section>
   );
 };

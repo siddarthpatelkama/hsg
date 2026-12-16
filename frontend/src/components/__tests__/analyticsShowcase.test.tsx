@@ -28,6 +28,39 @@ import { ProfileMetricsTab } from '../admin/ProfileMetricsTab';
 import { AttendanceActionCard } from '../employee/AttendanceActionCard';
 import { PublicAnalyticsPage } from '../../pages/PublicAnalyticsPage';
 
+const REAL_TELANGANA_GEOJSON = JSON.parse(
+  readFileSync(
+    resolve(__dirname, '../../../public/data/telangana-districts.geojson'),
+    'utf8'
+  )
+) as { type: string; features: Array<{ properties: Record<string, unknown> }> };
+
+vi.mock('leaflet', () => {
+  const makeInstance = () => {
+    const inst = {
+      remove: vi.fn(),
+      setView: vi.fn(),
+      panTo: vi.fn(),
+      fitBounds: vi.fn(),
+      getZoom: vi.fn(() => 7),
+      invalidateSize: vi.fn(),
+      on: vi.fn(),
+      addTo: vi.fn(() => inst),
+      setStyle: vi.fn(),
+      bringToFront: vi.fn(),
+      bindTooltip: vi.fn(),
+      getBounds: vi.fn(() => ({ isValid: () => true })),
+    };
+    return inst;
+  };
+  const LMock = {
+    map: vi.fn(() => makeInstance()),
+    tileLayer: vi.fn(() => ({ addTo: vi.fn() })),
+    geoJSON: vi.fn(() => makeInstance()),
+  };
+  return { default: LMock, ...LMock };
+});
+
 const TEST_SCHOOL: School = {
   id: 'sch-analytics-1',
   name: 'ZPHS Siddipet Central',
@@ -389,6 +422,16 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
     const rpcSpy = vi
       .spyOn(dataClient, 'getPublicAnalyticsSummary')
       .mockResolvedValue(summaryFixture);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : String((input as Request).url);
+      if (url.includes('telangana-districts.geojson')) {
+        return {
+          ok: true,
+          json: async () => REAL_TELANGANA_GEOJSON,
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    });
     const navHome = vi.fn();
 
     render(<PublicAnalyticsPage onNavigateHome={navHome} />);
@@ -397,6 +440,8 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
       await screen.findByText(/Telangana Operations & App Usage Analytics/i)
     ).toBeTruthy();
     expect(rpcSpy).toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(REAL_TELANGANA_GEOJSON.features).toHaveLength(33);
     expect(screen.getByTestId('public-kpi-campuses').textContent).toBe('11');
     expect(
       screen.getByTestId('public-kpi-shift-completion').textContent
@@ -410,25 +455,23 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
     expect(screen.queryByTestId('copy-linkedin-post-btn')).toBeNull();
     expect(screen.queryByTestId('linkedin-post-draft-panel')).toBeNull();
 
-    // Interactive Telangana Regional District Footprint map + synchronized table
+    // Interactive Telangana 33-district GeoJSON map + synchronized table
     expect(screen.getByTestId('telangana-district-map-card')).toBeTruthy();
-    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
-      'Medchal-Malkajgiri'
-    );
-    fireEvent.click(screen.getByTestId('map-pin-hyderabad'));
+    const hyderabadBtn = await screen.findByTestId('district-row-hyderabad');
+    expect(
+      (await screen.findByTestId('map-selected-district-impact')).textContent
+    ).toContain('Medchal Malkajgiri');
+    fireEvent.click(hyderabadBtn);
     expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
       'Hyderabad'
     );
     expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
-      '100% inside'
+      '100%'
     );
-    fireEvent.click(screen.getByTestId('district-row-tiruvallur'));
-    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
-      'Tiruvallur'
-    );
-    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
-      'No punches yet'
-    );
+    // Unmapped locality / outstation entries appear separately without guessing polygons
+    expect(
+      screen.getByTestId('unmapped-locality-clusters').textContent
+    ).toContain('Tiruvallur');
 
     // Zero PII leaks on public showcase
     expect(document.body.textContent).not.toMatch(/staff\.analytics@example\.com/);

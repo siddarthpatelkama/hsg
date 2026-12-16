@@ -896,9 +896,16 @@ test.describe('HSG Telangana E2E Flows', () => {
     await expect(page.getByTestId('telangana-district-map-card')).toBeVisible();
     await expect(page.getByTestId('app-usage-metrics-grid')).toBeVisible();
 
-    await page.getByTestId('map-pin-hyderabad').click();
+    // Verify authentic 33 Telangana GeoJSON polygons render in Leaflet
+    await expect(
+      page.locator('[data-testid="telangana-leaflet-map"] .leaflet-overlay-pane path')
+    ).toHaveCount(33, { timeout: 15_000 });
+    await page.getByTestId('district-row-hyderabad').click();
     await expect(page.getByTestId('map-selected-district-impact')).toContainText(
       'Hyderabad'
+    );
+    await expect(page.getByTestId('map-selected-district-impact')).toContainText(
+      '100%'
     );
     await expect(page.getByTestId('copy-linkedin-post-btn')).toHaveCount(0);
     await expect(page.getByTestId('linkedin-post-draft-panel')).toHaveCount(0);

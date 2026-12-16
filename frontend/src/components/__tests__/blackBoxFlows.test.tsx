@@ -56,12 +56,17 @@ vi.mock('leaflet', () => {
       remove: vi.fn(),
       setView: vi.fn(),
       panTo: vi.fn(),
+      fitBounds: vi.fn(),
       getZoom: vi.fn(() => 16),
       invalidateSize: vi.fn(),
       on: vi.fn(),
       addTo: vi.fn(() => inst),
       setLatLng: vi.fn(),
       setRadius: vi.fn(),
+      setStyle: vi.fn(),
+      bringToFront: vi.fn(),
+      bindTooltip: vi.fn(),
+      getBounds: vi.fn(() => ({ isValid: () => false })),
       getLatLng: vi.fn(() => ({ lat: 17.4036, lng: 78.5144 })),
     };
     return inst;
@@ -71,6 +76,7 @@ vi.mock('leaflet', () => {
     tileLayer: vi.fn(() => ({ addTo: vi.fn() })),
     marker: vi.fn(() => makeInstance()),
     circle: vi.fn(() => makeInstance()),
+    geoJSON: vi.fn(() => makeInstance()),
     divIcon: vi.fn(() => ({})),
   };
   return { default: LMock, ...LMock };

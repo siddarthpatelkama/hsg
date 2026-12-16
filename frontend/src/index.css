@@ -123,3 +123,18 @@ textarea {
     text-align: left !important;
   }
 }
+
+.hsg-district-tooltip {
+  background-color: #103c2c !important;
+  color: #ffffff !important;
+  border: 1px solid #064e3b !important;
+  border-radius: 6px !important;
+  padding: 6px 10px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16) !important;
+}
+
+.hsg-district-tooltip::before {
+  display: none !important;
+}

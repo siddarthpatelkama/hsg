@@ -17,7 +17,7 @@ export default defineConfig({
         'icons/icon-512.png',
       ],
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,png,svg,ico,webmanifest,geojson}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
           /\/app-version\.json/i,
