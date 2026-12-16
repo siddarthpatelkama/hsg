@@ -16,8 +16,9 @@ export interface StaffHistoryPanelProps {
   records: AttendanceRecord[];
   schools: School[];
   loading?: boolean;
+  onModeChange?: (mode: StaffHistoryMode) => void;
   onRefresh: () => Promise<void>;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 function geofenceVariant(
@@ -40,6 +41,7 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
   records,
   schools,
   loading = false,
+  onModeChange,
   onRefresh,
   onClose,
 }) => {
@@ -207,7 +209,38 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onModeChange && (
+            <div
+              role="tablist"
+              aria-label="History filter"
+              className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 text-[11px] font-semibold"
+            >
+              {(
+                [
+                  { id: 'full', label: 'Full History' },
+                  { id: 'checkin', label: 'Check-In' },
+                  { id: 'checkout', label: 'Check-Out' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === tab.id}
+                  data-testid={`history-filter-${tab.id}`}
+                  onClick={() => onModeChange(tab.id)}
+                  className={`rounded-md px-2 py-1 transition ${
+                    mode === tab.id
+                      ? 'bg-[#0B2545] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-[#0B2545]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             disabled={loading}
@@ -219,14 +252,16 @@ export const StaffHistoryPanel: React.FC<StaffHistoryPanelProps> = ({
             />
             Refresh
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close history"
-            className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close history"
+              className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 

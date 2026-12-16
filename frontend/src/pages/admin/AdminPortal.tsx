@@ -149,7 +149,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient
           .listPendingDocClosureRequests(150)
           .catch(() => [] as AttendanceRecord[]),
-        dataClient.listLeaveRequests().catch(() => [] as LeaveRequest[]),
+        dataClient.listLeaveRequests().catch((err) => {
+          console.warn('Unable to load leave requests:', err);
+          return [] as LeaveRequest[];
+        }),
         dataClient.getBackendFirebaseStatus().catch(() => null),
       ]);
 
@@ -183,9 +186,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (session.isAdmin) {
+    if (!session.isAdmin) return undefined;
+    void loadAllAdminData();
+
+    let lastAutoRefreshAt = Date.now();
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoRefreshAt < 15_000) return;
+      lastAutoRefreshAt = now;
       void loadAllAdminData();
-    }
+    };
+    window.addEventListener('focus', refreshIfVisible);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      window.removeEventListener('focus', refreshIfVisible);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
   }, [session.isAdmin, loadAllAdminData]);
 
   const unresolvedAlerts = useMemo(
@@ -593,7 +610,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 type="button"
                 data-testid="admin-doc-notifications-btn"
                 aria-label="Notifications"
-                onClick={() => setNotificationsOpen(true)}
+                onClick={() => {
+                  setNotificationsOpen(true);
+                  void loadAllAdminData();
+                }}
                 className={`relative inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs ${
                   totalNotificationsCount > 0
                     ? 'border-amber-300 bg-amber-50 text-[#92400E] hover:bg-amber-100'
@@ -646,13 +666,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         >
           <div className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-6 py-2.5">
             {tabs.map((tab) => {
-              const active = activeTab === tab.id;
+              const active = !calendarDrawerOpen && activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   data-testid={`admin-tab-${tab.id}`}
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    setCalendarDrawerOpen(false);
+                    setActiveTab(tab.id);
+                  }}
                   className={`inline-flex min-w-0 shrink-0 items-center gap-2 rounded-lg px-3.5 py-2 text-left text-xs font-semibold leading-tight transition ${
                     active
                       ? 'bg-hsg-navy text-white shadow-sm'
@@ -686,8 +709,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         )}
 
-        {calendarDrawerOpen && (
-          <div className="no-print mb-6">
+        {calendarDrawerOpen ? (
+          <div className="no-print">
             <AttendanceCalendar
               employee={
                 employees.find(
@@ -715,8 +738,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onClose={() => setCalendarDrawerOpen(false)}
             />
           </div>
-        )}
-
+        ) : (
+          <>
         {activeTab === 'overview' && (
           <AdminOverviewTab
             employees={employees}
@@ -804,6 +827,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             loading={loading}
           />
         )}
+          </>
+        )}
       </main>
 
       <AdminSettingsModal
@@ -851,13 +876,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       >
         <div className="grid grid-cols-5">
           {tabs.map((tab) => {
-            const active = activeTab === tab.id;
+            const active = !calendarDrawerOpen && activeTab === tab.id;
             return (
               <button
                 key={`mobile-${tab.id}`}
                 type="button"
                 data-testid={`admin-mobile-tab-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  setCalendarDrawerOpen(false);
+                  setActiveTab(tab.id);
+                }}
                 className={`relative flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
                   active
                     ? 'border-[#0B2545] text-[#0B2545]'

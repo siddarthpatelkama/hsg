@@ -80,11 +80,10 @@ export const InstitutionalHeader: React.FC<InstitutionalHeaderProps> = ({
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs"
+              className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
-              <span className="sm:hidden">Exit</span>
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
+              <span className="whitespace-nowrap">Sign Out</span>
             </button>
 
             {quickMenuItems && quickMenuItems.length > 0 && (

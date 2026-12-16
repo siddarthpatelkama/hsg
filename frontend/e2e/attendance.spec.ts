@@ -567,6 +567,13 @@ test.describe('HSG Telangana E2E Flows', () => {
     await expect(page.getByTestId('scoutmaster-mobile-bottom-nav')).toBeVisible({
       timeout: 15_000,
     });
+    await expect(page.getByTestId('scoutmaster-mobile-tab-performance')).toBeVisible();
+    // Sign Out replaces Exit cleanly on mobile
+    await expect(page.getByRole('button', { name: /Sign Out/i })).toBeVisible();
+
+    // Separate tabs: Punch is clean, Profile opens Profile view
+    await expect(page.getByTestId('scoutmaster-profile-box')).toHaveCount(0);
+    await page.getByTestId('scoutmaster-mobile-tab-profile').click();
     await expect(page.getByTestId('scoutmaster-profile-name')).toContainText(
       longName
     );
@@ -574,6 +581,14 @@ test.describe('HSG Telangana E2E Flows', () => {
       () => document.documentElement.scrollWidth > window.innerWidth
     );
     expect(staffOverflow).toBe(false);
+
+    // Performance tab renders Monthly Progress, Streak, Rank without horizontal overflow
+    await page.getByTestId('scoutmaster-mobile-tab-performance').click();
+    await expect(page.getByTestId('employee-standing-card')).toBeVisible();
+    const perfOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth
+    );
+    expect(perfOverflow).toBe(false);
 
     // Verify Admin mobile layout + Today (IST) Register default
     await setupMockSessionAndRoutes(page, { role: 'admin' });
@@ -633,14 +648,21 @@ test.describe('HSG Telangana E2E Flows', () => {
     });
     await page.goto('/');
 
+    // Dedicated History tab displays Today's Attendance FIRST, followed by Full Attendance History
+    await page.getByTestId('scoutmaster-mobile-tab-history').click();
     await expect(page.getByTestId('todays-attendance-box')).toContainText(
       /Pending Check-Out/i,
       { timeout: 15_000 }
     );
-    await page.getByTestId('staff-calendar-btn').click();
+    await expect(page.getByTestId('staff-history-full')).toBeVisible();
+
+    // Dedicated Calendar tab opens cleanly on mobile
+    await page.getByTestId('scoutmaster-mobile-tab-calendar').click();
     const calTile = page.getByTestId(`cal-day-${todayIst}`);
     await expect(calTile).toHaveAttribute('data-status', 'pending_checkout');
 
+    // Back to History to trigger Request DOC from Today's Attendance
+    await page.getByTestId('scoutmaster-mobile-tab-history').click();
     await page.getByTestId('todays-request-doc-btn').click();
     await expect(page.getByTestId('request-doc-modal')).toBeVisible();
     await page

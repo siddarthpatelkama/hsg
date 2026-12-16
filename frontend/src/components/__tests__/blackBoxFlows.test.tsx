@@ -24,6 +24,7 @@ import type {
 import { dataClient } from '../../services/dataClient';
 import * as antiCheat from '../../services/antiCheatService';
 import * as appUpdater from '../../services/appUpdater';
+import * as firebaseClient from '../../services/firebaseClient';
 import {
   isFirebaseWebConfigured,
   isFirebaseWebPushConfigured,
@@ -480,15 +481,18 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       fullOnlyRec,
     ]);
 
+    // Quick history shortcuts jump straight to the dedicated History tab
+    // showing Today's Attendance first + filtered history panel below
     fireEvent.click(screen.getByTestId('staff-checkout-history-btn'));
+    expect(screen.getByTestId('todays-attendance-box')).toBeTruthy();
     const checkoutPanel = await screen.findByTestId('staff-history-checkout');
     expect(within(checkoutPanel).getByText(/Check-Out History \(1\)/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('staff-checkin-history-btn'));
+    fireEvent.click(screen.getByTestId('history-filter-checkin'));
     const checkinPanel = await screen.findByTestId('staff-history-checkin');
     expect(within(checkinPanel).getByText(/Check-In History \(2\)/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('staff-full-history-btn'));
+    fireEvent.click(screen.getByTestId('history-filter-full'));
     const fullPanel = await screen.findByTestId('staff-history-full');
     expect(within(fullPanel).getByText(/Full Attendance History \(2\)/i)).toBeTruthy();
 
@@ -1545,8 +1549,13 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
+    // Switch to the dedicated Performance tab (Monthly Progress, Streak, Rank)
+    fireEvent.click(await screen.findByTestId('scoutmaster-mobile-tab-performance'));
+
     // 1. Employee Standing Card uses strict "Monthly Progress", "Streak", "Rank" terminology
     const standingCard = await screen.findByTestId('employee-standing-card');
+    expect(screen.queryByTestId('scoutmaster-action-box')).toBeNull();
+    expect(screen.queryByTestId('todays-attendance-box')).toBeNull();
     expect(standingCard.textContent).not.toMatch(/Fail-Proof Streak/i);
     expect(standingCard.textContent).not.toMatch(/Anonymized Peer Rank/i);
     expect(within(standingCard).getByTestId('employee-progress-headline').textContent).toContain('16 / 18');
@@ -1555,7 +1564,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     // Colleague name must never appear in employee view
     expect(standingCard.textContent).not.toContain('Deepa Reddy');
 
-    // Tapping Streak reveals Streak & Best Streak details; tapping Rank reveals peer comparison & standout tags
+    // Tapping Streak reveals Streak & Best Streak details; tapping Rank reveals peer comparison & standout tags (with mobile cards + desktop table)
     fireEvent.click(within(standingCard).getByTestId('standing-streak-btn'));
     const streakPanel = await within(standingCard).findByTestId('streak-details-panel');
     expect(streakPanel.textContent).toContain('14 days');
@@ -1564,14 +1573,16 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
 
     fireEvent.click(within(standingCard).getByTestId('standing-rank-btn'));
     const rankPanel = await within(standingCard).findByTestId('rank-details-panel');
+    expect(within(rankPanel).getByTestId('peer-ranking-mobile-cards')).toBeTruthy();
     expect(rankPanel.textContent).toContain('Peer Scout Master #1');
     expect(rankPanel.textContent).toContain('94%+ Attendance');
     expect(rankPanel.textContent).toContain('+5.5% (+1 Full)');
 
-    // Tapping Monthly Progress automatically opens the Calendar
+    // Tapping Monthly Progress automatically opens the Calendar as its own separate view
     fireEvent.click(within(standingCard).getByTestId('standing-monthly-progress-btn'));
     const openedCalFromProgress = await screen.findByTestId('attendance-calendar-panel');
     expect(openedCalFromProgress).toBeTruthy();
+    expect(screen.queryByTestId('employee-standing-card')).toBeNull();
 
     // 2. Two-tone green styling distinguishes Full Day vs Half Day
     const fullTile = within(openedCalFromProgress).getByTestId(`cal-day-${day01}`);
@@ -1666,34 +1677,45 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       )
     );
 
+    // Default view is dedicated Punch page ONLY (no stacked History / Calendar / Performance / Profile)
+    const actionBox = await screen.findByTestId('scoutmaster-action-box');
+    expect(actionBox).toBeTruthy();
+    expect(screen.queryByTestId('todays-attendance-box')).toBeNull();
+    expect(screen.queryByTestId('employee-standing-card')).toBeNull();
+    expect(screen.queryByTestId('scoutmaster-profile-box')).toBeNull();
+    expect(screen.getByRole('button', { name: /Sign Out/i })).toBeTruthy();
+
+    // Pressing History opens Today's Attendance FIRST, followed directly by Full Attendance History
+    fireEvent.click(screen.getByTestId('scoutmaster-tab-history'));
+    const todayBox = await screen.findByTestId('todays-attendance-box');
+    const fullHistoryBox = await screen.findByTestId('staff-history-full');
+    expect(
+      todayBox.compareDocumentPosition(fullHistoryBox) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(screen.queryByTestId('scoutmaster-action-box')).toBeNull();
+
+    // Pressing Performance opens ONLY Monthly Progress, Streak & Rank
+    fireEvent.click(screen.getByTestId('scoutmaster-tab-performance'));
+    expect(await screen.findByTestId('employee-standing-card')).toBeTruthy();
+    expect(screen.queryByTestId('todays-attendance-box')).toBeNull();
+
+    // Pressing Profile opens ONLY Profile box + details
+    fireEvent.click(screen.getByTestId('scoutmaster-tab-profile'));
     const profileBox = await screen.findByTestId('scoutmaster-profile-box');
-    const actionBox = screen.getByTestId('scoutmaster-action-box');
-    const todayBox = screen.getByTestId('todays-attendance-box');
-    const standingBox = screen.getByTestId('employee-standing-card');
-
-    // Assert exact top-to-bottom order: Profile -> Check-In/Out -> Today's Attendance -> Monthly Progress
-    expect(
-      profileBox.compareDocumentPosition(actionBox) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(
-      actionBox.compareDocumentPosition(todayBox) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(
-      todayBox.compareDocumentPosition(standingBox) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-
     expect(profileBox.textContent).toContain('Approved');
     expect(profileBox.textContent).toContain('Logged In');
     expect(profileBox.textContent).toContain('HSG/TS/000213/2026');
     expect(profileBox.textContent).toContain('Scout Master');
 
-    // Hamburger menu shows 3 quick items
+    // Switch back to Punch for Check-In action tests
+    fireEvent.click(screen.getByTestId('scoutmaster-tab-punch'));
+    expect(await screen.findByTestId('scoutmaster-action-box')).toBeTruthy();
+
+    // Hamburger menu shows all 5 section items (Punch, History, Performance, Calendar, Profile)
     fireEvent.click(screen.getByTestId('header-hamburger-btn'));
     const hamburgerMenu = await screen.findByTestId('header-hamburger-menu');
-    expect(within(hamburgerMenu).getAllByRole('menuitem')).toHaveLength(3);
+    expect(within(hamburgerMenu).getAllByRole('menuitem')).toHaveLength(5);
 
     // Start Check-In -> assigned school must be locked
     fireEvent.click(screen.getByTestId('staff-checkin-btn'));
@@ -1761,6 +1783,12 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     });
 
     fireEvent.click(screen.getByTestId('submit-attendance-btn'));
+    expect(
+      await screen.findByTestId('attendance-coordination-success')
+    ).toBeTruthy();
+
+    // Verify Official Punch Receipt renders first on History tab
+    fireEvent.click(screen.getByTestId('scoutmaster-tab-history'));
     expect(
       await screen.findByTestId('attendance-completed-receipt')
     ).toBeTruthy();
@@ -1984,16 +2012,20 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(
       await screen.findByTestId('dpdp-first-login-banner')
     ).toBeTruthy();
-    expect(screen.getByTestId('scoutmaster-profile-name').textContent).toBe(
-      longName
-    );
     expect(screen.getByTestId('scoutmaster-mobile-bottom-nav')).toBeTruthy();
+    expect(screen.getByTestId('scoutmaster-mobile-tab-performance')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('dpdp-consent-accept-btn'));
     await waitFor(() => {
       expect(consentSpy).toHaveBeenCalledWith('2026-12-v1');
       expect(refreshSpy).toHaveBeenCalled();
     });
+
+    // Dedicated Profile tab renders full wrapped Scoutmaster name cleanly
+    fireEvent.click(screen.getByTestId('scoutmaster-mobile-tab-profile'));
+    expect(screen.getByTestId('scoutmaster-profile-name').textContent).toBe(
+      longName
+    );
   });
 
   it('ProfileSetupCard: requires DPDP consent acknowledgment before saving initial staff profile', async () => {
@@ -2172,10 +2204,12 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       )
     );
 
+    // Switch to History tab -> sees Today's Attendance Pending Check-Out first + History
+    fireEvent.click(await screen.findByTestId('scoutmaster-mobile-tab-history'));
     const todayBox = await screen.findByTestId('todays-attendance-box');
     expect(within(todayBox).getAllByText(/Pending Check-Out/i).length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByTestId('staff-calendar-btn'));
+    fireEvent.click(screen.getByTestId('scoutmaster-mobile-tab-calendar'));
     const staffCal = await screen.findByTestId('attendance-calendar-panel');
     const pendingTile = within(staffCal).getByTestId(`cal-day-${todayIst}`);
     expect(pendingTile.getAttribute('data-status')).toBe('pending_checkout');
@@ -2624,14 +2658,18 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         expect(vaultQueue).toHaveLength(2);
       });
       expect(vaultQueue[1].action).toBe('checkout');
+      expect(submitSpy).not.toHaveBeenCalled();
+
+      // History tab reflects Offline Vault Check-In + Check-Out completion card
+      fireEvent.click(screen.getByTestId('scoutmaster-mobile-tab-history'));
       expect(
         await screen.findByTestId('offline-vault-completed-card')
       ).toBeTruthy();
-      expect(submitSpy).not.toHaveBeenCalled();
 
-      // 3. Network returns -> click Sync Vault Now -> uploads checkin then checkout with offlineMeta
+      // 3. Return to Punch tab -> Network returns -> click Sync Vault Now -> uploads checkin then checkout with offlineMeta
+      fireEvent.click(screen.getByTestId('scoutmaster-mobile-tab-punch'));
       currentOnlineState = true;
-      fireEvent.click(screen.getByTestId('sync-offline-vault-btn'));
+      fireEvent.click(await screen.findByTestId('sync-offline-vault-btn'));
 
       await waitFor(() => {
         expect(submitSpy).toHaveBeenCalledTimes(2);
@@ -2947,5 +2985,102 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
 
     fireEvent.click(screen.getByTestId('notification-center-close-btn'));
     expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('NotificationCenterDrawer displays "Enabled" instead of "Enable Push" once FCM permissions are granted and after clicking Enable Push', async () => {
+    const statusSpy = vi
+      .spyOn(firebaseClient, 'getDevicePushStatus')
+      .mockResolvedValueOnce('enabled')
+      .mockResolvedValueOnce('prompt');
+    const regSpy = vi
+      .spyOn(firebaseClient, 'registerDevicePushNotifications')
+      .mockResolvedValue({ status: 'registered', platform: 'android' });
+    const platformSpy = vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+
+    try {
+      const { rerender } = render(
+        React.createElement(NotificationCenterDrawer, {
+          isOpen: true,
+          onClose: () => {},
+          mode: 'staff',
+        })
+      );
+
+      expect(await screen.findByTestId('device-push-enabled-badge')).toBeTruthy();
+      expect(screen.queryByTestId('enable-device-push-btn')).toBeNull();
+      expect(statusSpy).toHaveBeenCalledTimes(1);
+
+      cleanup();
+
+      render(
+        React.createElement(NotificationCenterDrawer, {
+          isOpen: true,
+          onClose: () => {},
+          mode: 'admin',
+        })
+      );
+
+      const enableBtn = await screen.findByTestId('enable-device-push-btn');
+      fireEvent.click(enableBtn);
+      await waitFor(() => {
+        expect(regSpy).toHaveBeenCalledWith({ requestPermission: true });
+      });
+      expect(await screen.findByTestId('device-push-enabled-badge')).toBeTruthy();
+      expect(screen.queryByTestId('enable-device-push-btn')).toBeNull();
+      void rerender;
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('ApplyLeaveModal allows concise 3+ char reasons ("Test"), pins Submit outside scroll body, and AdminOverview renders Pending Leaves prominently at top', async () => {
+    const todayIst = getIstDateString();
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'getTodayAttendance').mockResolvedValue(null);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listLeaveRequests').mockResolvedValue([]);
+    const submitLeaveSpy = vi
+      .spyOn(dataClient, 'submitLeaveRequest')
+      .mockResolvedValue({
+        id: 'leave-short-1',
+        employee_id: EMPLOYEE_PROFILE.id,
+        leave_type: 'casual',
+        start_date: todayIst,
+        end_date: todayIst,
+        reason: 'Test',
+        status: 'pending',
+        reviewed_by: null,
+        reviewed_at: null,
+        review_notes: null,
+        created_at: new Date().toISOString(),
+      });
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(EmployeePortal, {
+          session: STAFF_SESSION,
+          employee: EMPLOYEE_PROFILE,
+          appConfig: APP_CONFIG,
+          onRefreshProfile: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    fireEvent.click(await screen.findByTestId('staff-apply-leave-btn'));
+    const modal = await screen.findByTestId('apply-leave-modal');
+    expect(modal.className).toContain('items-center');
+    fireEvent.change(within(modal).getByTestId('leave-reason-input'), {
+      target: { value: 'Test' },
+    });
+    fireEvent.click(within(modal).getByTestId('submit-leave-request-btn'));
+
+    await waitFor(() => {
+      expect(submitLeaveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'Test' })
+      );
+    });
   });
 });

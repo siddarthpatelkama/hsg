@@ -358,57 +358,68 @@ export const EmployeeStandingCard: React.FC<EmployeeStandingCardProps> = ({
               </div>
             </div>
           ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="min-w-full divide-y divide-[#E2E8F0] text-left text-xs">
-                <thead className="bg-[#F8FAFC] text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-2.5 py-2">Rank</th>
-                    <th className="px-2.5 py-2">Peer</th>
-                    <th className="px-2.5 py-2 text-center">Attendance</th>
-                    <th className="px-2.5 py-2 text-center">Full / Half</th>
-                    <th className="px-2.5 py-2 text-center">Streak</th>
-                    <th className="px-2.5 py-2">Vs You</th>
-                    <th className="px-2.5 py-2">What Made Them Stand Out</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {peers.map((peer, idx) => {
-                    const deltaPct =
-                      Math.round((peer.attendance_pct - standing.attendance_pct) * 10) /
-                      10;
-                    const deltaFull = peer.full_days - standing.full_days;
-                    return (
-                      <tr
-                        key={`${peer.peer_label}-${idx}`}
-                        className={
-                          peer.is_self
-                            ? 'bg-emerald-50/70 font-semibold'
-                            : 'hover:bg-slate-50'
-                        }
-                      >
-                        <td className="px-2.5 py-2.5 font-mono font-bold text-[#0B2545]">
-                          #{peer.rank}
-                        </td>
-                        <td className="px-2.5 py-2.5">
-                          <div className="font-semibold text-[#0F172A]">
-                            {peer.peer_label}
+            <>
+              {/* Mobile Card Layout (prevents right-edge horizontal clipping on phones) */}
+              <div
+                data-testid="peer-ranking-mobile-cards"
+                className="mt-3 space-y-2.5 sm:hidden"
+              >
+                {peers.map((peer, idx) => {
+                  const deltaPct =
+                    Math.round((peer.attendance_pct - standing.attendance_pct) * 10) /
+                    10;
+                  const deltaFull = peer.full_days - standing.full_days;
+                  return (
+                    <div
+                      key={`mobile-${peer.peer_label}-${idx}`}
+                      className={`rounded-xl border p-3 text-xs ${
+                        peer.is_self
+                          ? 'border-emerald-300 bg-emerald-50/70'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC]/60'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-bold text-[#0B2545]">
+                              #{peer.rank}
+                            </span>
+                            <span className="font-semibold text-[#0F172A]">
+                              {peer.peer_label}
+                            </span>
                           </div>
                           {peer.district && (
-                            <div className="text-[10px] text-slate-500">
+                            <p className="mt-0.5 text-[11px] text-slate-500">
                               {peer.district}
-                            </div>
+                            </p>
                           )}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-center font-bold tabular-nums text-[#0B2545]">
+                        </div>
+                        <span className="shrink-0 font-bold tabular-nums text-[#0B2545]">
                           {peer.attendance_pct.toFixed(1)}%
-                        </td>
-                        <td className="px-2.5 py-2.5 text-center tabular-nums text-slate-700">
-                          {peer.full_days}F / {peer.half_days}H
-                        </td>
-                        <td className="px-2.5 py-2.5 text-center tabular-nums text-[#15803D]">
-                          {peer.current_streak}d (Best {peer.best_streak}d)
-                        </td>
-                        <td className="px-2.5 py-2.5 text-[11px] tabular-nums">
+                        </span>
+                      </div>
+
+                      <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 text-[11px]">
+                        <div>
+                          <span className="block text-[9px] font-bold uppercase text-slate-400">
+                            Full / Half
+                          </span>
+                          <span className="font-semibold tabular-nums text-slate-700">
+                            {peer.full_days}F / {peer.half_days}H
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[9px] font-bold uppercase text-slate-400">
+                            Streak
+                          </span>
+                          <span className="font-semibold tabular-nums text-[#15803D]">
+                            {peer.current_streak}d (Best {peer.best_streak}d)
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-[9px] font-bold uppercase text-slate-400">
+                            Vs You
+                          </span>
                           {peer.is_self ? (
                             <span className="font-semibold text-[#15803D]">
                               Your baseline
@@ -417,44 +428,142 @@ export const EmployeeStandingCard: React.FC<EmployeeStandingCardProps> = ({
                             <span
                               className={
                                 deltaPct > 0
-                                  ? 'font-semibold text-amber-800'
+                                  ? 'font-semibold tabular-nums text-amber-800'
                                   : deltaPct < 0
-                                    ? 'font-semibold text-[#15803D]'
-                                    : 'text-slate-500'
+                                    ? 'font-semibold tabular-nums text-[#15803D]'
+                                    : 'tabular-nums text-slate-500'
                               }
                             >
                               {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
                               {deltaFull !== 0
-                                ? ` (${deltaFull > 0 ? `+${deltaFull}` : deltaFull} Full)`
+                                ? ` (${deltaFull > 0 ? `+${deltaFull}` : deltaFull}F)`
                                 : ''}
                             </span>
                           )}
-                        </td>
-                        <td className="px-2.5 py-2.5">
-                          <div className="flex flex-wrap gap-1">
-                            {peer.standout_tags.length > 0 ? (
-                              peer.standout_tags.map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#14532D]"
-                                >
-                                  <Sparkles className="h-2.5 w-2.5 text-[#15803D]" />
-                                  {tag}
-                                </span>
-                              ))
+                        </div>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {peer.standout_tags.length > 0 ? (
+                          peer.standout_tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#14532D]"
+                            >
+                              <Sparkles className="h-2.5 w-2.5 text-[#15803D]" />
+                              {tag}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[10px] text-slate-400">
+                            Consistent check-ins
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table Layout */}
+              <div className="mt-3 hidden overflow-x-auto sm:block">
+                <table className="min-w-full divide-y divide-[#E2E8F0] text-left text-xs">
+                  <thead className="bg-[#F8FAFC] text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="px-2.5 py-2">Rank</th>
+                      <th className="px-2.5 py-2">Peer</th>
+                      <th className="px-2.5 py-2 text-center">Attendance</th>
+                      <th className="px-2.5 py-2 text-center">Full / Half</th>
+                      <th className="px-2.5 py-2 text-center">Streak</th>
+                      <th className="px-2.5 py-2">Vs You</th>
+                      <th className="px-2.5 py-2">What Made Them Stand Out</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {peers.map((peer, idx) => {
+                      const deltaPct =
+                        Math.round((peer.attendance_pct - standing.attendance_pct) * 10) /
+                        10;
+                      const deltaFull = peer.full_days - standing.full_days;
+                      return (
+                        <tr
+                          key={`${peer.peer_label}-${idx}`}
+                          className={
+                            peer.is_self
+                              ? 'bg-emerald-50/70 font-semibold'
+                              : 'hover:bg-slate-50'
+                          }
+                        >
+                          <td className="px-2.5 py-2.5 font-mono font-bold text-[#0B2545]">
+                            #{peer.rank}
+                          </td>
+                          <td className="px-2.5 py-2.5">
+                            <div className="font-semibold text-[#0F172A]">
+                              {peer.peer_label}
+                            </div>
+                            {peer.district && (
+                              <div className="text-[10px] text-slate-500">
+                                {peer.district}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-bold tabular-nums text-[#0B2545]">
+                            {peer.attendance_pct.toFixed(1)}%
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center tabular-nums text-slate-700">
+                            {peer.full_days}F / {peer.half_days}H
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center tabular-nums text-[#15803D]">
+                            {peer.current_streak}d (Best {peer.best_streak}d)
+                          </td>
+                          <td className="px-2.5 py-2.5 text-[11px] tabular-nums">
+                            {peer.is_self ? (
+                              <span className="font-semibold text-[#15803D]">
+                                Your baseline
+                              </span>
                             ) : (
-                              <span className="text-[10px] text-slate-400">
-                                Consistent check-ins
+                              <span
+                                className={
+                                  deltaPct > 0
+                                    ? 'font-semibold text-amber-800'
+                                    : deltaPct < 0
+                                      ? 'font-semibold text-[#15803D]'
+                                      : 'text-slate-500'
+                                }
+                              >
+                                {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
+                                {deltaFull !== 0
+                                  ? ` (${deltaFull > 0 ? `+${deltaFull}` : deltaFull} Full)`
+                                  : ''}
                               </span>
                             )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          </td>
+                          <td className="px-2.5 py-2.5">
+                            <div className="flex flex-wrap gap-1">
+                              {peer.standout_tags.length > 0 ? (
+                                peer.standout_tags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#14532D]"
+                                  >
+                                    <Sparkles className="h-2.5 w-2.5 text-[#15803D]" />
+                                    {tag}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[10px] text-slate-400">
+                                  Consistent check-ins
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}

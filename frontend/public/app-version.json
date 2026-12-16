@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "1.2.7",
+  "versionCode": 11,
+  "versionName": "1.2.8",
   "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
   "notes": "Single-step cumulative update: centered in-app update pop-up with background APK download, Update now & Remind me later, red mobile Calendar close buttons, and background >200m checkout guard.",

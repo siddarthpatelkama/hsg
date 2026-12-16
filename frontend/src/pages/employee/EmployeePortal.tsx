@@ -14,6 +14,7 @@ import {
   LogOut,
   RefreshCw,
   ShieldCheck,
+  TrendingUp,
   User,
   WifiOff,
 } from 'lucide-react';
@@ -77,6 +78,13 @@ import type {
   WorkingDayOverride,
 } from '../../types/domain';
 import { AccessPendingPage } from '../AccessPendingPage';
+
+export type ScoutTabId =
+  | 'punch'
+  | 'history'
+  | 'performance'
+  | 'calendar'
+  | 'profile';
 
 export interface EmployeePortalProps {
   session: AuthSession;
@@ -161,16 +169,14 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editDrawerOpen, setEditDrawerOpen] = useState<boolean>(false);
 
+  const [activeTab, setActiveTab] = useState<ScoutTabId>('punch');
   const [activeAction, setActiveAction] = useState<AttendanceActionType | null>(
     initialDraftState.activeAction
   );
   const [drafts, setDrafts] = useState<
     Partial<Record<AttendanceActionType, AttendanceActionDraft>>
   >(initialDraftState.drafts);
-  const [activeHistory, setActiveHistory] = useState<StaffHistoryMode | null>(
-    null
-  );
-  const [calendarOpen, setCalendarOpen] = useState<boolean>(false);
+  const [activeHistory, setActiveHistory] = useState<StaffHistoryMode>('full');
   const [docModalRecord, setDocModalRecord] =
     useState<AttendanceRecord | null>(null);
   const [docSubmitting, setDocSubmitting] = useState<boolean>(false);
@@ -736,6 +742,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         actionLabel: 'Check-In Now',
         onAction: () => {
           setNotificationsOpen(false);
+          setActiveTab('punch');
           setActiveAction('checkin');
         },
       });
@@ -754,6 +761,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         actionLabel: 'Check-Out Now',
         onAction: () => {
           setNotificationsOpen(false);
+          setActiveTab('punch');
           setActiveAction('checkout');
         },
       });
@@ -808,11 +816,23 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     );
   }
 
+  const selectScoutTab = (tab: ScoutTabId) => {
+    setActionNotice(null);
+    if (tab !== 'punch') {
+      setActionSuccess(null);
+      setActiveAction(null);
+    }
+    if (tab === 'history') {
+      setActiveHistory('full');
+      void refreshHistoryOnly();
+    }
+    setActiveTab(tab);
+  };
+
   const handlePressCheckin = () => {
     setActionNotice(null);
     setActionSuccess(null);
-    setActiveHistory(null);
-    setCalendarOpen(false);
+    setActiveTab('punch');
     if (isHolidayLocked) {
       setActiveAction(null);
       setActionNotice(
@@ -827,15 +847,13 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
       );
       return;
     }
-    setCalendarOpen(false);
     setActiveAction('checkin');
   };
 
   const handlePressCheckout = () => {
     setActionNotice(null);
     setActionSuccess(null);
-    setActiveHistory(null);
-    setCalendarOpen(false);
+    setActiveTab('punch');
     if (isHolidayLocked) {
       setActiveAction(null);
       setActionNotice(
@@ -860,18 +878,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setActiveAction('checkout');
   };
 
-  const scrollRefIntoView = (ref: React.RefObject<HTMLDivElement | null>) => {
-    setTimeout(() => {
-      ref.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    }, 30);
-  };
-
   const handlePressHistory = (mode: StaffHistoryMode) => {
     setActionNotice(null);
     setActionSuccess(null);
     setActiveAction(null);
-    setCalendarOpen(false);
-    setActiveHistory((prev) => (prev === mode ? null : mode));
+    setActiveHistory(mode);
+    setActiveTab('history');
     void refreshHistoryOnly();
   };
 
@@ -879,62 +891,62 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     setActionNotice(null);
     setActionSuccess(null);
     setActiveAction(null);
-    setActiveHistory(null);
-    setCalendarOpen((prev) => !prev);
+    setActiveTab('calendar');
   };
 
   const handleOpenCalendarFromStanding = () => {
     setActionNotice(null);
     setActionSuccess(null);
     setActiveAction(null);
-    setActiveHistory(null);
-    setCalendarOpen(true);
-    scrollRefIntoView(calendarSectionRef);
+    setActiveTab('calendar');
   };
+
+  const scoutTabs: Array<{
+    id: ScoutTabId;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    { id: 'punch', label: 'Punch', icon: <LogIn className="h-4 w-4" /> },
+    { id: 'history', label: 'History', icon: <History className="h-4 w-4" /> },
+    {
+      id: 'performance',
+      label: 'Performance',
+      icon: <TrendingUp className="h-4 w-4" />,
+    },
+    {
+      id: 'calendar',
+      label: 'Calendar',
+      icon: <CalendarDays className="h-4 w-4" />,
+    },
+    { id: 'profile', label: 'Profile', icon: <User className="h-4 w-4" /> },
+  ];
 
   const quickMenuItems = employee
     ? [
         {
           id: 'quick-action',
-          label: 'Check-In / Check-Out',
-          onClick: () => {
-            if (isHolidayLocked) {
-              setActionNotice(
-                `Complete Holiday (${todayHolidayStatus.holidayName ?? 'Holiday'}): Attendance is closed today.`
-              );
-              return;
-            }
-            if (!hasCheckedInToday) {
-              handlePressCheckin();
-              scrollRefIntoView(actionSectionRef);
-            } else if (!hasCheckedOutToday) {
-              handlePressCheckout();
-              scrollRefIntoView(actionSectionRef);
-            } else {
-              setActiveAction(null);
-              setActiveHistory(null);
-              setCalendarOpen(false);
-              scrollRefIntoView(actionSectionRef);
-            }
-          },
+          label: 'Punch (Check-In / Out)',
+          onClick: () => selectScoutTab('punch'),
         },
         {
           id: 'quick-history',
-          label: 'Check-In & Out History',
-          onClick: () => {
-            setActionNotice(null);
-            setActionSuccess(null);
-            setActiveAction(null);
-            setCalendarOpen(false);
-            setActiveHistory('full');
-            void refreshHistoryOnly();
-            scrollRefIntoView(historySectionRef);
-          },
+          label: 'Today & Full History',
+          onClick: () => handlePressHistory('full'),
+        },
+        {
+          id: 'quick-performance',
+          label: 'Performance (Progress, Streak & Rank)',
+          onClick: () => selectScoutTab('performance'),
         },
         {
           id: 'quick-calendar',
           label: 'Attendance & Holiday Calendar',
-          onClick: handleOpenCalendarFromStanding,
+          onClick: () => selectScoutTab('calendar'),
+        },
+        {
+          id: 'quick-profile',
+          label: 'My Profile & Leave Requests',
+          onClick: () => selectScoutTab('profile'),
         },
       ]
     : undefined;
@@ -996,7 +1008,38 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         }
       />
 
-      <main className="mx-auto max-w-3xl space-y-4 px-4 pb-24 pt-5 sm:px-6 sm:py-6">
+      {/* Desktop 5-Tab Institutional Navigation */}
+      {employee && employee.approval_status === 'approved' && (
+        <nav
+          aria-label="Scoutmaster portal sections"
+          data-testid="scoutmaster-desktop-nav"
+          className="no-print hidden border-b border-[#E2E8F0] bg-white sm:block"
+        >
+          <div className="mx-auto flex max-w-3xl gap-1 overflow-x-auto px-6 py-2.5">
+            {scoutTabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`scoutmaster-tab-${tab.id}`}
+                  onClick={() => selectScoutTab(tab.id)}
+                  className={`inline-flex min-w-0 shrink-0 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                    active
+                      ? 'bg-[#0B2545] text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B2545]'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      <main className="mx-auto max-w-3xl space-y-4 px-4 pb-24 pt-4 sm:px-6 sm:py-6">
         {loadError && (
           <div
             role="alert"
@@ -1020,78 +1063,6 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
           />
         ) : (
           <>
-            {/* 1. Employee Profile Box */}
-            <section
-              ref={profileSectionRef}
-              data-testid="scoutmaster-profile-box"
-              className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div
-                    aria-hidden="true"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold uppercase text-[#0B2545] sm:h-11 sm:w-11 sm:text-sm"
-                  >
-                    {employee.full_name
-                      .trim()
-                      .split(/\s+/)
-                      .slice(0, 2)
-                      .map((part) => part.charAt(0))
-                      .join('') || 'SG'}
-                  </div>
-
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
-                      <h2
-                        data-testid="scoutmaster-profile-name"
-                        className="min-w-0 break-words text-[15px] font-bold leading-snug text-[#0B2545] sm:text-base"
-                      >
-                        {employee.full_name}
-                      </h2>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge variant="success">Approved</StatusBadge>
-                        <StatusBadge variant="neutral">Logged In</StatusBadge>
-                        {employee.profile_locked && (
-                          <StatusBadge variant="neutral">
-                            <Lock className="h-3 w-3" />
-                            Locked
-                          </StatusBadge>
-                        )}
-                      </div>
-                    </div>
-
-                    <p className="break-words text-xs leading-relaxed text-slate-600">
-                      HSG ID:{' '}
-                      <span className="font-semibold tabular-nums text-[#0F172A]">
-                        {employee.hsg_id}
-                      </span>{' '}
-                      · Role:{' '}
-                      <span className="font-semibold text-[#0F172A]">
-                        {employee.designation}
-                      </span>
-                      {assignedSchool ? ` · ${assignedSchool.name}` : ''}
-                    </p>
-                  </div>
-                </div>
-
-                {appConfig.allow_field_profile_edit && (
-                  <button
-                    type="button"
-                    onClick={() => setEditDrawerOpen((prev) => !prev)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] sm:px-3"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">
-                      {editDrawerOpen ? 'Close Editor' : 'Edit Profile'}
-                    </span>
-                    <span className="sm:hidden">
-                      {editDrawerOpen ? 'Close' : 'Edit'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </section>
-
             {/* First-Login DPDP Act 2023 Purpose & Selfie Retention Notice (when explicitly unset) */}
             {employee.dpdp_consent_at === null && (
               <section
@@ -1159,22 +1130,41 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
               </section>
             )}
 
-            {appConfig.allow_field_profile_edit && editDrawerOpen && (
-              <ProfileSetupCard
-                session={session}
-                employee={employee}
-                schools={schools}
-                onboardingMode={appConfig.onboarding_mode}
-                isEditMode
-                onSaved={async () => {
-                  setEditDrawerOpen(false);
-                  await onRefreshProfile();
-                }}
-                onCancel={() => setEditDrawerOpen(false)}
-              />
-            )}
+            {/* VIEW 1: PUNCH PAGE (Dedicated Check-In / Check-Out & Leave Trigger) */}
+            {activeTab === 'punch' && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-sm">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-[#0B2545]">
+                      {employee.full_name}
+                    </p>
+                    <p className="truncate text-[11px] text-slate-500">
+                      {employee.hsg_id} ·{' '}
+                      {assignedSchool?.name ?? 'Assigned Campus'}
+                    </p>
+                  </div>
+                  <StatusBadge
+                    variant={
+                      isHolidayLocked
+                        ? 'neutral'
+                        : hasCompletedToday
+                          ? 'success'
+                          : hasCheckedInToday
+                            ? 'warning'
+                            : 'info'
+                    }
+                  >
+                    {isHolidayLocked
+                      ? 'Holiday'
+                      : hasCompletedToday
+                        ? 'Duty Complete'
+                        : hasCheckedInToday
+                          ? 'Pending Check-Out'
+                          : 'Ready to Punch'}
+                  </StatusBadge>
+                </div>
 
-                {/* 2. Check-In / Check-Out Box + 4 Options Below */}
+                {/* Check-In / Check-Out Box + Shortcuts */}
                 <section
                   data-testid="scoutmaster-action-box"
                   className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
@@ -1307,11 +1297,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       type="button"
                       data-testid="staff-checkin-history-btn"
                       onClick={() => handlePressHistory('checkin')}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
-                        activeHistory === 'checkin'
-                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
-                      }`}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC]"
                     >
                       <History className="h-3.5 w-3.5" />
                       Check-In History
@@ -1321,11 +1307,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       type="button"
                       data-testid="staff-checkout-history-btn"
                       onClick={() => handlePressHistory('checkout')}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
-                        activeHistory === 'checkout'
-                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
-                      }`}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC]"
                     >
                       <History className="h-3.5 w-3.5" />
                       Check-Out History
@@ -1335,11 +1317,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       type="button"
                       data-testid="staff-full-history-btn"
                       onClick={() => handlePressHistory('full')}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
-                        activeHistory === 'full'
-                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
-                      }`}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC]"
                     >
                       <ClipboardList className="h-3.5 w-3.5" />
                       Full History
@@ -1349,11 +1327,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       type="button"
                       data-testid="staff-calendar-btn"
                       onClick={handlePressCalendar}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
-                        calendarOpen
-                          ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                          : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
-                      }`}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] transition hover:bg-[#F8FAFC]"
                     >
                       <CalendarDays className="h-3.5 w-3.5" />
                       Calendar
@@ -1525,40 +1499,12 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     />
                   </div>
                 )}
+              </>
+            )}
 
-                {activeHistory !== null && (
-                  <div ref={historySectionRef}>
-                    <StaffHistoryPanel
-                      mode={activeHistory}
-                      records={historyRecords}
-                      schools={schools}
-                      loading={loadingHistory}
-                      onRefresh={refreshHistoryOnly}
-                      onClose={() => setActiveHistory(null)}
-                    />
-                  </div>
-                )}
-
-                {calendarOpen && (
-                  <div ref={calendarSectionRef}>
-                    <AttendanceCalendar
-                      employee={employee}
-                      records={historyRecords}
-                      schools={schools}
-                      holidays={holidays}
-                      workingDayOverrides={workingDayOverrides}
-                      leaveRequests={leaveRequests}
-                      workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
-                      onRequestDocClosure={(rec) => {
-                        setDocError(null);
-                        setDocModalRecord(rec);
-                      }}
-                      onClose={() => setCalendarOpen(false)}
-                    />
-                  </div>
-                )}
-
-                {/* 3. Today's Attendance Box (Completed or Pending) */}
+            {/* VIEW 2: HISTORY PAGE (Today's Attendance FIRST, followed by Full Attendance History) */}
+            {activeTab === 'history' && (
+              <>
                 <section
                   ref={actionSectionRef}
                   data-testid="todays-attendance-box"
@@ -1701,26 +1647,39 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                             <span className="font-semibold text-[#0F172A]">
                               Pending
                             </span>
-                            . Tap Check-In above to verify GPS &amp; live selfie.
+                            . Open the Punch page to verify GPS &amp; live selfie.
                           </p>
-                          {activeAction !== 'checkin' && (
-                            <button
-                              type="button"
-                              onClick={handlePressCheckin}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#133560]"
-                            >
-                              <LogIn className="h-3.5 w-3.5" />
-                              Start Check-In
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={handlePressCheckin}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#133560]"
+                          >
+                            <LogIn className="h-3.5 w-3.5" />
+                            Start Check-In
+                          </button>
                         </div>
                       )}
                     </div>
                   )}
                 </section>
 
-                {/* 4. Monthly Progress · Streak · Rank */}
-                {monthlyProgress && (
+                <div ref={historySectionRef}>
+                  <StaffHistoryPanel
+                    mode={activeHistory}
+                    records={historyRecords}
+                    schools={schools}
+                    loading={loadingHistory}
+                    onModeChange={(nextMode) => setActiveHistory(nextMode)}
+                    onRefresh={refreshHistoryOnly}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* VIEW 3: PERFORMANCE PAGE (Monthly Progress · Streak · Rank) */}
+            {activeTab === 'performance' && (
+              <>
+                {monthlyProgress ? (
                   <EmployeeStandingCard
                     designation={employee.designation}
                     workingDaysInScope={monthlyProgress.workingDaysInScope}
@@ -1733,96 +1692,236 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                     standing={standing}
                     onOpenCalendar={handleOpenCalendarFromStanding}
                   />
+                ) : (
+                  <PortalCardSkeleton />
                 )}
+              </>
+            )}
+
+            {/* VIEW 4: DEDICATED CALENDAR PAGE */}
+            {activeTab === 'calendar' && (
+              <div ref={calendarSectionRef}>
+                <AttendanceCalendar
+                  employee={employee}
+                  records={historyRecords}
+                  schools={schools}
+                  holidays={holidays}
+                  workingDayOverrides={workingDayOverrides}
+                  leaveRequests={leaveRequests}
+                  workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+                  onRequestDocClosure={(rec) => {
+                    setDocError(null);
+                    setDocModalRecord(rec);
+                  }}
+                  onClose={() => selectScoutTab('punch')}
+                />
+              </div>
+            )}
+
+            {/* VIEW 5: PROFILE PAGE */}
+            {activeTab === 'profile' && (
+              <>
+                <section
+                  ref={profileSectionRef}
+                  data-testid="scoutmaster-profile-box"
+                  className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <div
+                        aria-hidden="true"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] text-sm font-bold uppercase text-[#0B2545]"
+                      >
+                        {employee.full_name
+                          .trim()
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((part) => part.charAt(0))
+                          .join('') || 'SG'}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+                          <h2
+                            data-testid="scoutmaster-profile-name"
+                            className="min-w-0 break-words text-base font-bold leading-snug text-[#0B2545]"
+                          >
+                            {employee.full_name}
+                          </h2>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge variant="success">Approved</StatusBadge>
+                            <StatusBadge variant="neutral">Logged In</StatusBadge>
+                            {employee.profile_locked && (
+                              <StatusBadge variant="neutral">
+                                <Lock className="h-3 w-3" />
+                                Locked
+                              </StatusBadge>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="break-words text-xs leading-relaxed text-slate-600">
+                          HSG ID:{' '}
+                          <span className="font-semibold tabular-nums text-[#0F172A]">
+                            {employee.hsg_id}
+                          </span>{' '}
+                          · Role:{' '}
+                          <span className="font-semibold text-[#0F172A]">
+                            {employee.designation}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {appConfig.allow_field_profile_edit && (
+                      <button
+                        type="button"
+                        onClick={() => setEditDrawerOpen((prev) => !prev)}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>
+                          {editDrawerOpen ? 'Close Editor' : 'Edit Profile'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mt-4 grid gap-3 border-t border-[#E2E8F0] pt-4 text-xs sm:grid-cols-2">
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Account Email
+                      </span>
+                      <span className="mt-1 block break-all font-semibold text-[#0F172A]">
+                        {employee.email || session.email}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Assigned Campus
+                      </span>
+                      <span className="mt-1 block font-semibold text-[#0F172A]">
+                        {assignedSchool
+                          ? `${assignedSchool.name} (${assignedSchool.district})`
+                          : 'Any Active Telangana Campus'}
+                      </span>
+                    </div>
+                  </div>
+                </section>
+
+                {appConfig.allow_field_profile_edit && editDrawerOpen && (
+                  <ProfileSetupCard
+                    session={session}
+                    employee={employee}
+                    schools={schools}
+                    onboardingMode={appConfig.onboarding_mode}
+                    isEditMode
+                    onSaved={async () => {
+                      setEditDrawerOpen(false);
+                      await onRefreshProfile();
+                    }}
+                    onCancel={() => setEditDrawerOpen(false)}
+                  />
+                )}
+
+                <section
+                  data-testid="scoutmaster-leave-history-box"
+                  className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#0B2545]">
+                        Leave &amp; Official Duty Applications
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Track State HQ approval status for submitted leave requests.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLeaveError(null);
+                        setLeaveModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100"
+                    >
+                      <CalendarPlus className="h-3.5 w-3.5" />
+                      Apply Leave
+                    </button>
+                  </div>
+
+                  {leaveRequests.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      No leave applications submitted yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {leaveRequests.slice(0, 10).map((lr) => (
+                        <div
+                          key={lr.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold text-[#0F172A]">
+                              {lr.leave_type.replace('_', ' ').toUpperCase()} ·{' '}
+                              {lr.start_date}
+                              {lr.end_date !== lr.start_date
+                                ? ` to ${lr.end_date}`
+                                : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              {lr.reason}
+                            </p>
+                          </div>
+                          <StatusBadge
+                            variant={
+                              lr.status === 'approved'
+                                ? 'success'
+                                : lr.status === 'rejected'
+                                  ? 'danger'
+                                  : 'warning'
+                            }
+                          >
+                            {lr.status}
+                          </StatusBadge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
           </>
         )}
       </main>
 
-      {/* Mobile Concept A: Fixed Pure-White 4-Tab Bottom Navigation Bar (<640px) */}
-      {employee && (
+      {/* Mobile 5-Tab Bottom Navigation Bar (<640px) */}
+      {employee && employee.approval_status === 'approved' && (
         <nav
           aria-label="Mobile staff navigation"
           data-testid="scoutmaster-mobile-bottom-nav"
           className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[#E2E8F0] bg-white pb-[env(safe-area-inset-bottom,0px)] sm:hidden"
         >
-          <div className="grid grid-cols-4">
-            <button
-              type="button"
-              data-testid="scoutmaster-mobile-tab-punch"
-              onClick={() => {
-                if (!isHolidayLocked && !hasCheckedInToday) {
-                  handlePressCheckin();
-                } else if (!isHolidayLocked && !hasCheckedOutToday) {
-                  handlePressCheckout();
-                } else {
-                  setCalendarOpen(false);
-                  setActiveHistory(null);
-                }
-                scrollRefIntoView(actionSectionRef);
-              }}
-              className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
-                !calendarOpen && activeHistory === null
-                  ? 'border-[#0B2545] text-[#0B2545]'
-                  : 'border-transparent text-slate-500 hover:text-[#0B2545]'
-              }`}
-            >
-              <LogIn className="h-4 w-4" />
-              <span>Punch</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="scoutmaster-mobile-tab-history"
-              onClick={() => {
-                setActionNotice(null);
-                setActionSuccess(null);
-                setActiveAction(null);
-                setCalendarOpen(false);
-                setActiveHistory('full');
-                void refreshHistoryOnly();
-                scrollRefIntoView(historySectionRef);
-              }}
-              className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
-                !calendarOpen && activeHistory !== null
-                  ? 'border-[#0B2545] text-[#0B2545]'
-                  : 'border-transparent text-slate-500 hover:text-[#0B2545]'
-              }`}
-            >
-              <History className="h-4 w-4" />
-              <span>History</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="scoutmaster-mobile-tab-calendar"
-              onClick={handleOpenCalendarFromStanding}
-              className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
-                calendarOpen
-                  ? 'border-[#0B2545] text-[#0B2545]'
-                  : 'border-transparent text-slate-500 hover:text-[#0B2545]'
-              }`}
-            >
-              <CalendarDays className="h-4 w-4" />
-              <span>Calendar</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="scoutmaster-mobile-tab-profile"
-              onClick={() => {
-                setCalendarOpen(false);
-                setActiveHistory(null);
-                setActiveAction(null);
-                profileSectionRef.current?.scrollIntoView?.({
-                  behavior: 'smooth',
-                  block: 'start',
-                });
-              }}
-              className="flex flex-col items-center justify-center gap-0.5 border-t-2 border-transparent py-2 text-[10px] font-semibold text-slate-500 transition hover:text-[#0B2545]"
-            >
-              <User className="h-4 w-4" />
-              <span>Profile</span>
-            </button>
+          <div className="grid grid-cols-5">
+            {scoutTabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={`mobile-${tab.id}`}
+                  type="button"
+                  data-testid={`scoutmaster-mobile-tab-${tab.id}`}
+                  onClick={() => selectScoutTab(tab.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
+                    active
+                      ? 'border-[#0B2545] text-[#0B2545]'
+                      : 'border-transparent text-slate-500 hover:text-[#0B2545]'
+                  }`}
+                >
+                  {tab.icon}
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         </nav>
       )}

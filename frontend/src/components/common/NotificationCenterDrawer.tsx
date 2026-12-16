@@ -20,8 +20,10 @@ import type {
   LeaveRequest,
 } from '../../types/domain';
 import {
+  getDevicePushStatus,
   isFirebaseWebPushConfigured,
   registerDevicePushNotifications,
+  type DevicePushStatus,
 } from '../../services/firebaseClient';
 import { formatIstDateTime } from '../../services/monthlyReport';
 import { StatusBadge } from './StatusBadge';
@@ -79,6 +81,24 @@ export const NotificationCenterDrawer: React.FC<
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushNotice, setPushNotice] = useState<string | null>(null);
+  const [pushStatus, setPushStatus] = useState<DevicePushStatus>(() =>
+    typeof Notification !== 'undefined' &&
+    !Capacitor.isNativePlatform() &&
+    Notification.permission === 'granted'
+      ? 'enabled'
+      : 'prompt'
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void getDevicePushStatus().then((status) => {
+      if (active) setPushStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -95,10 +115,7 @@ export const NotificationCenterDrawer: React.FC<
 
   const canEnablePush =
     Capacitor.isNativePlatform() || isFirebaseWebPushConfigured();
-  const webPushAlreadyGranted =
-    typeof Notification !== 'undefined' &&
-    !Capacitor.isNativePlatform() &&
-    Notification.permission === 'granted';
+  const isPushEnabled = pushStatus === 'enabled';
 
   const handleEnableDevicePush = async () => {
     if (enablingPush) return;
@@ -109,8 +126,12 @@ export const NotificationCenterDrawer: React.FC<
         requestPermission: true,
       });
       if (outcome.status === 'registered') {
+        setPushStatus('enabled');
         setPushNotice('Device registered for HSG Telangana FCM push alerts.');
       } else {
+        if (outcome.status === 'denied') {
+          setPushStatus('denied');
+        }
         setPushNotice(
           outcome.reason ?? `Push status: ${outcome.status.replace('_', ' ')}`
         );
@@ -174,27 +195,49 @@ export const NotificationCenterDrawer: React.FC<
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
-          {canEnablePush && !webPushAlreadyGranted && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+          {canEnablePush && (
+            <div
+              data-testid="device-push-status-card"
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                isPushEnabled
+                  ? 'border-emerald-200 bg-[#F0FDF4]'
+                  : 'border-[#E2E8F0] bg-[#F8FAFC]'
+              }`}
+            >
               <div className="min-w-0 flex-1">
                 <p className="flex items-center gap-1.5 text-xs font-bold text-[#0B2545]">
-                  <BellRing className="h-3.5 w-3.5 shrink-0 text-[#0B2545]" />
+                  <BellRing
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isPushEnabled ? 'text-[#15803D]' : 'text-[#0B2545]'
+                    }`}
+                  />
                   <span>Real-Time Push Notifications (FCM)</span>
                 </p>
                 <p className="mt-0.5 text-[11px] text-slate-600">
-                  {pushNotice ??
-                    'Enable device push alerts for instant HQ attendance and leave notifications.'}
+                  {isPushEnabled
+                    ? pushNotice ??
+                      'Push alerts are active for attendance reminders, DOC reviews, and leave updates.'
+                    : pushStatus === 'denied'
+                      ? 'Notifications are blocked in device or browser settings.'
+                      : pushNotice ??
+                        'Enable device push alerts for instant HQ attendance and leave notifications.'}
                 </p>
               </div>
-              <button
-                type="button"
-                data-testid="enable-device-push-btn"
-                disabled={enablingPush}
-                onClick={() => void handleEnableDevicePush()}
-                className="shrink-0 rounded-lg border border-[#0B2545] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
-              >
-                {enablingPush ? 'Enabling...' : 'Enable Push'}
-              </button>
+              {isPushEnabled ? (
+                <StatusBadge variant="success">
+                  <span data-testid="device-push-enabled-badge">Enabled</span>
+                </StatusBadge>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="enable-device-push-btn"
+                  disabled={enablingPush}
+                  onClick={() => void handleEnableDevicePush()}
+                  className="shrink-0 rounded-lg border border-[#0B2545] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {enablingPush ? 'Enabling...' : 'Enable Push'}
+                </button>
+              )}
             </div>
           )}
           {mode === 'admin' ? (

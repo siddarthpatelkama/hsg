@@ -25,6 +25,83 @@ export interface PushRegistrationOutcome {
   reason?: string;
 }
 
+export type DevicePushStatus =
+  | 'enabled'
+  | 'denied'
+  | 'prompt'
+  | 'unconfigured'
+  | 'unsupported';
+
+const PUSH_ENABLED_STORAGE_KEY = 'hsg_fcm_push_enabled_v1';
+
+function readStoredPushEnabledFlag(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      window.localStorage?.getItem(PUSH_ENABLED_STORAGE_KEY) === 'true'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredPushEnabledFlag(enabled: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (enabled) {
+      window.localStorage.setItem(PUSH_ENABLED_STORAGE_KEY, 'true');
+    } else {
+      window.localStorage.removeItem(PUSH_ENABLED_STORAGE_KEY);
+    }
+  } catch {
+    // Non-fatal in private browsing / jsdom
+  }
+}
+
+export async function getDevicePushStatus(): Promise<DevicePushStatus> {
+  if (typeof window === 'undefined') {
+    return 'unsupported';
+  }
+
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+    try {
+      const { PushNotifications } = await import('@capacitor/push-notifications');
+      const perm = await PushNotifications.checkPermissions();
+      if (perm.receive === 'granted') {
+        writeStoredPushEnabledFlag(true);
+        return 'enabled';
+      }
+      if (perm.receive === 'denied') {
+        writeStoredPushEnabledFlag(false);
+        return 'denied';
+      }
+      if (lastNativeFcmToken) {
+        return 'enabled';
+      }
+      return 'prompt';
+    } catch {
+      return readStoredPushEnabledFlag() ? 'enabled' : 'prompt';
+    }
+  }
+
+  const cfg = getFirebaseWebEnvConfig();
+  if (!isFirebaseWebPushConfigured(cfg)) {
+    return 'unconfigured';
+  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    return 'unsupported';
+  }
+  if (Notification.permission === 'granted') {
+    writeStoredPushEnabledFlag(true);
+    return 'enabled';
+  }
+  if (Notification.permission === 'denied') {
+    writeStoredPushEnabledFlag(false);
+    return 'denied';
+  }
+  return 'prompt';
+}
+
 let cachedApp: FirebaseApp | null = null;
 let analyticsInitialized = false;
 let androidListenersBound = false;
@@ -133,7 +210,8 @@ export async function requestStartupPushPermissions(): Promise<PushRegistrationO
           upsertToken: false,
         });
       }
-      return { status: 'registered', platform: 'web' };
+      writeStoredPushEnabledFlag(true);
+    return { status: 'registered', platform: 'web' };
     }
     if (permission === 'denied') {
       return {
@@ -217,6 +295,7 @@ export async function registerDevicePushNotifications(options?: {
         await dataClient.upsertMyPushToken('android', lastNativeFcmToken).catch(() => undefined);
       }
       await PushNotifications.register();
+      writeStoredPushEnabledFlag(true);
       return { status: 'registered', platform: 'android' };
     } catch (err) {
       return {
@@ -312,6 +391,7 @@ export async function registerDevicePushNotifications(options?: {
       });
     }
 
+    writeStoredPushEnabledFlag(true);
     return { status: 'registered', platform: 'web' };
   } catch (err) {
     return {
