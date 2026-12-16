@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeGoogleAuthPlugin.class);
         registerPlugin(OfflineVaultPlugin.class);
         registerPlugin(ReminderAlarmPlugin.class);
+        registerPlugin(InAppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
 
         ReminderBroadcastReceiver.ensureNotificationChannel(this);

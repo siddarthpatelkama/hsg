@@ -1013,35 +1013,65 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     });
   });
 
-  it('AppUpdateBanner: renders Chrome update banner on native Android when newer build is published', async () => {
+  it('AppUpdateBanner: renders centered in-app update pop-up on native Android with background download and remind-later snooze', async () => {
+    window.localStorage.removeItem('hsg_app_update_snooze_v1');
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android');
     vi.spyOn(appUpdater, 'checkForNativeAppUpdate').mockResolvedValue({
-      currentVersionName: '1.1',
-      currentVersionCode: 2,
-      latestVersionName: '1.2',
-      latestVersionCode: 3,
-      downloadUrl: 'https://github.com/siddarthpatelkama/hsg/releases',
+      currentVersionName: '1.2.0',
+      currentVersionCode: 3,
+      latestVersionName: '1.2.7',
+      latestVersionCode: 10,
+      downloadUrl:
+        'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk',
       releasePageUrl: 'https://github.com/siddarthpatelkama/hsg/releases',
-      notes: 'Camera and geofence improvements.',
+      notes: 'Centered in-app updater and background download.',
       forceUpdate: false,
     });
+    const inAppDlSpy = vi
+      .spyOn(appUpdater, 'startInAppApkDownload')
+      .mockResolvedValue({ started: true });
+    vi.spyOn(appUpdater, 'addInAppUpdateProgressListener').mockResolvedValue(
+      async () => {}
+    );
     const openExtSpy = vi
       .spyOn(dataClient, 'openExternalDownloadUrl')
       .mockResolvedValue(undefined);
 
     render(React.createElement(AppUpdateBanner));
 
-    const banner = await screen.findByTestId('app-update-banner');
-    expect(banner.textContent).toMatch(/v1\.2 \(Build 3\)/);
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: /Install Latest Update|Download Latest APK/i,
-      })
-    );
+    const modal = await screen.findByTestId('app-update-banner');
+    expect(modal.className).toContain('justify-center');
+    expect(modal.textContent).toMatch(/v1\.2\.7 \(Build 10\)/);
+    expect(screen.getByTestId('app-update-remind-later-btn')).toBeTruthy();
 
-    expect(openExtSpy).toHaveBeenCalledWith(
-      'https://github.com/siddarthpatelkama/hsg/releases'
-    );
+    fireEvent.click(screen.getByTestId('app-update-now-btn'));
+    await waitFor(() => {
+      expect(inAppDlSpy).toHaveBeenCalledWith(
+        'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk'
+      );
+    });
+    expect(openExtSpy).not.toHaveBeenCalled();
+
+    // Minimizes cleanly to background pill during in-app download
+    expect(await screen.findByTestId('app-update-progress-box')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('app-update-background-btn'));
+    expect(await screen.findByTestId('app-update-bg-pill')).toBeTruthy();
+
+    // Reopen from background pill and snooze via "Update, remind me later"
+    fireEvent.click(screen.getByTestId('app-update-bg-pill'));
+    await waitFor(() => {
+      expect(screen.getByTestId('app-update-banner')).toBeTruthy();
+    });
+    cleanup();
+
+    render(React.createElement(AppUpdateBanner));
+    await screen.findByTestId('app-update-banner');
+    fireEvent.click(screen.getByTestId('app-update-remind-later-btn'));
+    expect(screen.queryByTestId('app-update-banner')).toBeNull();
+    expect(appUpdater.isAppUpdateSnoozed(10)).toBe(true);
+    expect(appUpdater.isAppUpdateSnoozed(11)).toBe(false);
+    window.localStorage.removeItem('hsg_app_update_snooze_v1');
   });
 
   it('EmployeePortal: unlocks Half-Day switching on Check-Out and persists captured selfie draft in sessionStorage until Discard or Submit', async () => {

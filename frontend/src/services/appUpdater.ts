@@ -1,5 +1,118 @@
 import { App } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+
+export type InAppDownloadPhase =
+  | 'idle'
+  | 'downloading'
+  | 'permission_needed'
+  | 'ready'
+  | 'installing'
+  | 'error';
+
+export interface InAppDownloadProgress {
+  status: InAppDownloadPhase;
+  progressPct: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  error?: string;
+}
+
+interface InAppUpdaterNativePlugin {
+  canRequestPackageInstalls(): Promise<{ granted: boolean }>;
+  openInstallPermissionSettings(): Promise<{ opened: boolean }>;
+  startDownload(options: { downloadUrl: string }): Promise<{
+    started: boolean;
+    alreadyInProgress?: boolean;
+  }>;
+  installDownloadedApk(): Promise<{
+    started: boolean;
+    permissionRequired?: boolean;
+  }>;
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (event: InAppDownloadProgress) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const SNOOZE_STORAGE_KEY = 'hsg_app_update_snooze_v1';
+let inAppUpdaterInstance: InAppUpdaterNativePlugin | null = null;
+
+function getInAppUpdaterPlugin(): InAppUpdaterNativePlugin {
+  if (!inAppUpdaterInstance) {
+    const key = '__hsgInAppUpdaterPlugin';
+    const g = globalThis as Record<string, unknown>;
+    if (!g[key]) {
+      g[key] = registerPlugin<InAppUpdaterNativePlugin>('InAppUpdater');
+    }
+    inAppUpdaterInstance = g[key] as InAppUpdaterNativePlugin;
+  }
+  return inAppUpdaterInstance;
+}
+
+export function snoozeAppUpdateReminder(
+  versionCode: number,
+  hours = 12
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(
+      SNOOZE_STORAGE_KEY,
+      JSON.stringify({
+        versionCode,
+        untilMs: Date.now() + Math.max(1, hours) * 60 * 60 * 1000,
+      })
+    );
+  } catch {
+    // Storage full or unavailable
+  }
+}
+
+export function isAppUpdateSnoozed(versionCode: number): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    const raw = window.localStorage.getItem(SNOOZE_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as {
+      versionCode?: number;
+      untilMs?: number;
+    };
+    if (typeof parsed.untilMs !== 'number' || Date.now() >= parsed.untilMs) {
+      return false;
+    }
+    return Number(parsed.versionCode ?? 0) >= versionCode;
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeInAppApkUpdaterSupported(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export async function startInAppApkDownload(
+  downloadUrl: string
+): Promise<{ started: boolean; alreadyInProgress?: boolean }> {
+  return getInAppUpdaterPlugin().startDownload({ downloadUrl });
+}
+
+export async function installDownloadedApk(): Promise<{
+  started: boolean;
+  permissionRequired?: boolean;
+}> {
+  return getInAppUpdaterPlugin().installDownloadedApk();
+}
+
+export async function addInAppUpdateProgressListener(
+  callback: (progress: InAppDownloadProgress) => void
+): Promise<() => Promise<void>> {
+  const handle = await getInAppUpdaterPlugin().addListener(
+    'downloadProgress',
+    callback
+  );
+  return async () => {
+    await handle.remove().catch(() => {});
+  };
+}
 
 export interface RemoteAppVersionInfo {
   versionCode: number;
