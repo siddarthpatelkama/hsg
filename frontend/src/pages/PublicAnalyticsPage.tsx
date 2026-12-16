@@ -42,7 +42,12 @@ function formatHourShort(hour24: number): string {
   return `${h12}${period}`;
 }
 
-function buildLinkedInPostDraft(summary: PublicAnalyticsSummary | null): string {
+type LinkedInPostTone = 'story' | 'engineering' | 'short';
+
+function buildLinkedInPostDraft(
+  summary: PublicAnalyticsSummary | null,
+  tone: LinkedInPostTone = 'story'
+): string {
   const monthLabel = summary?.month || getIstDateString().slice(0, 7);
   const k = summary?.kpis;
   const campuses = k?.active_schools ?? 0;
@@ -55,10 +60,10 @@ function buildLinkedInPostDraft(summary: PublicAnalyticsSummary | null): string 
   const geofencePct =
     (k?.inside_geofence_punches ?? 0) + (k?.outside_exception_punches ?? 0) > 0
       ? `${k?.geofence_compliance_pct ?? 0}%`
-      : 'server-enforced';
+      : 'server-verified';
   const medianGps =
     k?.median_gps_accuracy_m !== null && k?.median_gps_accuracy_m !== undefined
-      ? `±${k.median_gps_accuracy_m}m`
+      ? `+/-${k.median_gps_accuracy_m}m`
       : 'sub-20m';
   const offlineCount = k?.offline_sealed_punches ?? 0;
   const telemetryTotal =
@@ -66,25 +71,59 @@ function buildLinkedInPostDraft(summary: PublicAnalyticsSummary | null): string 
     (k?.daily_summary_rows ?? 0) +
     (k?.monthly_summary_rows ?? 0);
 
+  if (tone === 'short') {
+    return [
+      `Built a live field verification tracker for ${campuses} campuses across ${districts} districts in Telangana.`,
+      ``,
+      `WhatsApp selfies kept breaking. Fake GPS apps kept slipping past. Rural signal dropped right at morning assembly.`,
+      ``,
+      `In ${monthLabel}, ${completed} of ${checkins} shifts closed cleanly (${completionPct}), ${geofencePct} of punches landed inside the 200m school fence (${medianGps} median lock), and ${offlineCount} offline punches synced with hardware Keystore proofs.`,
+      ``,
+      `Every card runs on aggregated totals. Names, GPS pins, and photos never leave the admin vault.`,
+      ``,
+      `Live view: https://hindusthanscoutsandguidestg.onvoroa.com/analytics`,
+      ``,
+      `#BuildInPublic #FullStack #PostgreSQL #React #Telangana`,
+    ].join('\n');
+  }
+
+  if (tone === 'engineering') {
+    return [
+      `Most attendance apps break in production because validation stops inside React components instead of reaching the database.`,
+      ``,
+      `For Hindustan Scouts & Guides Telangana (${campuses} campuses across ${districts} districts in ${monthLabel}), we moved trust checks down to SQL and device hardware:`,
+      ``,
+      `1. PostgreSQL Haversine RPC recomputes distance to the assigned 200m school fence and blocks mock flags or holiday punches at commit time (${geofencePct} inside fence, ${medianGps} median lock).`,
+      `2. Field staff use live camera streams with on-device MediaPipe liveness checks and 120-second signed photo URLs.`,
+      `3. Rural offline punches get Android Hardware Keystore EC signatures plus monotonic clock deltas before automatic sync (${offlineCount} offline punches synced).`,
+      `4. Nightly jobs compact pin-to-pin traces into SQL rollups and ship older logs to Firestore before Supabase hits free-tier storage limits (${telemetryTotal} signals tracked).`,
+      ``,
+      `${completed} of ${checkins} shifts finished cleanly (${completionPct}). Zero personal names, IDs, or exact coordinates appear on the public endpoint.`,
+      ``,
+      `Explore the live system dashboard:`,
+      `https://hindusthanscoutsandguidestg.onvoroa.com/analytics`,
+      ``,
+      `#SystemDesign #PostgreSQL #React #TypeScript #Android #BackendEngineering`,
+    ].join('\n');
+  }
+
   return [
-    `I built a zero-trust, offline-resilient field attendance & verification platform for Hindustan Scouts & Guides (Telangana).`,
+    `A Scout Master reaches a rural school gate at 9:10 AM with zero bars of signal, takes a live selfie, and walks into assembly.`,
     ``,
-    `The challenge: manual WhatsApp photo check-ins across distributed school campuses are slow to audit, easy to spoof with gallery photos or fake GPS apps, and fragile in low-connectivity rural zones.`,
+    `Earlier, attendance meant dropping photos in crowded WhatsApp groups. Gallery uploads slipped through. Fake GPS apps broke trust. Nobody knew who finished the full school day until days later.`,
     ``,
-    `What we engineered in production (${monthLabel} live public snapshot):`,
-    `- Footprint: ${campuses} campuses across ${districts} districts (${staff} onboarded field staff)`,
-    `- Geofence Integrity: ${geofencePct} inside-perimeter punches validated via server-authoritative PostgreSQL Haversine RPC (${medianGps} median GPS lock)`,
-    `- Shift Completion: ${completed}/${checkins} check-ins completed (${completionPct}) with Admin DOC closure approval workflow`,
-    `- Anti-Cheat & Liveness: camera-only live capture (zero file-input paths), on-device MediaPipe face liveness, mock-GPS/travel-speed detection, and 120s signed storage URLs`,
-    `- Zero-Internet Field Sync: ${offlineCount} offline punches sealed via Android Hardware Keystore signatures + monotonic clock guard`,
-    `- Storage Compaction: ${telemetryTotal} telemetry & summary records compacted daily into SQL rollups with 30-day hot-to-cold archival to Firestore`,
+    `I shipped one verification loop for Hindustan Scouts & Guides in Telangana. Today ${campuses} campuses across ${districts} districts (${monthLabel}) run with ${staff} onboarded coordinators on a public snapshot updated straight from production.`,
     ``,
-    `Zero PII is exposed on the public telemetry endpoint — strictly aggregated state metrics.`,
+    `Check-ins stay inside a 200m school fence (${geofencePct} verified lock at ${medianGps} median accuracy), ${completed} of ${checkins} shifts closed cleanly (${completionPct}), and ${offlineCount} offline punches synced with hardware-signed proof.`,
     ``,
-    `Explore the live interactive systems showcase & architecture:`,
+    `Slow rural connections, budget phones, and the morning assembly rush taught us far more than mockups ever could. Treat bad signal as normal.`,
+    ``,
+    `No names, emails, HSG IDs, exact GPS pins, or photos show up here, while ${telemetryTotal} session signals keep storage and battery dialed in every night.`,
+    ``,
+    `Live page below. What would you simplify first?`,
     `https://hindusthanscoutsandguidestg.onvoroa.com/analytics`,
     ``,
-    `#SoftwareEngineering #FullStack #PostgreSQL #React #Capacitor #MobileSecurity #SystemDesign #BuildInPublic`,
+    `#BuildInPublic #SoftwareEngineering #FieldOps #AndroidDev #PostgreSQL #React`,
   ].join('\n');
 }
 
@@ -104,6 +143,7 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
   const [copiedPost, setCopiedPost] = useState<boolean>(false);
   const [draftOpen, setDraftOpen] = useState<boolean>(false);
+  const [postTone, setPostTone] = useState<LinkedInPostTone>('story');
 
   const loadAnalytics = useCallback(async (month: string) => {
     setLoading(true);
@@ -133,7 +173,7 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
     if (typeof document === 'undefined') return undefined;
     const prevTitle = document.title;
     document.title =
-      'System Telemetry & Field Analytics — Hindustan Scouts & Guides Telangana';
+      'Field Verification Analytics | Hindustan Scouts & Guides Telangana';
     return () => {
       document.title = prevTitle;
     };
@@ -145,8 +185,8 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
   const hourlyCadence = summary?.hourly_cadence ?? [];
 
   const linkedInDraft = useMemo(
-    () => buildLinkedInPostDraft(summary),
-    [summary]
+    () => buildLinkedInPostDraft(summary, postTone),
+    [summary, postTone]
   );
 
   const handleCopyLinkedInPost = async () => {
@@ -316,10 +356,10 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
               />
               <div className="min-w-0">
                 <p className="truncate text-xs font-semibold tracking-tight text-[#0B2545] sm:text-sm">
-                  Hindustan Scouts &amp; Guides — Telangana
+                  Hindustan Scouts &amp; Guides, Telangana
                 </p>
                 <p className="truncate text-[11px] text-slate-500">
-                  Public Systems Telemetry &amp; Architecture Case Study
+                  Live Field Telemetry &amp; Engineering Showcase
                 </p>
               </div>
             </div>
@@ -421,11 +461,40 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
             className="rounded-xl border border-[#C6E7D1] bg-white p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAEAEA] pb-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <FileText className="h-4 w-4 text-[#15803D]" />
                 <h2 className="text-xs font-semibold text-[#0F172A]">
-                  Ready-to-Post LinkedIn Case Study (Live Metrics Populated)
+                  LinkedIn Post Copy ({selectedMonth} Live Data)
                 </h2>
+                <div
+                  role="tablist"
+                  aria-label="LinkedIn post style"
+                  className="ml-1 inline-flex rounded-md border border-[#E5E5E0] bg-[#FBFBFA] p-0.5"
+                >
+                  {(
+                    [
+                      { id: 'story', label: 'Builder Story' },
+                      { id: 'engineering', label: 'Tech Breakdown' },
+                      { id: 'short', label: 'Short Caption' },
+                    ] as const
+                  ).map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={postTone === option.id}
+                      data-testid={`linkedin-tone-${option.id}`}
+                      onClick={() => setPostTone(option.id)}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                        postTone === option.id
+                          ? 'bg-[#0B2545] text-white'
+                          : 'text-slate-600 hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -500,13 +569,14 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
                   </div>
 
                   <h1 className="mt-4 text-2xl font-semibold tracking-[-0.03em] text-[#0F172A] sm:text-[34px] sm:leading-[1.12]">
-                    Zero-Trust Field Verification Across Telangana Schools
+                    Proof at the School Gate, Even Offline
                   </h1>
 
                   <p className="mt-3 max-w-xl text-sm leading-relaxed text-slate-600">
-                    Replacing manual WhatsApp photo attendance with server-enforced
-                    Haversine geofencing, on-device AI face liveness, offline Android
-                    Keystore signing, and automated 30-day cold telemetry archival.
+                    Morning roll calls used to live inside messy WhatsApp
+                    groups. Phone clocks get changed. Old selfies get forwarded.
+                    Signal drops outside town. Every check-in here locks to a
+                    200m school fence, live face check, and offline proof queue.
                   </p>
                 </div>
 
@@ -1187,8 +1257,8 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
         {!screenshotMode && (
           <footer className="flex flex-col justify-between gap-3 border-t border-[#E5E5E0] pt-6 text-xs text-slate-500 sm:flex-row sm:items-center">
             <p>
-              Aggregated state-level telemetry endpoint — zero personal names,
-              emails, HSG IDs, exact GPS points, or selfies are exposed.
+              Statewide totals only. Names, emails, HSG IDs, exact GPS
+              coordinates, and selfies never leave the private admin vault.
             </p>
             <nav
               aria-label="Analytics footer links"

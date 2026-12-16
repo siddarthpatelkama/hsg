@@ -378,7 +378,7 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
     render(<PublicAnalyticsPage onNavigateHome={navHome} />);
 
     expect(
-      await screen.findByText(/Zero-Trust Field Verification Across Telangana/i)
+      await screen.findByText(/Proof at the School Gate, Even Offline/i)
     ).toBeTruthy();
     expect(rpcSpy).toHaveBeenCalled();
     expect(screen.getByTestId('public-kpi-campuses').textContent).toBe('11');
@@ -396,13 +396,22 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
       screen.getByTestId('pipeline-gate-detail').textContent
     ).toContain('12 offline punches sealed & synced');
 
-    // One-click Copy LinkedIn Post populates real live counts (zero PII)
+    // One-click Copy LinkedIn Post populates real live counts (zero PII) & supports 3 tones
     fireEvent.click(screen.getByTestId('copy-linkedin-post-btn'));
     const draftPanel = await screen.findByTestId('linkedin-post-draft-panel');
     expect(draftPanel.textContent).toContain('11 campuses across 4 districts');
     expect(draftPanel.textContent).toContain(
       'https://hindusthanscoutsandguidestg.onvoroa.com/analytics'
     );
+    expect(draftPanel.textContent).not.toContain('—');
+
+    fireEvent.click(screen.getByTestId('linkedin-tone-engineering'));
+    expect(draftPanel.textContent).toContain('PostgreSQL Haversine RPC');
+    expect(draftPanel.textContent).not.toContain('—');
+
+    fireEvent.click(screen.getByTestId('linkedin-tone-short'));
+    expect(draftPanel.textContent).toContain('WhatsApp selfies kept breaking');
+    expect(draftPanel.textContent).not.toContain('—');
 
     // Zero PII leaks on public showcase or generated LinkedIn draft
     expect(document.body.textContent).not.toMatch(/staff\.analytics@example\.com/);
