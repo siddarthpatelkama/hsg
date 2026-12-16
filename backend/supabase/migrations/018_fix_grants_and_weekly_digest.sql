@@ -5,54 +5,46 @@
 -- Safe & idempotent: run once in Supabase SQL Editor.
 -- ============================================================================
 
--- 1. Ensure service_role has explicit schema, table, and sequence grants
+-- 1. Ensure service_role has explicit schema, table, and RPC grants
 --    (Fixes 42501 permission denied errors on Render backend & telemetry rollup jobs
 --     once Render uses the real Supabase service_role Secret key.)
 GRANT USAGE ON SCHEMA public TO service_role;
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
-GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO service_role;
 
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT ALL ON TABLES TO service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT ALL ON SEQUENCES TO service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT ALL ON FUNCTIONS TO service_role;
-
--- Explicit table & RPC grants in case tables were created under restricted defaults
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-  public.app_config,
-  public.admin_emails,
-  public.schools,
-  public.employees,
-  public.attendance_records,
-  public.security_alerts,
-  public.telemetry_events,
-  public.telemetry_daily_user_summary,
-  public.telemetry_monthly_summary
-TO service_role;
-
+-- Explicit table & RPC grants using verified table names (guarded by to_regclass)
 DO $$
+DECLARE
+  v_table text;
+  v_rw_tables text[] := ARRAY[
+    'public.app_config',
+    'public.admin_emails',
+    'public.schools',
+    'public.employees',
+    'public.attendance_records',
+    'public.cheat_alerts',
+    'public.telemetry_events',
+    'public.daily_telemetry_summaries',
+    'public.monthly_employee_summaries',
+    'public.holidays',
+    'public.working_day_overrides',
+    'public.leave_requests',
+    'public.device_push_tokens'
+  ];
 BEGIN
-  IF to_regclass('public.holidays') IS NOT NULL THEN
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.holidays TO service_role';
-  END IF;
-  IF to_regclass('public.working_day_overrides') IS NOT NULL THEN
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.working_day_overrides TO service_role';
-  END IF;
+  FOREACH v_table IN ARRAY v_rw_tables LOOP
+    IF to_regclass(v_table) IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO service_role', v_table);
+    END IF;
+  END LOOP;
+
   IF to_regclass('public.admin_audit_logs') IS NOT NULL THEN
     EXECUTE 'GRANT SELECT, INSERT ON public.admin_audit_logs TO service_role';
   END IF;
-  IF to_regclass('public.leave_requests') IS NOT NULL THEN
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.leave_requests TO service_role';
+
+  IF to_regprocedure('public.is_admin()') IS NOT NULL THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.is_admin() TO service_role';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated';
   END IF;
-  IF to_regclass('public.device_push_tokens') IS NOT NULL THEN
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.device_push_tokens TO service_role';
-  END IF;
-  IF to_regclass('public.offline_attendance_nonces') IS NOT NULL THEN
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON public.offline_attendance_nonces TO service_role';
-  END IF;
+
   IF to_regprocedure('public.rollup_and_prune_telemetry(integer, text)') IS NOT NULL THEN
     EXECUTE 'GRANT EXECUTE ON FUNCTION public.rollup_and_prune_telemetry(integer, text) TO service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION public.rollup_and_prune_telemetry(integer, text) TO authenticated';
