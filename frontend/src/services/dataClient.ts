@@ -24,6 +24,8 @@ import type {
   MonthlyEmployeeSummary,
   NightlyDigestResult,
   PeerComparisonRow,
+  PublicAnalyticsSummary,
+  PushCoverageSummary,
   School,
   SelfieCleanupResult,
   SubmitAttendanceInput,
@@ -41,6 +43,7 @@ import {
   getIstDateString,
 } from './monthlyReport';
 import {
+  getSupabaseAnonKey,
   getSupabaseUrl,
   isSupabaseConfigured,
   supabase,
@@ -140,15 +143,34 @@ function getMonthDateRange(monthPrefix: string): { start: string; end: string } 
   };
 }
 
+let cachedTelemetryContext: {
+  userId: string;
+  email: string;
+  accessToken: string;
+  employeeId: string | null;
+} | null = null;
+
 async function resolveAuthSession(
   rawSession: Session | null
 ): Promise<AuthSession | null> {
   if (!supabase || !rawSession?.user) {
+    cachedTelemetryContext = null;
     return null;
   }
 
   const user = rawSession.user;
   const email = (user.email ?? '').trim().toLowerCase();
+  if (rawSession.access_token && email) {
+    cachedTelemetryContext = {
+      userId: user.id,
+      email,
+      accessToken: rawSession.access_token,
+      employeeId:
+        cachedTelemetryContext?.userId === user.id
+          ? cachedTelemetryContext.employeeId
+          : null,
+    };
+  }
 
   const { data: rpcIsAdmin, error: adminErr } = await supabase.rpc('is_admin');
   let isAdmin = !adminErr && rpcIsAdmin === true;
@@ -457,6 +479,7 @@ export const dataClient = {
   },
 
   async signOut(): Promise<void> {
+    cachedTelemetryContext = null;
     if (Capacitor.isNativePlatform()) {
       await getNativeGoogleAuth().signOut().catch(() => {});
     }
@@ -1160,6 +1183,9 @@ export const dataClient = {
     }
 
     const nowIso = new Date().toISOString();
+    if (cachedTelemetryContext?.userId === user.id) {
+      cachedTelemetryContext.employeeId = empRow?.id ?? cachedTelemetryContext.employeeId;
+    }
     await supabase.from('telemetry_events').insert({
       employee_id: empRow?.id ?? null,
       email: normalizedEmail,
@@ -1177,6 +1203,57 @@ export const dataClient = {
     });
   },
 
+  recordTelemetryOnUnload(event: {
+    event_type: TelemetryEventType;
+    session_id: string;
+    metadata?: Record<string, unknown>;
+  }): void {
+    if (!supabase || isHealthCheckPath()) return;
+
+    const supabaseUrl = getSupabaseUrl();
+    const anonKey = getSupabaseAnonKey();
+    const ctx = cachedTelemetryContext;
+
+    if (
+      supabaseUrl &&
+      anonKey &&
+      ctx?.accessToken &&
+      ctx.email &&
+      typeof fetch === 'function'
+    ) {
+      const nowIso = new Date().toISOString();
+      const payload = JSON.stringify({
+        employee_id: ctx.employeeId,
+        email: ctx.email,
+        session_id: event.session_id,
+        event_type: event.event_type,
+        event_date: getIstDateString(),
+        client_timestamp: nowIso,
+        latitude: null,
+        longitude: null,
+        accuracy: null,
+        user_agent:
+          typeof navigator !== 'undefined' ? navigator.userAgent : '',
+        platform: Capacitor.isNativePlatform() ? 'android' : 'web',
+        metadata: event.metadata ?? {},
+      });
+      void fetch(`${supabaseUrl}/rest/v1/telemetry_events`, {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${ctx.accessToken}`,
+          Prefer: 'return=minimal',
+        },
+        body: payload,
+      }).catch(() => {});
+      return;
+    }
+
+    void this.recordTelemetry(event).catch(() => {});
+  },
+
   async listTelemetryEvents(filters?: {
     employeeId?: string;
     eventDate?: string;
@@ -1188,33 +1265,46 @@ export const dataClient = {
     const limit =
       typeof filters?.limit === 'number' && filters.limit > 0
         ? Math.min(10000, Math.round(filters.limit))
-        : 2000;
-    const offset =
+        : 5000;
+    const baseOffset =
       typeof filters?.offset === 'number' && filters.offset >= 0
         ? Math.round(filters.offset)
         : 0;
-    let query = client
-      .from('telemetry_events')
-      .select('*')
-      .order('server_timestamp', { ascending: false })
-      .range(offset, offset + limit - 1);
+    const pageSize = 1000;
+    const collected: TelemetryEvent[] = [];
 
-    if (filters?.employeeId) {
-      query = query.eq('employee_id', filters.employeeId);
-    }
-    if (filters?.eventDate) {
-      query = query.eq('event_date', filters.eventDate);
-    }
-    if (filters?.monthPrefix) {
-      const { start, end } = getMonthDateRange(filters.monthPrefix);
-      query = query.gte('event_date', start).lte('event_date', end);
+    while (collected.length < limit) {
+      const batchOffset = baseOffset + collected.length;
+      const batchLimit = Math.min(pageSize, limit - collected.length);
+      let query = client
+        .from('telemetry_events')
+        .select('*')
+        .order('server_timestamp', { ascending: false })
+        .range(batchOffset, batchOffset + batchLimit - 1);
+
+      if (filters?.employeeId) {
+        query = query.eq('employee_id', filters.employeeId);
+      }
+      if (filters?.eventDate) {
+        query = query.eq('event_date', filters.eventDate);
+      }
+      if (filters?.monthPrefix) {
+        const { start, end } = getMonthDateRange(filters.monthPrefix);
+        query = query.gte('event_date', start).lte('event_date', end);
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        throw toError(error);
+      }
+      const batch = (data ?? []) as TelemetryEvent[];
+      collected.push(...batch);
+      if (batch.length < pageSize || batch.length < batchLimit) {
+        break;
+      }
     }
 
-    const { data, error } = await query;
-    if (error) {
-      throw toError(error);
-    }
-    return (data ?? []) as TelemetryEvent[];
+    return collected;
   },
 
   async listArchivedTelemetryEvents(filters?: {
@@ -2114,5 +2204,119 @@ export const dataClient = {
         force: options?.force ?? true,
       }
     );
+  },
+
+  async getPushCoverageSummary(): Promise<PushCoverageSummary> {
+    if (!isSupabaseConfigured() || !supabase) {
+      return {
+        totalDevices: 0,
+        distinctStaffCount: 0,
+        androidCount: 0,
+        webCount: 0,
+      };
+    }
+    const { data, error } = await supabase
+      .from('device_push_tokens')
+      .select('employee_id, user_id, platform');
+    if (error) {
+      if (
+        error.code === '42P01' ||
+        error.code === 'PGRST205' ||
+        /device_push_tokens/i.test(error.message ?? '')
+      ) {
+        return {
+          totalDevices: 0,
+          distinctStaffCount: 0,
+          androidCount: 0,
+          webCount: 0,
+        };
+      }
+      throw toError(error);
+    }
+    const rows = (data ?? []) as Array<{
+      employee_id: string | null;
+      user_id: string | null;
+      platform: string | null;
+    }>;
+    const distinctIds = new Set<string>();
+    let androidCount = 0;
+    let webCount = 0;
+    rows.forEach((r) => {
+      const key = r.employee_id || r.user_id;
+      if (key) distinctIds.add(key);
+      if (r.platform === 'android') androidCount += 1;
+      else if (r.platform === 'web') webCount += 1;
+    });
+    return {
+      totalDevices: rows.length,
+      distinctStaffCount: distinctIds.size,
+      androidCount,
+      webCount,
+    };
+  },
+
+  async getPublicAnalyticsSummary(
+    monthKey?: string
+  ): Promise<PublicAnalyticsSummary> {
+    const client = requireSupabase();
+    const { data, error } = await client.rpc('get_public_analytics_summary', {
+      p_month: monthKey ?? null,
+    });
+    if (error) {
+      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+      if (/get_public_analytics_summary|PGRST202/i.test(msg)) {
+        return {
+          available: false,
+          privacy_mode: 'aggregated_zero_pii',
+          month: monthKey ?? getIstDateString().slice(0, 7),
+          generated_at_ist: '',
+          working_days_mode: 'mon_sat',
+          checkin_cutoff_ist: '09:30',
+          full_day_checkout_after_ist: '15:30',
+          telemetry_retention_days: 30,
+          error:
+            'Run backend/supabase/migrations/021_public_analytics_summary.sql in Supabase SQL Editor to enable live public analytics.',
+          kpis: {
+            approved_staff: 0,
+            active_schools: 0,
+            districts_covered: 0,
+            working_days_elapsed: 0,
+            total_checkins: 0,
+            completed_shifts: 0,
+            full_day_shifts: 0,
+            half_day_shifts: 0,
+            pending_checkout_count: 0,
+            approved_doc_count: 0,
+            on_time_checkins: 0,
+            on_time_rate_pct: 0,
+            shift_completion_rate_pct: 0,
+            inside_geofence_punches: 0,
+            outside_exception_punches: 0,
+            geofence_compliance_pct: 0,
+            offline_sealed_punches: 0,
+            ai_liveness_verified: 0,
+            median_gps_accuracy_m: null,
+            push_enabled_devices: 0,
+            telemetry_hot_events: 0,
+            daily_summary_rows: 0,
+            monthly_summary_rows: 0,
+            open_security_alerts: 0,
+            resolved_security_alerts: 0,
+            app_opens_month: 0,
+            app_resumes_month: 0,
+            app_closes_bg_month: 0,
+            exit_capture_rate_pct: 0,
+            camera_opens_month: 0,
+            camera_cancels_month: 0,
+            camera_completion_rate_pct: 0,
+          },
+          daily_pulse: [],
+          district_summary: [],
+          hourly_cadence: [],
+        };
+      }
+      throw toError(error, 'Failed to load public analytics summary.');
+    }
+    return data as PublicAnalyticsSummary;
   },
 };

@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
 import { LegalPage } from './pages/LegalPages';
 import { LoginPage } from './pages/LoginPage';
+import { PublicAnalyticsPage } from './pages/PublicAnalyticsPage';
 import { AdminPortal } from './pages/admin/AdminPortal';
 import { EmployeePortal } from './pages/employee/EmployeePortal';
 import { AppUpdateBanner } from './components/common/AppUpdateBanner';
@@ -15,12 +16,13 @@ import {
 } from './services/firebaseClient';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
-type PublicRoute = 'privacy' | 'terms' | 'health' | null;
+type PublicRoute = 'privacy' | 'terms' | 'health' | 'analytics' | null;
 
 function resolvePublicRoute(pathname: string): PublicRoute {
   const normalized = pathname.toLowerCase().replace(/\/+$/, '');
   if (normalized === '/privacy') return 'privacy';
   if (normalized === '/terms') return 'terms';
+  if (normalized === '/analytics') return 'analytics';
   if (normalized === '/health' || normalized === '/health.json') return 'health';
   return null;
 }
@@ -128,16 +130,29 @@ export const App: React.FC = () => {
     );
   }
 
+  if (publicRoute === 'analytics') {
+    return (
+      <PublicAnalyticsPage
+        onNavigateHome={() => navigatePublic(null)}
+        onOpenLegal={(doc) => navigatePublic(doc)}
+      />
+    );
+  }
+
   return (
     <ToastProvider>
-      <AuthenticatedApp onOpenLegal={(doc) => navigatePublic(doc)} />
+      <AuthenticatedApp
+        onOpenLegal={(doc) => navigatePublic(doc)}
+        onOpenPublicAnalytics={() => navigatePublic('analytics')}
+      />
     </ToastProvider>
   );
 };
 
 const AuthenticatedApp: React.FC<{
   onOpenLegal: (doc: 'privacy' | 'terms') => void;
-}> = ({ onOpenLegal }) => {
+  onOpenPublicAnalytics: () => void;
+}> = ({ onOpenLegal, onOpenPublicAnalytics }) => {
   const {
     session,
     employee,
@@ -290,6 +305,7 @@ const AuthenticatedApp: React.FC<{
         <LoginPage
           onGoogleSignIn={signInWithGoogle}
           onOpenLegal={onOpenLegal}
+          onOpenAnalytics={onOpenPublicAnalytics}
           loading={loading}
           error={error}
         />
@@ -341,6 +357,7 @@ const AuthenticatedApp: React.FC<{
           appConfig={appConfig}
           onRefreshConfig={refreshProfile}
           onSignOut={() => void signOut()}
+          onOpenPublicAnalytics={onOpenPublicAnalytics}
         />
       </>
     );

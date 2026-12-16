@@ -366,6 +366,80 @@ async function setupMockSessionAndRoutes(
       });
     }
 
+    if (pathname === '/rest/v1/rpc/get_public_analytics_summary') {
+      return json({
+        available: true,
+        privacy_mode: 'aggregated_zero_pii',
+        month: todayIst.slice(0, 7),
+        generated_at_ist: `${todayIst} 18:00:00`,
+        working_days_mode: 'mon_sat',
+        checkin_cutoff_ist: '09:30',
+        full_day_checkout_after_ist: '15:30',
+        telemetry_retention_days: 30,
+        kpis: {
+          approved_staff: 14,
+          active_schools: 11,
+          districts_covered: 4,
+          working_days_elapsed: 14,
+          total_checkins: 120,
+          completed_shifts: 114,
+          full_day_shifts: 108,
+          half_day_shifts: 6,
+          pending_checkout_count: 6,
+          approved_doc_count: 3,
+          on_time_checkins: 105,
+          on_time_rate_pct: 87.5,
+          shift_completion_rate_pct: 95.0,
+          inside_geofence_punches: 228,
+          outside_exception_punches: 6,
+          geofence_compliance_pct: 97.4,
+          offline_sealed_punches: 12,
+          ai_liveness_verified: 210,
+          median_gps_accuracy_m: 11,
+          push_enabled_devices: 13,
+          telemetry_hot_events: 480,
+          daily_summary_rows: 112,
+          monthly_summary_rows: 14,
+          open_security_alerts: 0,
+          resolved_security_alerts: 4,
+          app_opens_month: 290,
+          app_resumes_month: 140,
+          app_closes_bg_month: 398,
+          exit_capture_rate_pct: 92.6,
+          camera_opens_month: 245,
+          camera_cancels_month: 9,
+          camera_completion_rate_pct: 96.3,
+        },
+        daily_pulse: [
+          {
+            date: todayIst,
+            checkins: 14,
+            completed_shifts: 13,
+            on_time: 12,
+            pending_checkout: 1,
+          },
+        ],
+        district_summary: [
+          {
+            district: 'Medchal-Malkajgiri',
+            campuses: 5,
+            total_punches: 58,
+            completed_shifts: 56,
+            inside_punches: 57,
+            compliance_pct: 98.3,
+          },
+        ],
+        hourly_cadence: [
+          { hour_ist: 9, checkins: 88, checkouts: 0 },
+          { hour_ist: 16, checkins: 2, checkouts: 91 },
+        ],
+      });
+    }
+
+    if (pathname === '/rest/v1/device_push_tokens') {
+      return json([{ employee_id: 'emp-e2e-1', user_id: userId, platform: 'android' }]);
+    }
+
     if (pathname === '/rest/v1/cheat_alerts' || pathname === '/rest/v1/telemetry_events' || pathname === '/rest/v1/daily_telemetry_summaries' || pathname === '/rest/v1/monthly_employee_summaries' || pathname === '/rest/v1/admin_audit_logs') {
       return json([]);
     }
@@ -785,5 +859,36 @@ test.describe('HSG Telangana E2E Flows', () => {
       'data-status',
       'on_leave'
     );
+  });
+
+  test('7. Admin Profile Metrics Continuation & Public Minimalist /analytics LinkedIn Showcase', async ({
+    page,
+  }) => {
+    await setupMockSessionAndRoutes(page, { role: 'admin' });
+    await page.goto('/');
+
+    await page.getByTestId('admin-tab-metrics').click();
+    await expect(page.getByTestId('all-employees-metrics-banner')).toBeVisible({
+      timeout: 15_000,
+    });
+    const continuation = page.getByTestId('admin-operations-analytics');
+    await expect(continuation).toBeVisible();
+    await expect(continuation.getByTestId('ops-shift-completion-pct')).toBeVisible();
+
+    await continuation.getByTestId('open-public-analytics-link').click();
+    await expect(page.getByTestId('public-analytics-page')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('public-kpi-campuses')).toHaveText('11');
+    await expect(page.getByTestId('public-kpi-shift-completion')).toHaveText(
+      '95%'
+    );
+    await expect(page.getByTestId('public-kpi-geofence')).toHaveText('97.4%');
+    await expect(page.getByText('Medchal-Malkajgiri')).toBeVisible();
+
+    await page.getByTestId('toggle-screenshot-mode-btn').click();
+    await expect(page.getByTestId('public-analytics-portal-btn')).toHaveCount(0);
+    await page.getByTestId('exit-screenshot-mode-btn').click();
+    await expect(page.getByTestId('public-analytics-portal-btn')).toBeVisible();
   });
 });

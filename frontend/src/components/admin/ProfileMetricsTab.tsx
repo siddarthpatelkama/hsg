@@ -19,17 +19,24 @@ import type {
   EmployeeMetricsSummary,
   FirebaseArchiveResult,
   FirebaseStatus,
+  Holiday,
+  LeaveRequest,
   MonthlyEmployeeSummary,
+  PushCoverageSummary,
   School,
   TelemetryEvent,
   TelemetryRollupResult,
+  WorkingDayOverride,
+  WorkingDaysMode,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
 import {
   formatIstDateTime,
   getIstDateString,
+  isAttendanceCompleted,
 } from '../../services/monthlyReport';
 import { StatusBadge } from '../common/StatusBadge';
+import { AdminOperationsAnalytics } from './AdminOperationsAnalytics';
 
 export const ALL_EMPLOYEES_METRICS_ID = '__ALL__';
 
@@ -41,6 +48,13 @@ export interface ProfileMetricsTabProps {
   alerts: CheatAlert[];
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
+  holidays?: Holiday[];
+  workingDayOverrides?: WorkingDayOverride[];
+  leaveRequests?: LeaveRequest[];
+  pushCoverage?: PushCoverageSummary | null;
+  checkinCutoffIst?: string;
+  workingDaysMode?: WorkingDaysMode;
+  onOpenPublicAnalytics?: () => void;
   telemetryRetentionDays?: 15 | 30;
   onRunTelemetryRollup?: () => Promise<TelemetryRollupResult | void>;
   firebaseStatus?: FirebaseStatus | null;
@@ -57,6 +71,13 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   alerts,
   dailyTelemetrySummaries = [],
   monthlyEmployeeSummaries = [],
+  holidays = [],
+  workingDayOverrides = [],
+  leaveRequests = [],
+  pushCoverage = null,
+  checkinCutoffIst = '09:30',
+  workingDaysMode = 'mon_sat',
+  onOpenPublicAnalytics,
   telemetryRetentionDays = 30,
   onRunTelemetryRollup,
   firebaseStatus = null,
@@ -200,8 +221,10 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           resumes: number;
           camOpen: number;
           camCancel: number;
+          photoCaptures: number;
           gps: number;
           blocks: number;
+          actionBlocks: number;
           mockSus: number;
         }
       >();
@@ -212,8 +235,10 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           resumes: 0,
           camOpen: 0,
           camCancel: 0,
+          photoCaptures: 0,
           gps: 0,
           blocks: 0,
+          actionBlocks: 0,
           mockSus: 0,
         };
         if (ev.event_type === 'app_open') bucket.opens += 1;
@@ -225,9 +250,18 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         } else if (ev.event_type === 'app_resume') bucket.resumes += 1;
         else if (ev.event_type === 'camera_open') bucket.camOpen += 1;
         else if (ev.event_type === 'camera_cancel') bucket.camCancel += 1;
+        else if (ev.event_type === 'photo_capture') bucket.photoCaptures += 1;
         else if (ev.event_type === 'gps_acquire') bucket.gps += 1;
-        else if (ev.event_type === 'geofence_blocked') bucket.blocks += 1;
-        else if (
+        else if (ev.event_type === 'geofence_blocked') {
+          bucket.blocks += 1;
+          const trig = String(ev.metadata?.trigger ?? '');
+          if (
+            trig === 'manual_gps_refresh' ||
+            trig === 'server_submit_blocked'
+          ) {
+            bucket.actionBlocks += 1;
+          }
+        } else if (
           ev.event_type === 'mock_gps_detected' ||
           ev.event_type === 'security_override_attempt'
         ) {
@@ -245,11 +279,14 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
       ]);
 
       let appOpens = 0;
+      let appResumes = 0;
       let appClosesAndBackgrounds = 0;
       let cameraOpens = 0;
       let cameraCancels = 0;
+      let photoCaptures = 0;
       let gpsAcquisitions = 0;
       let geofenceBlocks = 0;
+      let actionGeofenceBlocks = 0;
       let mockEventsTotal = 0;
 
       if (mergedDates.size > 0) {
@@ -257,14 +294,20 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           const raw = rawByDate.get(d);
           const ds = summaryByDate.get(d);
           appOpens += Math.max(ds?.app_opens ?? 0, raw?.opens ?? 0);
+          appResumes += Math.max(ds?.app_resumes ?? 0, raw?.resumes ?? 0);
           appClosesAndBackgrounds += Math.max(
             (ds?.app_closes ?? 0) + (ds?.app_backgrounds ?? 0),
             raw?.closesAndBg ?? 0
           );
           cameraOpens += Math.max(ds?.camera_opens ?? 0, raw?.camOpen ?? 0);
           cameraCancels += Math.max(ds?.camera_cancels ?? 0, raw?.camCancel ?? 0);
+          photoCaptures += Math.max(
+            ds?.photo_captures ?? 0,
+            raw?.photoCaptures ?? 0
+          );
           gpsAcquisitions += Math.max(ds?.gps_acquisitions ?? 0, raw?.gps ?? 0);
           geofenceBlocks += Math.max(ds?.geofence_blocks ?? 0, raw?.blocks ?? 0);
+          actionGeofenceBlocks += raw?.actionBlocks ?? 0;
           mockEventsTotal += Math.max(
             (ds?.mock_gps_triggers ?? 0) +
               (ds?.security_override_attempts ?? 0),
@@ -286,30 +329,57 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         }
       }
 
-      const mockOrSuspiciousTriggers =
-        mockEventsTotal +
-        empAlerts.filter(
-          (a) =>
-            a.alert_type === 'mock_gps_detected' ||
-            a.alert_type === 'security_override_attempt' ||
-            a.alert_type === 'impossible_travel'
-        ).length;
-
-      const completedShifts = empRecords.filter(
-        (r) => r.checkin_at !== null && r.checkout_at !== null
+      const securityAlertsCount = empAlerts.filter(
+        (a) =>
+          a.alert_type === 'mock_gps_detected' ||
+          a.alert_type === 'security_override_attempt' ||
+          a.alert_type === 'impossible_travel'
       ).length;
+      const mockOrSuspiciousTriggers = Math.max(
+        mockEventsTotal,
+        securityAlertsCount
+      );
+
+      const completedShifts = empRecords.filter((r) =>
+        isAttendanceCompleted(r)
+      ).length;
+
+      const totalEntries = appOpens + appResumes;
+      const exitCapturePct =
+        totalEntries > 0
+          ? Math.min(
+              100,
+              Math.round((appClosesAndBackgrounds / totalEntries) * 1000) / 10
+            )
+          : null;
+      const cameraCompletionPct =
+        cameraOpens > 0
+          ? Math.min(
+              100,
+              Math.round(
+                (Math.max(photoCaptures, cameraOpens - cameraCancels) /
+                  cameraOpens) *
+                  1000
+              ) / 10
+            )
+          : null;
 
       return {
         employeeId: emp.id,
         dateOrMonth: scopeValue,
         appOpens,
+        appResumes,
         appClosesAndBackgrounds,
         cameraOpens,
         cameraCancels,
+        photoCaptures,
         gpsAcquisitions,
         geofenceBlocks,
+        actionGeofenceBlocks,
         mockOrSuspiciousTriggers,
         completedShifts,
+        exitCapturePct,
+        cameraCompletionPct,
         events: empEvents,
         alerts: empAlerts,
       };
@@ -357,28 +427,39 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         employeeId: ALL_EMPLOYEES_METRICS_ID,
         dateOrMonth: scopeValue,
         appOpens: 0,
+        appResumes: 0,
         appClosesAndBackgrounds: 0,
         cameraOpens: 0,
         cameraCancels: 0,
+        photoCaptures: 0,
         gpsAcquisitions: 0,
         geofenceBlocks: 0,
+        actionGeofenceBlocks: 0,
         mockOrSuspiciousTriggers: allScopeAlerts.length,
         completedShifts: 0,
+        exitCapturePct: null,
+        cameraCompletionPct: null,
         events: allScopeEvents,
         alerts: allScopeAlerts,
       };
     }
 
-    return perEmployeeMetrics.reduce<EmployeeMetricsSummary>(
+    const combined = perEmployeeMetrics.reduce<EmployeeMetricsSummary>(
       (acc, item) => ({
         ...acc,
         appOpens: acc.appOpens + item.metrics.appOpens,
+        appResumes: (acc.appResumes ?? 0) + (item.metrics.appResumes ?? 0),
         appClosesAndBackgrounds:
           acc.appClosesAndBackgrounds + item.metrics.appClosesAndBackgrounds,
         cameraOpens: acc.cameraOpens + item.metrics.cameraOpens,
         cameraCancels: acc.cameraCancels + item.metrics.cameraCancels,
+        photoCaptures:
+          (acc.photoCaptures ?? 0) + (item.metrics.photoCaptures ?? 0),
         gpsAcquisitions: acc.gpsAcquisitions + item.metrics.gpsAcquisitions,
         geofenceBlocks: acc.geofenceBlocks + item.metrics.geofenceBlocks,
+        actionGeofenceBlocks:
+          (acc.actionGeofenceBlocks ?? 0) +
+          (item.metrics.actionGeofenceBlocks ?? 0),
         mockOrSuspiciousTriggers:
           acc.mockOrSuspiciousTriggers +
           item.metrics.mockOrSuspiciousTriggers,
@@ -388,17 +469,45 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         employeeId: ALL_EMPLOYEES_METRICS_ID,
         dateOrMonth: scopeValue,
         appOpens: 0,
+        appResumes: 0,
         appClosesAndBackgrounds: 0,
         cameraOpens: 0,
         cameraCancels: 0,
+        photoCaptures: 0,
         gpsAcquisitions: 0,
         geofenceBlocks: 0,
+        actionGeofenceBlocks: 0,
         mockOrSuspiciousTriggers: 0,
         completedShifts: 0,
         events: allScopeEvents,
         alerts: allScopeAlerts,
       }
     );
+
+    const totalEntries = combined.appOpens + (combined.appResumes ?? 0);
+    combined.exitCapturePct =
+      totalEntries > 0
+        ? Math.min(
+            100,
+            Math.round((combined.appClosesAndBackgrounds / totalEntries) * 1000) /
+              10
+          )
+        : null;
+    combined.cameraCompletionPct =
+      combined.cameraOpens > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (Math.max(
+                combined.photoCaptures ?? 0,
+                combined.cameraOpens - combined.cameraCancels
+              ) /
+                combined.cameraOpens) *
+                1000
+            ) / 10
+          )
+        : null;
+    return combined;
   }, [
     isAllEmployees,
     selectedEmployee,
@@ -789,6 +898,10 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           <p className="mt-2 text-2xl font-bold tabular-nums text-hsg-navy">
             {summary.appOpens}
           </p>
+          <p className="mt-1 text-[10px] font-medium tabular-nums text-slate-500">
+            +{summary.appResumes ?? 0} resumes ·{' '}
+            {summary.appOpens + (summary.appResumes ?? 0)} entries
+          </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
@@ -798,6 +911,12 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           </div>
           <p className="mt-2 text-2xl font-bold tabular-nums text-slate-900">
             {summary.appClosesAndBackgrounds}
+          </p>
+          <p className="mt-1 text-[10px] font-medium tabular-nums text-slate-500">
+            {summary.exitCapturePct !== null &&
+            summary.exitCapturePct !== undefined
+              ? `${summary.exitCapturePct}% exit capture`
+              : 'No session entries'}
           </p>
         </div>
 
@@ -810,6 +929,12 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             {summary.cameraOpens}{' '}
             <span className="text-sm font-medium text-slate-400">/</span>{' '}
             <span className="text-amber-700">{summary.cameraCancels}</span>
+          </p>
+          <p className="mt-1 text-[10px] font-medium tabular-nums text-slate-500">
+            {summary.cameraCompletionPct !== null &&
+            summary.cameraCompletionPct !== undefined
+              ? `${summary.cameraCompletionPct}% completion`
+              : 'No camera opens'}
           </p>
         </div>
 
@@ -1111,6 +1236,27 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
           </div>
         )}
       </div>
+
+      {/* HQ Operations Analytics Continuation (Minimalist Operational Intelligence) */}
+      <AdminOperationsAnalytics
+        employees={employees}
+        schools={schools}
+        records={records}
+        alerts={alerts}
+        holidays={holidays}
+        workingDayOverrides={workingDayOverrides}
+        leaveRequests={leaveRequests}
+        pushCoverage={pushCoverage}
+        summary={summary}
+        scopeMode={scopeMode}
+        selectedMonth={selectedMonth}
+        selectedDate={selectedDate}
+        isAllEmployees={isAllEmployees}
+        selectedEmployee={selectedEmployee}
+        checkinCutoffIst={checkinCutoffIst}
+        workingDaysMode={workingDaysMode}
+        onOpenPublicAnalytics={onOpenPublicAnalytics}
+      />
     </div>
   );
 };

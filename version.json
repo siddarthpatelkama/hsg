@@ -1,10 +1,10 @@
 {
-  "versionCode": 14,
-  "versionName": "1.3.0",
+  "versionCode": 15,
+  "versionName": "1.3.1",
   "minNativeVersionCode": 14,
   "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "webBundleUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-web-bundle-latest.zip",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
-  "notes": "Adds Leaves Approval History (Approved & Declined filter modal) on Admin Overview plus instant ~1-3s In-App Live Web Auto-Updater (Capacitor OTA without Android PackageInstaller waits for web updates).",
+  "notes": "Upgrades telemetry accuracy (exit keepalive capture, deduplicated alerts, manual-only geofence block triggers), adds Minimalist HQ Operations Analytics below Profile Metrics, and launches the Zero-PII Public Showcase at /analytics.",
   "forceUpdate": false
 }

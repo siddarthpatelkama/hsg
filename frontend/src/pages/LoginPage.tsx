@@ -4,6 +4,7 @@ import { AlertCircle } from 'lucide-react';
 export interface LoginPageProps {
   onGoogleSignIn: () => Promise<void>;
   onOpenLegal?: (doc: 'privacy' | 'terms') => void;
+  onOpenAnalytics?: () => void;
   loading?: boolean;
   error?: string | null;
 }
@@ -11,6 +12,7 @@ export interface LoginPageProps {
 export const LoginPage: React.FC<LoginPageProps> = ({
   onGoogleSignIn,
   onOpenLegal,
+  onOpenAnalytics,
   loading = false,
   error = null,
 }) => {
@@ -141,6 +143,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   className="hover:underline"
                 >
                   Terms of Service
+                </a>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <a
+                  href="/analytics"
+                  onClick={(e) => {
+                    if (onOpenAnalytics) {
+                      e.preventDefault();
+                      onOpenAnalytics();
+                    }
+                  }}
+                  className="hover:underline"
+                >
+                  Public Analytics
                 </a>
               </nav>
             </div>

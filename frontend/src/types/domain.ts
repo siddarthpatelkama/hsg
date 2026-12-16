@@ -605,13 +605,91 @@ export interface EmployeeMetricsSummary {
   employeeId: string;
   dateOrMonth: string;
   appOpens: number;
+  appResumes?: number;
   appClosesAndBackgrounds: number;
   cameraOpens: number;
   cameraCancels: number;
+  photoCaptures?: number;
   gpsAcquisitions: number;
   geofenceBlocks: number;
+  actionGeofenceBlocks?: number;
   mockOrSuspiciousTriggers: number;
   completedShifts: number;
+  exitCapturePct?: number | null;
+  cameraCompletionPct?: number | null;
   events: TelemetryEvent[];
   alerts: CheatAlert[];
+}
+
+export interface PushCoverageSummary {
+  totalDevices: number;
+  distinctStaffCount: number;
+  androidCount: number;
+  webCount: number;
+}
+
+export interface PublicAnalyticsSummary {
+  available: boolean;
+  privacy_mode: 'aggregated_zero_pii' | string;
+  month: string;
+  generated_at_ist: string;
+  working_days_mode: WorkingDaysMode;
+  checkin_cutoff_ist: string;
+  full_day_checkout_after_ist: string;
+  telemetry_retention_days: number;
+  error?: string;
+  kpis: {
+    approved_staff: number;
+    active_schools: number;
+    districts_covered: number;
+    working_days_elapsed: number;
+    total_checkins: number;
+    completed_shifts: number;
+    full_day_shifts: number;
+    half_day_shifts: number;
+    pending_checkout_count: number;
+    approved_doc_count: number;
+    on_time_checkins: number;
+    on_time_rate_pct: number;
+    shift_completion_rate_pct: number;
+    inside_geofence_punches: number;
+    outside_exception_punches: number;
+    geofence_compliance_pct: number;
+    offline_sealed_punches: number;
+    ai_liveness_verified: number;
+    median_gps_accuracy_m: number | null;
+    push_enabled_devices: number;
+    telemetry_hot_events: number;
+    daily_summary_rows: number;
+    monthly_summary_rows: number;
+    open_security_alerts: number;
+    resolved_security_alerts: number;
+    app_opens_month: number;
+    app_resumes_month: number;
+    app_closes_bg_month: number;
+    exit_capture_rate_pct: number;
+    camera_opens_month: number;
+    camera_cancels_month: number;
+    camera_completion_rate_pct: number;
+  };
+  daily_pulse: Array<{
+    date: string;
+    checkins: number;
+    completed_shifts: number;
+    on_time: number;
+    pending_checkout: number;
+  }>;
+  district_summary: Array<{
+    district: string;
+    campuses: number;
+    total_punches: number;
+    completed_shifts: number;
+    inside_punches: number;
+    compliance_pct: number | null;
+  }>;
+  hourly_cadence: Array<{
+    hour_ist: number;
+    checkins: number;
+    checkouts: number;
+  }>;
 }

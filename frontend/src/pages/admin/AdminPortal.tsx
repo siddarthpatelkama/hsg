@@ -27,6 +27,7 @@ import type {
   Holiday,
   LeaveRequest,
   MonthlyEmployeeSummary,
+  PushCoverageSummary,
   School,
   TelemetryEvent,
   TelemetryRollupResult,
@@ -56,6 +57,7 @@ export interface AdminPortalProps {
   appConfig: AppConfig;
   onRefreshConfig: () => Promise<void>;
   onSignOut: () => void;
+  onOpenPublicAnalytics?: () => void;
 }
 
 type AdminTabId =
@@ -72,6 +74,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   appConfig,
   onRefreshConfig,
   onSignOut,
+  onOpenPublicAnalytics,
 }) => {
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
@@ -100,6 +103,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [leaveLoadWarning, setLeaveLoadWarning] = useState<string | null>(null);
   const [firebaseStatus, setFirebaseStatus] = useState<FirebaseStatus | null>(
+    null
+  );
+  const [pushCoverage, setPushCoverage] = useState<PushCoverageSummary | null>(
     null
   );
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -181,6 +187,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         setLeaveLoadWarning(leaveResult.errorMsg);
       }
       setFirebaseStatus(fbStatus);
+      void dataClient
+        .getPushCoverageSummary()
+        .then((stats) => setPushCoverage(stats))
+        .catch(() => setPushCoverage(null));
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -763,6 +773,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             alerts={alerts}
             dailyTelemetrySummaries={dailyTelemetrySummaries}
             monthlyEmployeeSummaries={monthlyEmployeeSummaries}
+            holidays={holidays}
+            workingDayOverrides={workingDayOverrides}
+            leaveRequests={leaveRequests}
+            pushCoverage={pushCoverage}
+            checkinCutoffIst={appConfig.checkin_cutoff_ist ?? '09:30'}
+            workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+            onOpenPublicAnalytics={onOpenPublicAnalytics}
             telemetryRetentionDays={appConfig.telemetry_retention_days ?? 30}
             onRunTelemetryRollup={() => handleRunTelemetryRollup()}
             firebaseStatus={firebaseStatus}

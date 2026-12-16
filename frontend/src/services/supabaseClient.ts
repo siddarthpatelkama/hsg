@@ -16,6 +16,10 @@ export function getSupabaseUrl(): string {
   return rawUrl;
 }
 
+export function getSupabaseAnonKey(): string {
+  return rawAnonKey;
+}
+
 export function getConfiguredAdminEmails(): string[] {
   const raw = import.meta.env.VITE_ADMIN_EMAIL?.trim() || '';
   if (!raw) return [];

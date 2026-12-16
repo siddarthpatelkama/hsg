@@ -61,6 +61,8 @@ export function useAppTelemetry(
     lastGpsSnapshotRef.current = null;
   }
 
+  const sessionRef = useRef<AuthSession | null>(session);
+  sessionRef.current = session;
   const trackEvent = useCallback(
     async (
       eventType: TelemetryEventType,
@@ -71,7 +73,7 @@ export function useAppTelemetry(
         accuracy?: number | null;
       }
     ) => {
-      if (!session || isHealthCheckRoute()) return;
+      if (!sessionRef.current || isHealthCheckRoute()) return;
 
       const nowMs = Date.now();
       const prevAt = lastEventSentAtRef.current.get(eventType) ?? 0;
@@ -127,14 +129,17 @@ export function useAppTelemetry(
         // Telemetry must never block primary user workflow
       }
     },
-    [session]
+    [sessionKey]
   );
 
+  const trackEventRef = useRef(trackEvent);
+  trackEventRef.current = trackEvent;
+
   useEffect(() => {
-    if (!session || isHealthCheckRoute()) return;
+    if (!sessionKey || isHealthCheckRoute()) return;
 
     closeLoggedRef.current = false;
-    void trackEvent('app_open', {
+    void trackEventRef.current('app_open', {
       route:
         typeof window !== 'undefined' ? window.location.pathname : '/',
     });
@@ -142,16 +147,23 @@ export function useAppTelemetry(
     const handleVisibilityChange = () => {
       if (typeof document === 'undefined') return;
       if (document.visibilityState === 'hidden') {
-        void trackEvent('app_background');
+        void trackEventRef.current('app_background');
       } else if (document.visibilityState === 'visible') {
-        void trackEvent('app_resume');
+        void trackEventRef.current('app_resume');
       }
     };
 
     const handleClose = () => {
       if (closeLoggedRef.current) return;
       closeLoggedRef.current = true;
-      void trackEvent('app_close');
+      dataClient.recordTelemetryOnUnload({
+        event_type: 'app_close',
+        session_id: sessionIdRef.current,
+        metadata: {
+          platform: Capacitor.isNativePlatform() ? 'android' : 'web',
+          transport: 'keepalive_unload',
+        },
+      });
     };
 
     const isNative = Capacitor.isNativePlatform();
@@ -160,7 +172,7 @@ export function useAppTelemetry(
 
     if (isNative) {
       void App.addListener('appStateChange', ({ isActive }) => {
-        void trackEvent(isActive ? 'app_resume' : 'app_background');
+        void trackEventRef.current(isActive ? 'app_resume' : 'app_background');
       })
         .then((handle) => {
           if (activeListenerRemoved) {
@@ -192,7 +204,7 @@ export function useAppTelemetry(
         window.removeEventListener('beforeunload', handleClose);
       }
     };
-  }, [session, trackEvent]);
+  }, [sessionKey]);
 
   return {
     sessionId: sessionIdRef.current,

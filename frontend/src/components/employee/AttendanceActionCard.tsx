@@ -502,6 +502,7 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
   );
   const selectedSchoolIdRef = useRef<string | null>(selectedSchool?.id ?? null);
   selectedSchoolIdRef.current = selectedSchool?.id ?? null;
+  const manualGpsTriggerRef = useRef<boolean>(false);
 
   const effectiveHasCheckedIn = Boolean(
     todayRecord?.checkin_at || offlinePendingCheckin
@@ -634,16 +635,22 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
         });
     } else if (!evaluation.allowedToRenderSubmit) {
       lastLoggedSecurityKeyRef.current = key;
-      void onTrackEvent(
-        'geofence_blocked',
-        {
-          reason: evaluation.blockingReason,
-          distance_meters: distanceMeters,
-          radius_meters: selectedSchool?.radius_meters ?? 200,
-          school_id: selectedSchool?.id ?? null,
-        },
-        { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy }
-      );
+      if (manualGpsTriggerRef.current) {
+        manualGpsTriggerRef.current = false;
+        void onTrackEvent(
+          'geofence_blocked',
+          {
+            trigger: 'manual_gps_refresh',
+            reason: evaluation.blockingReason,
+            distance_meters: distanceMeters,
+            radius_meters: selectedSchool?.radius_meters ?? 200,
+            school_id: selectedSchool?.id ?? null,
+          },
+          { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy }
+        );
+      }
+    } else {
+      manualGpsTriggerRef.current = false;
     }
   }, [
     acquiringGps,
@@ -795,6 +802,19 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
       });
 
       if (!result.success) {
+        if (result.geofenceStatus === 'blocked') {
+          void onTrackEvent(
+            'geofence_blocked',
+            {
+              trigger: 'server_submit_blocked',
+              reason: result.error,
+              distance_meters: result.distanceMeters,
+              radius_meters: selectedSchool.radius_meters ?? 200,
+              school_id: selectedSchool.id,
+            },
+            { lat: gps.lat, lng: gps.lng, accuracy: gps.accuracy }
+          );
+        }
         setSubmitError(
           result.error ?? 'Attendance submission was rejected by server validation.'
         );
@@ -1139,7 +1159,10 @@ export const AttendanceActionCard: React.FC<AttendanceActionCardProps> = ({
             <button
               type="button"
               disabled={acquiringGps}
-              onClick={() => void refreshGps()}
+              onClick={() => {
+                manualGpsTriggerRef.current = true;
+                void refreshGps();
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
             >
               <RefreshCw
