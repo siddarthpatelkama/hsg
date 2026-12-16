@@ -259,7 +259,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
         weekly_staff_ai_email_enabled: weeklyStaffAiEmailEnabled,
       });
       setSuccessMsg(
-        `Storage & email policy saved: ${telemetryRetentionDays}d hot telemetry window (summaries stay in Supabase, older traces move to Firebase), selfies preserved permanently, nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}, weekly HQ/AI mails ${weeklyAdminEmailEnabled || weeklyStaffAiEmailEnabled ? 'enabled' : 'disabled'}.`
+        `Storage & email policy saved: ${telemetryRetentionDays}d hot telemetry window (summaries stay in Supabase, older traces move to Firebase), nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}, weekly HQ/AI mails ${weeklyAdminEmailEnabled || weeklyStaffAiEmailEnabled ? 'enabled' : 'disabled'}.`
       );
     } catch (err) {
       setErrorMsg(
@@ -895,22 +895,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     </select>
                   </div>
 
-                  {/* Row 2: Permanent Verification Selfie Preservation */}
-                  <div className="flex flex-col gap-2 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-                    <div className="space-y-0.5 pr-4">
-                      <span className="block text-sm font-semibold text-[#0F172A]">
-                        Verification Selfie Preservation
-                      </span>
-                      <p className="text-xs text-slate-500">
-                        Check-in and check-out selfies never expire or auto-delete. Files stay preserved securely in private storage and open via short-lived 120s signed URLs.
-                      </p>
-                    </div>
-                    <StatusBadge variant="success">
-                      Permanent · Never Expires
-                    </StatusBadge>
-                  </div>
-
-                  {/* Row 3: Nightly HQ Email Digest Toggle */}
+                  {/* Row 2: Nightly HQ Email Digest Toggle */}
                   <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-5">
                     <div className="space-y-0.5">
                       <span className="block text-sm font-semibold text-[#0F172A]">

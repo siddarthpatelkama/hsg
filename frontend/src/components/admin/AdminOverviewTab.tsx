@@ -8,9 +8,11 @@ import {
   Clock,
   FileCheck2,
   MapPinOff,
+  Maximize2,
   RefreshCw,
   ShieldAlert,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -98,6 +100,12 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
   const [selfiePreviews, setSelfiePreviews] = useState<
     Record<string, { url?: string; loading?: boolean; error?: string }>
   >({});
+  const [expandedOverviewSelfie, setExpandedOverviewSelfie] = useState<{
+    url: string;
+    staffName: string;
+    schoolName: string;
+    date: string;
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const pendingLeaveRequests = useMemo(
     () => leaveRequests.filter((l) => l.status === 'pending'),
@@ -760,11 +768,45 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
                               {preview.error}
                             </p>
                           ) : preview.url ? (
-                            <img
-                              src={preview.url}
-                              alt="Check-In verification selfie"
-                              className="h-36 w-48 rounded-lg border border-[#E2E8F0] bg-slate-900 object-contain"
-                            />
+                            <div className="space-y-1.5">
+                              <button
+                                type="button"
+                                data-testid={`overview-selfie-expand-${rec.id}`}
+                                onClick={() =>
+                                  setExpandedOverviewSelfie({
+                                    url: preview.url!,
+                                    staffName:
+                                      emp?.full_name ?? rec.employee_id,
+                                    schoolName: school?.name ?? rec.school_id,
+                                    date: rec.attendance_date,
+                                  })
+                                }
+                                aria-label="Open Check-In selfie full page"
+                                className="block cursor-zoom-in overflow-hidden rounded-lg border border-[#E2E8F0] bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
+                              >
+                                <img
+                                  src={preview.url}
+                                  alt="Check-In verification selfie"
+                                  className="h-36 w-48 object-contain"
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedOverviewSelfie({
+                                    url: preview.url!,
+                                    staffName:
+                                      emp?.full_name ?? rec.employee_id,
+                                    schoolName: school?.name ?? rec.school_id,
+                                    date: rec.attendance_date,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0B2545] hover:bg-slate-50"
+                              >
+                                <Maximize2 className="h-3 w-3" />
+                                Full Page
+                              </button>
+                            </div>
                           ) : null}
                         </div>
                       )}
@@ -986,6 +1028,49 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
         )}
       </div>
       </>
+      )}
+
+      {expandedOverviewSelfie && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-Page Check-In Selfie Viewer"
+          data-testid="overview-selfie-fullscreen-modal"
+          className="no-print fixed inset-0 z-[70] flex flex-col bg-slate-950/95 text-white backdrop-blur-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-slate-950/80 px-4 py-3 sm:px-6">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-white">
+                {expandedOverviewSelfie.staffName} ·{' '}
+                {expandedOverviewSelfie.schoolName}
+              </p>
+              <p className="text-[11px] text-slate-300 tabular-nums">
+                Check-In Verification Selfie · {expandedOverviewSelfie.date}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="overview-selfie-fullscreen-close-btn"
+              onClick={() => setExpandedOverviewSelfie(null)}
+              aria-label="Close full-page selfie viewer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-red-400/50 bg-red-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg transition hover:bg-red-500"
+            >
+              <X className="h-4 w-4" />
+              Close
+            </button>
+          </div>
+          <div
+            onClick={() => setExpandedOverviewSelfie(null)}
+            className="flex min-h-0 flex-1 cursor-pointer items-center justify-center p-3 sm:p-8"
+          >
+            <img
+              src={expandedOverviewSelfie.url}
+              alt="Full page Check-In selfie"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-full max-w-full cursor-default rounded-2xl border border-white/15 bg-black object-contain shadow-2xl"
+            />
+          </div>
+        </div>
       )}
     </div>
   );

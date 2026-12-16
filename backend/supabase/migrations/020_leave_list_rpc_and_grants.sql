@@ -1,8 +1,8 @@
 -- ============================================================================
 -- Hindustan Scouts & Guides (Telangana) Staff Attendance Portal
--- Migration 019: Explicit Authenticated SELECT Grants for Leave Requests &
---                Push Tokens + Concise Reason Support (>= 3 chars)
--- Safe & idempotent: run once in Supabase SQL Editor after Migration 017/018.
+-- Migration 020: Security-Definer list_leave_requests RPC + Authenticated
+--                SELECT Grants + Concise Reason Support (>= 3 chars)
+-- Safe & idempotent: run once in Supabase SQL Editor.
 -- ============================================================================
 
 GRANT SELECT ON public.leave_requests TO authenticated;
@@ -82,3 +82,54 @@ $$;
 
 REVOKE ALL ON FUNCTION public.submit_leave_request(text, date, date, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.submit_leave_request(text, date, date, text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.list_leave_requests(
+  p_employee_id uuid DEFAULT NULL,
+  p_status text DEFAULT NULL,
+  p_limit integer DEFAULT 150
+)
+RETURNS SETOF public.leave_requests
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_email text := lower(trim(coalesce(auth.jwt() ->> 'email', '')));
+  v_is_admin boolean := public.is_admin();
+  v_clean_status text := nullif(lower(trim(coalesce(p_status, ''))), '');
+  v_capped integer := LEAST(500, GREATEST(1, COALESCE(p_limit, 150)));
+BEGIN
+  IF v_uid IS NULL AND NOT v_is_admin THEN
+    RAISE EXCEPTION 'Authentication required.';
+  END IF;
+
+  IF v_is_admin THEN
+    RETURN QUERY
+    SELECT lr.*
+    FROM public.leave_requests lr
+    WHERE (p_employee_id IS NULL OR lr.employee_id = p_employee_id)
+      AND (v_clean_status IS NULL OR lr.status = v_clean_status)
+    ORDER BY lr.created_at DESC
+    LIMIT v_capped;
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT lr.*
+  FROM public.leave_requests lr
+  JOIN public.employees e ON e.id = lr.employee_id
+  WHERE (
+      e.auth_user_id = v_uid
+      OR lower(trim(e.email)) = v_email
+    )
+    AND (p_employee_id IS NULL OR lr.employee_id = p_employee_id)
+    AND (v_clean_status IS NULL OR lr.status = v_clean_status)
+  ORDER BY lr.created_at DESC
+  LIMIT v_capped;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.list_leave_requests(uuid, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.list_leave_requests(uuid, text, integer) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.list_leave_requests(uuid, text, integer) TO service_role;

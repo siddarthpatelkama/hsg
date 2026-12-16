@@ -4,16 +4,14 @@ import {
   Camera,
   CheckCircle2,
   Database,
-  Download,
-  Lock,
   MapPin,
   Navigation,
   RefreshCw,
   ShieldAlert,
   Smartphone,
+  Users,
 } from 'lucide-react';
 import type {
-  AdminAuditLog,
   AttendanceRecord,
   CheatAlert,
   DailyTelemetrySummary,
@@ -21,25 +19,19 @@ import type {
   EmployeeMetricsSummary,
   FirebaseArchiveResult,
   FirebaseStatus,
-  Holiday,
-  LeaveRequest,
   MonthlyEmployeeSummary,
   School,
   TelemetryEvent,
-  TelemetryEventType,
   TelemetryRollupResult,
-  WorkingDayOverride,
-  WorkingDaysMode,
 } from '../../types/domain';
-import { exportAuditLogsCsv } from '../../services/excelExport';
 import { dataClient } from '../../services/dataClient';
 import {
   formatIstDateTime,
   getIstDateString,
 } from '../../services/monthlyReport';
-import { AttendanceCalendar } from '../common/AttendanceCalendar';
 import { StatusBadge } from '../common/StatusBadge';
-import { MonthlyReportTab } from './MonthlyReportTab';
+
+export const ALL_EMPLOYEES_METRICS_ID = '__ALL__';
 
 export interface ProfileMetricsTabProps {
   employees: Employee[];
@@ -50,60 +42,12 @@ export interface ProfileMetricsTabProps {
   dailyTelemetrySummaries?: DailyTelemetrySummary[];
   monthlyEmployeeSummaries?: MonthlyEmployeeSummary[];
   telemetryRetentionDays?: 15 | 30;
-  holidays?: Holiday[];
-  workingDayOverrides?: WorkingDayOverride[];
-  leaveRequests?: LeaveRequest[];
-  workingDaysMode?: WorkingDaysMode;
-  onAddHoliday?: (input: { holiday_date: string; name: string }) => Promise<void>;
-  onAddHolidayRange?: (input: {
-    start_date: string;
-    end_date?: string;
-    name: string;
-  }) => Promise<unknown>;
-  onSeedAnnualHolidays?: (year: number) => Promise<unknown>;
-  onRemoveHoliday?: (id: string) => Promise<void>;
-  onDeclareWorkingDay?: (input: {
-    override_date: string;
-    reason: string;
-  }) => Promise<void>;
-  onRemoveWorkingOverride?: (id: string) => Promise<void>;
   onRunTelemetryRollup?: () => Promise<TelemetryRollupResult | void>;
   firebaseStatus?: FirebaseStatus | null;
   onArchiveToFirebase?: () => Promise<FirebaseArchiveResult | void>;
-  auditLogs?: AdminAuditLog[];
-  adminEmail?: string;
   onRefresh: () => Promise<void>;
   loading?: boolean;
 }
-
-function eventBadgeVariant(
-  type: TelemetryEventType
-): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
-  switch (type) {
-    case 'checkin_submit':
-    case 'checkout_submit':
-    case 'photo_capture':
-      return 'success';
-    case 'mock_gps_detected':
-    case 'security_override_attempt':
-    case 'geofence_blocked':
-      return 'danger';
-    case 'camera_cancel':
-    case 'app_background':
-    case 'app_close':
-      return 'warning';
-    case 'app_open':
-    case 'app_resume':
-    case 'gps_acquire':
-    case 'camera_open':
-      return 'info';
-    default:
-      return 'neutral';
-  }
-}
-
-const noopAddHoliday = async () => {};
-const noopRemoveHoliday = async () => {};
 
 export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   employees,
@@ -114,34 +58,19 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   dailyTelemetrySummaries = [],
   monthlyEmployeeSummaries = [],
   telemetryRetentionDays = 30,
-  holidays = [],
-  workingDayOverrides = [],
-  leaveRequests = [],
-  workingDaysMode = 'mon_sat',
-  onAddHoliday = noopAddHoliday,
-  onAddHolidayRange,
-  onSeedAnnualHolidays,
-  onRemoveHoliday = noopRemoveHoliday,
-  onDeclareWorkingDay,
-  onRemoveWorkingOverride,
   onRunTelemetryRollup,
   firebaseStatus = null,
   onArchiveToFirebase,
-  auditLogs = [],
-  adminEmail = 'State HQ Admin',
   onRefresh,
   loading = false,
 }) => {
   const todayIst = getIstDateString();
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
-    employees[0]?.id ?? ''
+    employees.length > 0 ? ALL_EMPLOYEES_METRICS_ID : ''
   );
   const [scopeMode, setScopeMode] = useState<'month' | 'date'>('month');
   const [selectedMonth, setSelectedMonth] = useState(todayIst.slice(0, 7));
   const [selectedDate, setSelectedDate] = useState(todayIst);
-  const [timelineOrder, setTimelineOrder] = useState<'asc' | 'desc'>('desc');
-  const [timelinePage, setTimelinePage] = useState(1);
-  const [timelinePageSize, setTimelinePageSize] = useState<25 | 50>(25);
   const [rollingUp, setRollingUp] = useState(false);
   const [archivingFirebase, setArchivingFirebase] = useState(false);
   const [rollupNotice, setRollupNotice] = useState<string | null>(null);
@@ -150,23 +79,27 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     Record<string, TelemetryEvent[]>
   >({});
   const [loadingArchived, setLoadingArchived] = useState(false);
-  const [archivedFetchError, setArchivedFetchError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selectedEmployeeId && employees.length > 0) {
-      setSelectedEmployeeId(employees[0].id);
+    if (employees.length === 0) return;
+    if (!selectedEmployeeId) {
+      setSelectedEmployeeId(ALL_EMPLOYEES_METRICS_ID);
     } else if (
-      selectedEmployeeId &&
-      employees.length > 0 &&
+      selectedEmployeeId !== ALL_EMPLOYEES_METRICS_ID &&
       !employees.some((e) => e.id === selectedEmployeeId)
     ) {
-      setSelectedEmployeeId(employees[0].id);
+      setSelectedEmployeeId(ALL_EMPLOYEES_METRICS_ID);
     }
   }, [employees, selectedEmployeeId]);
 
+  const isAllEmployees = selectedEmployeeId === ALL_EMPLOYEES_METRICS_ID;
+
   const selectedEmployee = useMemo(
-    () => employees.find((e) => e.id === selectedEmployeeId) ?? null,
-    [employees, selectedEmployeeId]
+    () =>
+      isAllEmployees
+        ? null
+        : employees.find((e) => e.id === selectedEmployeeId) ?? null,
+    [employees, isAllEmployees, selectedEmployeeId]
   );
 
   const schoolsById = useMemo(
@@ -186,7 +119,6 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     }
     let cancelled = false;
     setLoadingArchived(true);
-    setArchivedFetchError(null);
     void dataClient
       .listArchivedTelemetryEvents(
         scopeMode === 'month'
@@ -201,13 +133,8 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         }));
         setLoadingArchived(false);
       })
-      .catch((err) => {
+      .catch(() => {
         if (cancelled) return;
-        setArchivedFetchError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to query archived Firebase traces.'
-        );
         setLoadingArchived(false);
       });
     return () => {
@@ -237,172 +164,157 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     return Array.from(byId.values());
   }, [telemetryEvents, archivedEventsByScope, archiveFetchKey]);
 
-  const summary: EmployeeMetricsSummary = useMemo(() => {
+  const computeMetricsForEmployee = useMemo(() => {
     const matchesScope = (dateStr: string) =>
       scopeMode === 'month'
         ? dateStr.startsWith(selectedMonth)
         : dateStr === selectedDate;
 
-    const empEvents = mergedTelemetryEvents.filter((ev) => {
-      const sameEmp =
-        ev.employee_id === selectedEmployeeId ||
-        (selectedEmployee &&
-          ev.email.toLowerCase() === selectedEmployee.email.toLowerCase());
-      return sameEmp && matchesScope(ev.event_date);
-    });
-
-    const empDailySummaries = dailyTelemetrySummaries.filter((ds) => {
-      const sameEmp =
-        ds.employee_id === selectedEmployeeId ||
-        (selectedEmployee &&
-          ds.email.toLowerCase() === selectedEmployee.email.toLowerCase());
-      return sameEmp && matchesScope(ds.summary_date);
-    });
-
-    const empRecords = records.filter(
-      (r) => r.employee_id === selectedEmployeeId && matchesScope(r.attendance_date)
-    );
-
-    const empAlerts = alerts.filter((a) => {
-      const sameEmp =
-        a.employee_id === selectedEmployeeId ||
-        (selectedEmployee &&
-          a.email.toLowerCase() === selectedEmployee.email.toLowerCase());
-      if (!sameEmp) return false;
-      const alertIstDate = getIstDateString(new Date(a.created_at));
-      return matchesScope(alertIstDate);
-    });
-
-    // Merge raw telemetry per date with compacted daily summaries without double counting
-    const rawByDate = new Map<
-      string,
-      {
-        opens: number;
-        closesAndBg: number;
-        resumes: number;
-        camOpen: number;
-        camCancel: number;
-        gps: number;
-        blocks: number;
-        mockSus: number;
-      }
-    >();
-    empEvents.forEach((ev) => {
-      const bucket = rawByDate.get(ev.event_date) ?? {
-        opens: 0,
-        closesAndBg: 0,
-        resumes: 0,
-        camOpen: 0,
-        camCancel: 0,
-        gps: 0,
-        blocks: 0,
-        mockSus: 0,
-      };
-      if (ev.event_type === 'app_open') bucket.opens += 1;
-      else if (
-        ev.event_type === 'app_close' ||
-        ev.event_type === 'app_background'
-      ) {
-        bucket.closesAndBg += 1;
-      } else if (ev.event_type === 'app_resume') bucket.resumes += 1;
-      else if (ev.event_type === 'camera_open') bucket.camOpen += 1;
-      else if (ev.event_type === 'camera_cancel') bucket.camCancel += 1;
-      else if (ev.event_type === 'gps_acquire') bucket.gps += 1;
-      else if (ev.event_type === 'geofence_blocked') bucket.blocks += 1;
-      else if (
-        ev.event_type === 'mock_gps_detected' ||
-        ev.event_type === 'security_override_attempt'
-      ) {
-        bucket.mockSus += 1;
-      }
-      rawByDate.set(ev.event_date, bucket);
-    });
-
-    const summaryByDate = new Map(
-      empDailySummaries.map((ds) => [ds.summary_date, ds])
-    );
-    const mergedDates = new Set([
-      ...rawByDate.keys(),
-      ...summaryByDate.keys(),
-    ]);
-
-    let appOpens = 0;
-    let appClosesAndBackgrounds = 0;
-    let cameraOpens = 0;
-    let cameraCancels = 0;
-    let gpsAcquisitions = 0;
-    let geofenceBlocks = 0;
-    let mockEventsTotal = 0;
-
-    if (mergedDates.size > 0) {
-      mergedDates.forEach((d) => {
-        const raw = rawByDate.get(d);
-        const ds = summaryByDate.get(d);
-        appOpens += Math.max(ds?.app_opens ?? 0, raw?.opens ?? 0);
-        appClosesAndBackgrounds += Math.max(
-          (ds?.app_closes ?? 0) + (ds?.app_backgrounds ?? 0),
-          raw?.closesAndBg ?? 0
-        );
-        cameraOpens += Math.max(ds?.camera_opens ?? 0, raw?.camOpen ?? 0);
-        cameraCancels += Math.max(ds?.camera_cancels ?? 0, raw?.camCancel ?? 0);
-        gpsAcquisitions += Math.max(ds?.gps_acquisitions ?? 0, raw?.gps ?? 0);
-        geofenceBlocks += Math.max(ds?.geofence_blocks ?? 0, raw?.blocks ?? 0);
-        mockEventsTotal += Math.max(
-          (ds?.mock_gps_triggers ?? 0) + (ds?.security_override_attempts ?? 0),
-          raw?.mockSus ?? 0
-        );
-      });
-    } else if (scopeMode === 'month') {
-      const mSnap = monthlyEmployeeSummaries.find(
-        (m) => m.employee_id === selectedEmployeeId && m.summary_month === selectedMonth
+    return (emp: Employee): EmployeeMetricsSummary => {
+      const empEmail = emp.email.toLowerCase();
+      const empEvents = mergedTelemetryEvents.filter(
+        (ev) =>
+          (ev.employee_id === emp.id || ev.email.toLowerCase() === empEmail) &&
+          matchesScope(ev.event_date)
       );
-      if (mSnap) {
-        appOpens = mSnap.app_opens;
-        appClosesAndBackgrounds = mSnap.app_closes;
-        cameraOpens = mSnap.camera_opens;
-        cameraCancels = mSnap.camera_cancels;
-        gpsAcquisitions = mSnap.gps_acquisitions;
-        geofenceBlocks = mSnap.geofence_blocks;
-        mockEventsTotal = mSnap.mock_gps_triggers;
-      }
-    }
+      const empDailySummaries = dailyTelemetrySummaries.filter(
+        (ds) =>
+          (ds.employee_id === emp.id || ds.email.toLowerCase() === empEmail) &&
+          matchesScope(ds.summary_date)
+      );
+      const empRecords = records.filter(
+        (r) => r.employee_id === emp.id && matchesScope(r.attendance_date)
+      );
+      const empAlerts = alerts.filter((a) => {
+        const sameEmp =
+          a.employee_id === emp.id || a.email.toLowerCase() === empEmail;
+        if (!sameEmp) return false;
+        return matchesScope(getIstDateString(new Date(a.created_at)));
+      });
 
-    const mockOrSuspiciousTriggers =
-      mockEventsTotal +
-      empAlerts.filter(
-        (a) =>
-          a.alert_type === 'mock_gps_detected' ||
-          a.alert_type === 'security_override_attempt' ||
-          a.alert_type === 'impossible_travel'
+      const rawByDate = new Map<
+        string,
+        {
+          opens: number;
+          closesAndBg: number;
+          resumes: number;
+          camOpen: number;
+          camCancel: number;
+          gps: number;
+          blocks: number;
+          mockSus: number;
+        }
+      >();
+      empEvents.forEach((ev) => {
+        const bucket = rawByDate.get(ev.event_date) ?? {
+          opens: 0,
+          closesAndBg: 0,
+          resumes: 0,
+          camOpen: 0,
+          camCancel: 0,
+          gps: 0,
+          blocks: 0,
+          mockSus: 0,
+        };
+        if (ev.event_type === 'app_open') bucket.opens += 1;
+        else if (
+          ev.event_type === 'app_close' ||
+          ev.event_type === 'app_background'
+        ) {
+          bucket.closesAndBg += 1;
+        } else if (ev.event_type === 'app_resume') bucket.resumes += 1;
+        else if (ev.event_type === 'camera_open') bucket.camOpen += 1;
+        else if (ev.event_type === 'camera_cancel') bucket.camCancel += 1;
+        else if (ev.event_type === 'gps_acquire') bucket.gps += 1;
+        else if (ev.event_type === 'geofence_blocked') bucket.blocks += 1;
+        else if (
+          ev.event_type === 'mock_gps_detected' ||
+          ev.event_type === 'security_override_attempt'
+        ) {
+          bucket.mockSus += 1;
+        }
+        rawByDate.set(ev.event_date, bucket);
+      });
+
+      const summaryByDate = new Map(
+        empDailySummaries.map((ds) => [ds.summary_date, ds])
+      );
+      const mergedDates = new Set([
+        ...rawByDate.keys(),
+        ...summaryByDate.keys(),
+      ]);
+
+      let appOpens = 0;
+      let appClosesAndBackgrounds = 0;
+      let cameraOpens = 0;
+      let cameraCancels = 0;
+      let gpsAcquisitions = 0;
+      let geofenceBlocks = 0;
+      let mockEventsTotal = 0;
+
+      if (mergedDates.size > 0) {
+        mergedDates.forEach((d) => {
+          const raw = rawByDate.get(d);
+          const ds = summaryByDate.get(d);
+          appOpens += Math.max(ds?.app_opens ?? 0, raw?.opens ?? 0);
+          appClosesAndBackgrounds += Math.max(
+            (ds?.app_closes ?? 0) + (ds?.app_backgrounds ?? 0),
+            raw?.closesAndBg ?? 0
+          );
+          cameraOpens += Math.max(ds?.camera_opens ?? 0, raw?.camOpen ?? 0);
+          cameraCancels += Math.max(ds?.camera_cancels ?? 0, raw?.camCancel ?? 0);
+          gpsAcquisitions += Math.max(ds?.gps_acquisitions ?? 0, raw?.gps ?? 0);
+          geofenceBlocks += Math.max(ds?.geofence_blocks ?? 0, raw?.blocks ?? 0);
+          mockEventsTotal += Math.max(
+            (ds?.mock_gps_triggers ?? 0) +
+              (ds?.security_override_attempts ?? 0),
+            raw?.mockSus ?? 0
+          );
+        });
+      } else if (scopeMode === 'month') {
+        const mSnap = monthlyEmployeeSummaries.find(
+          (m) => m.employee_id === emp.id && m.summary_month === selectedMonth
+        );
+        if (mSnap) {
+          appOpens = mSnap.app_opens;
+          appClosesAndBackgrounds = mSnap.app_closes;
+          cameraOpens = mSnap.camera_opens;
+          cameraCancels = mSnap.camera_cancels;
+          gpsAcquisitions = mSnap.gps_acquisitions;
+          geofenceBlocks = mSnap.geofence_blocks;
+          mockEventsTotal = mSnap.mock_gps_triggers;
+        }
+      }
+
+      const mockOrSuspiciousTriggers =
+        mockEventsTotal +
+        empAlerts.filter(
+          (a) =>
+            a.alert_type === 'mock_gps_detected' ||
+            a.alert_type === 'security_override_attempt' ||
+            a.alert_type === 'impossible_travel'
+        ).length;
+
+      const completedShifts = empRecords.filter(
+        (r) => r.checkin_at !== null && r.checkout_at !== null
       ).length;
 
-    const completedShifts = empRecords.filter(
-      (r) => r.checkin_at !== null && r.checkout_at !== null
-    ).length;
-
-    const sortedEvents = [...empEvents].sort((a, b) =>
-      timelineOrder === 'asc'
-        ? a.server_timestamp.localeCompare(b.server_timestamp)
-        : b.server_timestamp.localeCompare(a.server_timestamp)
-    );
-
-    return {
-      employeeId: selectedEmployeeId,
-      dateOrMonth: scopeValue,
-      appOpens,
-      appClosesAndBackgrounds,
-      cameraOpens,
-      cameraCancels,
-      gpsAcquisitions,
-      geofenceBlocks,
-      mockOrSuspiciousTriggers,
-      completedShifts,
-      events: sortedEvents,
-      alerts: empAlerts,
+      return {
+        employeeId: emp.id,
+        dateOrMonth: scopeValue,
+        appOpens,
+        appClosesAndBackgrounds,
+        cameraOpens,
+        cameraCancels,
+        gpsAcquisitions,
+        geofenceBlocks,
+        mockOrSuspiciousTriggers,
+        completedShifts,
+        events: empEvents,
+        alerts: empAlerts,
+      };
     };
   }, [
-    selectedEmployeeId,
-    selectedEmployee,
     scopeMode,
     selectedMonth,
     selectedDate,
@@ -412,33 +324,93 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     monthlyEmployeeSummaries,
     records,
     alerts,
-    timelineOrder,
   ]);
 
-  useEffect(() => {
-    setTimelinePage(1);
+  const perEmployeeMetrics = useMemo(
+    () =>
+      employees.map((emp) => ({
+        employee: emp,
+        metrics: computeMetricsForEmployee(emp),
+      })),
+    [employees, computeMetricsForEmployee]
+  );
+
+  const summary: EmployeeMetricsSummary = useMemo(() => {
+    if (!isAllEmployees && selectedEmployee) {
+      return computeMetricsForEmployee(selectedEmployee);
+    }
+
+    const matchesScope = (dateStr: string) =>
+      scopeMode === 'month'
+        ? dateStr.startsWith(selectedMonth)
+        : dateStr === selectedDate;
+
+    const allScopeEvents = mergedTelemetryEvents.filter((ev) =>
+      matchesScope(ev.event_date)
+    );
+    const allScopeAlerts = alerts.filter((a) =>
+      matchesScope(getIstDateString(new Date(a.created_at)))
+    );
+
+    if (perEmployeeMetrics.length === 0) {
+      return {
+        employeeId: ALL_EMPLOYEES_METRICS_ID,
+        dateOrMonth: scopeValue,
+        appOpens: 0,
+        appClosesAndBackgrounds: 0,
+        cameraOpens: 0,
+        cameraCancels: 0,
+        gpsAcquisitions: 0,
+        geofenceBlocks: 0,
+        mockOrSuspiciousTriggers: allScopeAlerts.length,
+        completedShifts: 0,
+        events: allScopeEvents,
+        alerts: allScopeAlerts,
+      };
+    }
+
+    return perEmployeeMetrics.reduce<EmployeeMetricsSummary>(
+      (acc, item) => ({
+        ...acc,
+        appOpens: acc.appOpens + item.metrics.appOpens,
+        appClosesAndBackgrounds:
+          acc.appClosesAndBackgrounds + item.metrics.appClosesAndBackgrounds,
+        cameraOpens: acc.cameraOpens + item.metrics.cameraOpens,
+        cameraCancels: acc.cameraCancels + item.metrics.cameraCancels,
+        gpsAcquisitions: acc.gpsAcquisitions + item.metrics.gpsAcquisitions,
+        geofenceBlocks: acc.geofenceBlocks + item.metrics.geofenceBlocks,
+        mockOrSuspiciousTriggers:
+          acc.mockOrSuspiciousTriggers +
+          item.metrics.mockOrSuspiciousTriggers,
+        completedShifts: acc.completedShifts + item.metrics.completedShifts,
+      }),
+      {
+        employeeId: ALL_EMPLOYEES_METRICS_ID,
+        dateOrMonth: scopeValue,
+        appOpens: 0,
+        appClosesAndBackgrounds: 0,
+        cameraOpens: 0,
+        cameraCancels: 0,
+        gpsAcquisitions: 0,
+        geofenceBlocks: 0,
+        mockOrSuspiciousTriggers: 0,
+        completedShifts: 0,
+        events: allScopeEvents,
+        alerts: allScopeAlerts,
+      }
+    );
   }, [
-    selectedEmployeeId,
+    isAllEmployees,
+    selectedEmployee,
+    computeMetricsForEmployee,
+    perEmployeeMetrics,
+    mergedTelemetryEvents,
+    alerts,
     scopeMode,
     selectedMonth,
     selectedDate,
-    timelineOrder,
-    timelinePageSize,
+    scopeValue,
   ]);
-
-  const timelineTotalPages = Math.max(
-    1,
-    Math.ceil(summary.events.length / timelinePageSize)
-  );
-  const safeTimelinePage = Math.min(timelinePage, timelineTotalPages);
-  const pagedEvents = useMemo(
-    () =>
-      summary.events.slice(
-        (safeTimelinePage - 1) * timelinePageSize,
-        safeTimelinePage * timelinePageSize
-      ),
-    [summary.events, safeTimelinePage, timelinePageSize]
-  );
 
   const dailyActivityBars = useMemo(() => {
     const matchesScope = (dateStr: string) =>
@@ -463,13 +435,18 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     const summaryByDate = new Map<string, { opens: number; closes: number }>();
     dailyTelemetrySummaries.forEach((ds) => {
       const sameEmp =
+        isAllEmployees ||
         ds.employee_id === selectedEmployeeId ||
         (selectedEmployee &&
           ds.email.toLowerCase() === selectedEmployee.email.toLowerCase());
       if (!sameEmp || !matchesScope(ds.summary_date)) return;
+      const existing = summaryByDate.get(ds.summary_date) ?? {
+        opens: 0,
+        closes: 0,
+      };
       summaryByDate.set(ds.summary_date, {
-        opens: ds.app_opens + ds.app_resumes,
-        closes: ds.app_closes + ds.app_backgrounds,
+        opens: existing.opens + ds.app_opens + ds.app_resumes,
+        closes: existing.closes + ds.app_closes + ds.app_backgrounds,
       });
     });
 
@@ -493,6 +470,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   }, [
     summary.events,
     dailyTelemetrySummaries,
+    isAllEmployees,
     selectedEmployeeId,
     selectedEmployee,
     scopeMode,
@@ -668,11 +646,16 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             {employees.length === 0 ? (
               <option value="">No staff records available</option>
             ) : (
-              employees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.full_name} ({emp.hsg_id}) — {emp.designation}
+              <>
+                <option value={ALL_EMPLOYEES_METRICS_ID}>
+                  All Employees ({employees.length} Staff)
                 </option>
-              ))
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.full_name} ({emp.hsg_id}) — {emp.designation}
+                  </option>
+                ))}
+              </>
             )}
           </select>
         </div>
@@ -729,8 +712,38 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         </div>
       </div>
 
-      {/* Employee Identity Bar */}
-      {selectedEmployee && (
+      {/* Identity / All-Staff Bar */}
+      {isAllEmployees && employees.length > 0 ? (
+        <div
+          data-testid="all-employees-metrics-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0B2545]/10 text-[#0B2545]">
+              <Users className="h-5 w-5" />
+            </div>
+            <div>
+              <span className="text-base font-bold text-hsg-navy">
+                All Employees Combined Metrics
+              </span>
+              <p className="text-xs text-slate-500">
+                Aggregated telemetry, GPS verification &amp; security metrics across{' '}
+                {employees.length} staff member(s)
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 tabular-nums">
+            {loadingArchived && (
+              <span className="rounded bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                Syncing Firebase Archive...
+              </span>
+            )}
+            <span>
+              Audit Scope: <strong className="text-slate-800">{scopeValue}</strong>
+            </span>
+          </div>
+        </div>
+      ) : selectedEmployee ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -764,7 +777,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
             Audit Scope: <strong className="text-slate-800">{scopeValue}</strong>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Summary Telemetry KPI Cards */}
       <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:grid-cols-4 lg:grid-cols-7">
@@ -916,320 +929,188 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         )}
       </div>
 
-      {/* Employee Alerts & Chronological Audit Timeline */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        {/* Audit Timeline */}
-        <div className="rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
-          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-bold text-hsg-navy">
-                  Chronological Audit Timeline ({summary.events.length})
-                </h3>
-                {loadingArchived && (
-                  <span className="rounded bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
-                    Loading Firebase Archive...
-                  </span>
-                )}
-                {!loadingArchived &&
-                  summary.events.some((ev) => ev.source === 'firebase_archive') && (
-                    <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                      Includes{' '}
-                      {
-                        summary.events.filter(
-                          (ev) => ev.source === 'firebase_archive'
-                        ).length
-                      }{' '}
-                      from Firebase Archive
-                    </span>
-                  )}
-              </div>
-              <p className="text-xs text-slate-500">
-                Server IST timestamps merging active Supabase traces and Firebase archived traces
-                {archivedFetchError ? ` · Firebase notice: ${archivedFetchError}` : ''}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Timeline events per page"
-                value={timelinePageSize}
-                onChange={(e) =>
-                  setTimelinePageSize(Number(e.target.value) === 50 ? 50 : 25)
-                }
-                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700"
-              >
-                <option value={25}>25 / page</option>
-                <option value={50}>50 / page</option>
-              </select>
-              <button
-                type="button"
-                onClick={() =>
-                  setTimelineOrder((o) => (o === 'desc' ? 'asc' : 'desc'))
-                }
-                className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                {timelineOrder === 'desc' ? 'Newest First' : 'Oldest First'}
-              </button>
-            </div>
-          </div>
-
-          {summary.events.length === 0 ? (
-            <p className="px-5 py-8 text-center text-xs text-slate-400">
-              No telemetry audit events found for this employee in {scopeValue}.
-            </p>
-          ) : (
-            <>
-              <div className="max-h-[460px] divide-y divide-slate-100 overflow-y-auto">
-                {pagedEvents.map((ev) => (
-                <div key={ev.id} className="px-5 py-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <StatusBadge variant={eventBadgeVariant(ev.event_type)}>
-                        {ev.event_type}
-                      </StatusBadge>
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                        {ev.platform}
-                      </span>
-                      {ev.source === 'firebase_archive' && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                          Firebase Archive
-                        </span>
-                      )}
-                    </div>
-                    <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700">
-                      IST {formatIstDateTime(ev.server_timestamp)}
-                    </span>
-                  </div>
-
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 tabular-nums">
-                    {ev.latitude !== null && ev.longitude !== null && (
-                      <span>
-                        GPS: {ev.latitude.toFixed(5)}, {ev.longitude.toFixed(5)}
-                      </span>
-                    )}
-                    {ev.accuracy !== null && (
-                      <span>Accuracy: ±{Math.round(ev.accuracy)} m</span>
-                    )}
-                    <span className="font-mono text-[10px] text-slate-400">
-                      Session: {ev.session_id}
-                    </span>
-                  </div>
-
-                  {ev.metadata && Object.keys(ev.metadata).length > 0 && (
-                    <pre className="mt-1.5 overflow-x-auto rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10px] text-slate-600">
-                      {JSON.stringify(ev.metadata)}
-                    </pre>
-                  )}
-                </div>
-              ))}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-2.5 text-xs text-slate-600">
-                <span className="tabular-nums">
-                  Page {safeTimelinePage} of {timelineTotalPages} ({summary.events.length} events)
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="timeline-prev-page"
-                    disabled={safeTimelinePage <= 1}
-                    onClick={() => setTimelinePage((p) => Math.max(1, p - 1))}
-                    className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    Prev
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="timeline-next-page"
-                    disabled={safeTimelinePage >= timelineTotalPages}
-                    onClick={() =>
-                      setTimelinePage((p) => Math.min(timelineTotalPages, p + 1))
-                    }
-                    className="rounded border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Employee Filtered Alerts */}
-        <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      {/* Per-Employee Telemetry Summary Breakdown when "All Employees" is selected */}
+      {isAllEmployees && perEmployeeMetrics.length > 0 && (
+        <section
+          data-testid="all-employees-metrics-breakdown"
+          className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
+        >
           <div className="border-b border-slate-200 px-5 py-3.5">
             <h3 className="text-sm font-bold text-hsg-navy">
-              Employee Security Alerts ({summary.alerts.length})
+              All Employees Metrics Breakdown ({perEmployeeMetrics.length})
             </h3>
             <p className="text-xs text-slate-500">
-              Filtered alerts raised in {scopeValue}
+              Tap any staff member to inspect individual daily metrics
             </p>
           </div>
 
-          {summary.alerts.length === 0 ? (
-            <div className="px-5 py-8 text-center">
-              <CheckCircle2 className="mx-auto h-7 w-7 text-hsg-green/70" />
-              <p className="mt-2 text-xs font-medium text-slate-600">
-                No security alerts for this employee in {scopeValue}.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {summary.alerts.map((alert) => (
-                <div key={alert.id} className="space-y-1.5 px-5 py-3.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <StatusBadge
-                      variant={
-                        alert.severity === 'critical' || alert.severity === 'high'
-                          ? 'danger'
-                          : alert.severity === 'medium'
-                          ? 'warning'
-                          : 'info'
-                      }
-                    >
-                      {alert.severity.toUpperCase()}
-                    </StatusBadge>
-                    <StatusBadge variant={alert.resolved ? 'success' : 'warning'}>
-                      {alert.resolved ? 'Resolved' : 'Open'}
-                    </StatusBadge>
+          <div className="divide-y divide-slate-100 sm:hidden">
+            {perEmployeeMetrics.map(({ employee: emp, metrics }) => (
+              <div key={`all-mob-${emp.id}`} className="space-y-2 p-4 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#0B2545]">{emp.full_name}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {emp.hsg_id} · {emp.designation}
+                    </p>
                   </div>
-                  <p className="font-bold text-slate-900">{alert.title}</p>
-                  <p className="text-slate-600">{alert.description}</p>
-                  <p className="font-mono text-[10px] tabular-nums text-slate-400">
-                    IST {formatIstDateTime(alert.created_at)}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEmployeeId(emp.id)}
+                    className="shrink-0 rounded-lg border border-[#0B2545]/25 bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0B2545] hover:bg-slate-100"
+                  >
+                    Inspect
+                  </button>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Consolidated Monthly Report & Calendar (shown ONLY in Monthly View) */}
-      {scopeMode === 'month' && (
-        <div
-          data-testid="profile-metrics-monthly-report"
-          className="space-y-6 border-t border-slate-200 pt-6"
-        >
-          <AttendanceCalendar
-            employee={selectedEmployee}
-            employees={employees}
-            onSelectEmployeeId={setSelectedEmployeeId}
-            records={records}
-            schools={schools}
-            holidays={holidays}
-            workingDayOverrides={workingDayOverrides}
-            leaveRequests={leaveRequests}
-            workingDaysMode={workingDaysMode}
-            selectedMonth={selectedMonth}
-            onMonthChange={setSelectedMonth}
-            canManageCalendar
-            onDeclareHoliday={onAddHoliday}
-            onDeclareHolidayRange={onAddHolidayRange}
-            onSeedAnnualHolidays={onSeedAnnualHolidays}
-            onRemoveHoliday={onRemoveHoliday}
-            onDeclareWorkingDay={onDeclareWorkingDay}
-            onRemoveWorkingOverride={onRemoveWorkingOverride}
-          />
-
-          <MonthlyReportTab
-            embedded
-            employees={employees}
-            records={records}
-            holidays={holidays}
-            workingDayOverrides={workingDayOverrides}
-            leaveRequests={leaveRequests}
-            telemetryEvents={telemetryEvents}
-            dailyTelemetrySummaries={dailyTelemetrySummaries}
-            monthlyEmployeeSummaries={monthlyEmployeeSummaries}
-            workingDaysMode={workingDaysMode}
-            selectedMonth={selectedMonth}
-            onSelectedMonthChange={setSelectedMonth}
-            onAddHoliday={onAddHoliday}
-            onAddHolidayRange={onAddHolidayRange}
-            onSeedAnnualHolidays={onSeedAnnualHolidays}
-            onRemoveHoliday={onRemoveHoliday}
-            adminEmail={adminEmail}
-            onRefresh={onRefresh}
-            loading={loading}
-          />
-        </div>
-      )}
-
-      {/* Immutable Governance Audit Trail (Read-Only + CSV Export) */}
-      <section
-        data-testid="immutable-audit-log-panel"
-        className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-sm"
-      >
-        <div className="flex flex-col gap-3 border-b border-[#E2E8F0] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Lock className="h-4 w-4 text-[#0B2545]" />
-              <h3 className="text-sm font-bold text-[#0B2545]">
-                Immutable Governance Audit Log ({auditLogs.length})
-              </h3>
-            </div>
-            <p className="text-xs text-slate-500">
-              Append-only trail of staff approvals, school pin updates, alert resolutions &amp; force-deletions (exportable; cannot be edited or deleted)
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-testid="export-audit-csv-btn"
-              onClick={() => {
-                const csv = exportAuditLogsCsv(auditLogs, adminEmail);
-                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = `hsg-telangana-immutable-audit-${getIstDateString()}.csv`;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                URL.revokeObjectURL(url);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#133560]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export Audit CSV
-            </button>
-          </div>
-        </div>
-
-        {auditLogs.length === 0 ? (
-          <p className="px-5 py-6 text-center text-xs text-slate-500">
-            No governance audit entries recorded yet (run migration 015 in Supabase SQL Editor to enable automatic audit triggers).
-          </p>
-        ) : (
-          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-            {auditLogs.slice(0, 50).map((entry) => (
-              <div
-                key={entry.id}
-                className="flex flex-col gap-1 px-5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge variant="neutral">{entry.action_type}</StatusBadge>
-                    <span className="font-semibold text-[#0F172A]">
-                      {entry.target_label || entry.target_table}
+                <div className="grid grid-cols-4 gap-1.5 rounded-lg bg-slate-50 p-2 text-center text-[11px]">
+                  <div>
+                    <span className="block text-[9px] font-bold uppercase text-slate-400">
+                      Opens
+                    </span>
+                    <span className="font-bold tabular-nums text-[#0B2545]">
+                      {metrics.appOpens}
                     </span>
                   </div>
-                  <p className="text-slate-600">{entry.summary}</p>
-                </div>
-                <div className="shrink-0 text-left sm:text-right">
-                  <p className="font-mono text-[11px] font-semibold text-[#0B2545]">
-                    {entry.actor_email}
-                  </p>
-                  <p className="font-mono text-[10px] tabular-nums text-slate-400">
-                    {formatIstDateTime(entry.created_at)} IST
-                  </p>
+                  <div>
+                    <span className="block text-[9px] font-bold uppercase text-slate-400">
+                      Cam
+                    </span>
+                    <span className="font-bold tabular-nums text-slate-800">
+                      {metrics.cameraOpens}/{metrics.cameraCancels}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] font-bold uppercase text-slate-400">
+                      Shifts
+                    </span>
+                    <span className="font-bold tabular-nums text-[#15803D]">
+                      {metrics.completedShifts}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] font-bold uppercase text-slate-400">
+                      Alerts
+                    </span>
+                    <span className="font-bold tabular-nums text-red-700">
+                      {metrics.mockOrSuspiciousTriggers}
+                    </span>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
+
+          <div className="hidden overflow-x-auto sm:block">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5">Staff Member</th>
+                  <th className="px-3 py-2.5 text-center">App Opens</th>
+                  <th className="px-3 py-2.5 text-center">Closes / Bg</th>
+                  <th className="px-3 py-2.5 text-center">Cam Open / Cancel</th>
+                  <th className="px-3 py-2.5 text-center">GPS Fixes</th>
+                  <th className="px-3 py-2.5 text-center">Blocks / Alerts</th>
+                  <th className="px-3 py-2.5 text-center">Shifts Done</th>
+                  <th className="px-4 py-2.5 text-right">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {perEmployeeMetrics.map(({ employee: emp, metrics }) => (
+                  <tr key={`all-row-${emp.id}`} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5">
+                      <p className="font-semibold text-[#0F172A]">
+                        {emp.full_name}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {emp.hsg_id} · {emp.designation}
+                      </p>
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-bold tabular-nums text-[#0B2545]">
+                      {metrics.appOpens}
+                    </td>
+                    <td className="px-3 py-2.5 text-center tabular-nums text-slate-700">
+                      {metrics.appClosesAndBackgrounds}
+                    </td>
+                    <td className="px-3 py-2.5 text-center tabular-nums text-slate-700">
+                      {metrics.cameraOpens} / {metrics.cameraCancels}
+                    </td>
+                    <td className="px-3 py-2.5 text-center tabular-nums text-sky-800">
+                      {metrics.gpsAcquisitions}
+                    </td>
+                    <td className="px-3 py-2.5 text-center tabular-nums text-red-700">
+                      {metrics.geofenceBlocks} / {metrics.mockOrSuspiciousTriggers}
+                    </td>
+                    <td className="px-3 py-2.5 text-center font-bold tabular-nums text-[#15803D]">
+                      {metrics.completedShifts}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEmployeeId(emp.id)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B2545] hover:bg-slate-50"
+                      >
+                        View Only
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Security Alerts */}
+      <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 px-5 py-3.5">
+          <h3 className="text-sm font-bold text-hsg-navy">
+            {isAllEmployees
+              ? `All Employees Security Alerts (${summary.alerts.length})`
+              : `Employee Security Alerts (${summary.alerts.length})`}
+          </h3>
+          <p className="text-xs text-slate-500">
+            Filtered alerts raised in {scopeValue}
+          </p>
+        </div>
+
+        {summary.alerts.length === 0 ? (
+          <div className="px-5 py-8 text-center">
+            <CheckCircle2 className="mx-auto h-7 w-7 text-hsg-green/70" />
+            <p className="mt-2 text-xs font-medium text-slate-600">
+              No security alerts for {isAllEmployees ? 'any employee' : 'this employee'} in{' '}
+              {scopeValue}.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {summary.alerts.map((alert) => (
+              <div key={alert.id} className="space-y-1.5 px-5 py-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <StatusBadge
+                    variant={
+                      alert.severity === 'critical' || alert.severity === 'high'
+                        ? 'danger'
+                        : alert.severity === 'medium'
+                        ? 'warning'
+                        : 'info'
+                    }
+                  >
+                    {alert.severity.toUpperCase()}
+                  </StatusBadge>
+                  <StatusBadge variant={alert.resolved ? 'success' : 'warning'}>
+                    {alert.resolved ? 'Resolved' : 'Open'}
+                  </StatusBadge>
+                </div>
+                <p className="font-bold text-slate-900">{alert.title}</p>
+                <p className="text-slate-600">{alert.description}</p>
+                <p className="font-mono text-[10px] tabular-nums text-slate-400">
+                  IST {formatIstDateTime(alert.created_at)}
+                </p>
+              </div>
+            ))}
+          </div>
         )}
-      </section>
+      </div>
     </div>
   );
 };

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Bell,
   Building2,
   CalendarDays,
@@ -10,7 +11,6 @@ import {
   Users,
 } from 'lucide-react';
 import type {
-  AdminAuditLog,
   AdminEmail,
   AppConfig,
   ApprovalStatus,
@@ -42,6 +42,7 @@ import {
 import { AdminOverviewTab } from '../../components/admin/AdminOverviewTab';
 import { AdminSettingsModal } from '../../components/admin/AdminSettingsModal';
 import { AttendanceRegisterTab } from '../../components/admin/AttendanceRegisterTab';
+import { MonthlyReportTab } from '../../components/admin/MonthlyReportTab';
 import { ProfileMetricsTab } from '../../components/admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../../components/admin/SchoolsManagerTab';
 import { StaffDirectoryTab } from '../../components/admin/StaffDirectoryTab';
@@ -61,6 +62,8 @@ type AdminTabId =
   | 'overview'
   | 'register'
   | 'metrics'
+  | 'report'
+  | 'calendar'
   | 'schools'
   | 'staff';
 
@@ -91,17 +94,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     MonthlyEmployeeSummary[]
   >([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmail[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [pendingDocRequests, setPendingDocRequests] = useState<
     AttendanceRecord[]
   >([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [leaveLoadWarning, setLeaveLoadWarning] = useState<string | null>(null);
   const [firebaseStatus, setFirebaseStatus] = useState<FirebaseStatus | null>(
     null
   );
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [calendarDrawerOpen, setCalendarDrawerOpen] = useState(false);
   const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
   const [calendarInspectMode, setCalendarInspectMode] =
     useState<CalendarInspectMode>('single');
@@ -109,6 +111,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setLeaveLoadWarning(null);
     const todayIst = getIstDateString();
     const boundedFromDate = computeLastNDaysIso(45, todayIst);
     try {
@@ -123,9 +126,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dailySumList,
         monthlySumList,
         adminList,
-        auditList,
         docRequestList,
-        leaveList,
+        leaveResult,
         fbStatus,
       ] = await Promise.all([
         dataClient.listEmployees(),
@@ -144,15 +146,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient.listMonthlyEmployeeSummaries().catch(() => []),
         dataClient.listAdminEmails(),
         dataClient
-          .listAdminAuditLogs({ limit: 150 })
-          .catch(() => [] as AdminAuditLog[]),
-        dataClient
           .listPendingDocClosureRequests(150)
           .catch(() => [] as AttendanceRecord[]),
-        dataClient.listLeaveRequests().catch((err) => {
-          console.warn('Unable to load leave requests:', err);
-          return [] as LeaveRequest[];
-        }),
+        dataClient
+          .listLeaveRequests()
+          .then((rows) => ({ rows, errorMsg: null as string | null }))
+          .catch((err) => ({
+            rows: [] as LeaveRequest[],
+            errorMsg:
+              err instanceof Error
+                ? err.message
+                : 'Unable to load leave requests.',
+          })),
         dataClient.getBackendFirebaseStatus().catch(() => null),
       ]);
 
@@ -170,9 +175,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setDailyTelemetrySummaries(dailySumList);
       setMonthlyEmployeeSummaries(monthlySumList);
       setAdminEmails(adminList);
-      setAuditLogs(auditList);
       setPendingDocRequests(docRequestList);
-      setLeaveRequests(leaveList);
+      setLeaveRequests(leaveResult.rows);
+      if (leaveResult.errorMsg) {
+        setLeaveLoadWarning(leaveResult.errorMsg);
+      }
       setFirebaseStatus(fbStatus);
     } catch (err) {
       setLoadError(
@@ -582,6 +589,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       icon: <Activity className="h-4 w-4" />,
     },
     {
+      id: 'report',
+      label: 'Monthly Report',
+      mobileLabel: 'Report',
+      icon: <BarChart3 className="h-4 w-4" />,
+    },
+    {
+      id: 'calendar',
+      label: 'Calendar',
+      mobileLabel: 'Calendar',
+      icon: <CalendarDays className="h-4 w-4" />,
+    },
+    {
       id: 'schools',
       label: 'Schools Manager',
       mobileLabel: 'Schools',
@@ -635,9 +654,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 type="button"
                 data-testid="admin-calendar-btn"
                 aria-label="Calendar"
-                onClick={() => setCalendarDrawerOpen((prev) => !prev)}
+                onClick={() =>
+                  setActiveTab((prev) =>
+                    prev === 'calendar' ? 'overview' : 'calendar'
+                  )
+                }
                 className={`inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs ${
-                  calendarDrawerOpen
+                  activeTab === 'calendar'
                     ? 'border-[#0B2545] bg-[#0B2545] text-white'
                     : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
                 }`}
@@ -659,23 +682,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           }
         />
 
-        {/* Desktop 5-Tab Institutional Navigation */}
+        {/* Desktop 7-Tab Institutional Navigation */}
         <nav
           aria-label="Admin portal sections"
           className="hidden border-b border-slate-200 bg-white sm:block"
         >
           <div className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-6 py-2.5">
             {tabs.map((tab) => {
-              const active = !calendarDrawerOpen && activeTab === tab.id;
+              const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   data-testid={`admin-tab-${tab.id}`}
-                  onClick={() => {
-                    setCalendarDrawerOpen(false);
-                    setActiveTab(tab.id);
-                  }}
+                  onClick={() => setActiveTab(tab.id)}
                   className={`inline-flex min-w-0 shrink-0 items-center gap-2 rounded-lg px-3.5 py-2 text-left text-xs font-semibold leading-tight transition ${
                     active
                       ? 'bg-hsg-navy text-white shadow-sm'
@@ -709,37 +729,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         )}
 
-        {calendarDrawerOpen ? (
-          <div className="no-print">
-            <AttendanceCalendar
-              employee={
-                employees.find(
-                  (e) => e.id === (calendarEmployeeId || employees[0]?.id)
-                ) ?? null
-              }
-              employees={employees}
-              inspectMode={calendarInspectMode}
-              onInspectModeChange={setCalendarInspectMode}
-              onSelectEmployeeId={setCalendarEmployeeId}
-              inspectorSelectId="admin-calendar-employee-select"
-              records={records}
-              schools={schools}
-              holidays={holidays}
-              workingDayOverrides={workingDayOverrides}
-              leaveRequests={leaveRequests}
-              workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
-              canManageCalendar
-              onDeclareHoliday={handleAddHoliday}
-              onDeclareHolidayRange={handleAddHolidayRange}
-              onSeedAnnualHolidays={handleSeedAnnualHolidays}
-              onRemoveHoliday={handleRemoveHoliday}
-              onDeclareWorkingDay={handleDeclareWorkingDay}
-              onRemoveWorkingOverride={handleRemoveWorkingOverride}
-              onClose={() => setCalendarDrawerOpen(false)}
-            />
+        {leaveLoadWarning && (
+          <div
+            role="alert"
+            data-testid="admin-leave-load-warning"
+            className="no-print mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900"
+          >
+            <strong>Leave Requests Sync Notice:</strong> {leaveLoadWarning}
           </div>
-        ) : (
-          <>
+        )}
+
         {activeTab === 'overview' && (
           <AdminOverviewTab
             employees={employees}
@@ -783,23 +782,61 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             dailyTelemetrySummaries={dailyTelemetrySummaries}
             monthlyEmployeeSummaries={monthlyEmployeeSummaries}
             telemetryRetentionDays={appConfig.telemetry_retention_days ?? 30}
+            onRunTelemetryRollup={() => handleRunTelemetryRollup()}
+            firebaseStatus={firebaseStatus}
+            onArchiveToFirebase={handleArchiveToFirebase}
+            onRefresh={loadAllAdminData}
+            loading={loading}
+          />
+        )}
+
+        {activeTab === 'report' && (
+          <MonthlyReportTab
+            employees={employees}
+            records={records}
             holidays={holidays}
             workingDayOverrides={workingDayOverrides}
             leaveRequests={leaveRequests}
+            telemetryEvents={telemetryEvents}
+            dailyTelemetrySummaries={dailyTelemetrySummaries}
+            monthlyEmployeeSummaries={monthlyEmployeeSummaries}
             workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
             onAddHoliday={handleAddHoliday}
             onAddHolidayRange={handleAddHolidayRange}
             onSeedAnnualHolidays={handleSeedAnnualHolidays}
             onRemoveHoliday={handleRemoveHoliday}
-            onDeclareWorkingDay={handleDeclareWorkingDay}
-            onRemoveWorkingOverride={handleRemoveWorkingOverride}
-            onRunTelemetryRollup={() => handleRunTelemetryRollup()}
-            firebaseStatus={firebaseStatus}
-            onArchiveToFirebase={handleArchiveToFirebase}
-            auditLogs={auditLogs}
             adminEmail={session.email}
             onRefresh={loadAllAdminData}
             loading={loading}
+          />
+        )}
+
+        {activeTab === 'calendar' && (
+          <AttendanceCalendar
+            employee={
+              employees.find(
+                (e) => e.id === (calendarEmployeeId || employees[0]?.id)
+              ) ?? null
+            }
+            employees={employees}
+            inspectMode={calendarInspectMode}
+            onInspectModeChange={setCalendarInspectMode}
+            onSelectEmployeeId={setCalendarEmployeeId}
+            inspectorSelectId="admin-calendar-employee-select"
+            records={records}
+            schools={schools}
+            holidays={holidays}
+            workingDayOverrides={workingDayOverrides}
+            leaveRequests={leaveRequests}
+            workingDaysMode={appConfig.working_days_mode ?? 'mon_sat'}
+            canManageCalendar
+            onDeclareHoliday={handleAddHoliday}
+            onDeclareHolidayRange={handleAddHolidayRange}
+            onSeedAnnualHolidays={handleSeedAnnualHolidays}
+            onRemoveHoliday={handleRemoveHoliday}
+            onDeclareWorkingDay={handleDeclareWorkingDay}
+            onRemoveWorkingOverride={handleRemoveWorkingOverride}
+            onClose={() => setActiveTab('overview')}
           />
         )}
 
@@ -826,8 +863,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             onRefresh={loadAllAdminData}
             loading={loading}
           />
-        )}
-          </>
         )}
       </main>
 
@@ -858,7 +893,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         unresolvedAlerts={unresolvedAlerts}
         onJumpToDocPanel={() => {
           setActiveTab('overview');
-          setCalendarDrawerOpen(false);
           window.setTimeout(() => {
             document
               .getElementById('admin-doc-requests-panel')
@@ -868,25 +902,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onReviewLeave={handleReviewLeaveRequest}
       />
 
-      {/* Mobile Concept 1: Fixed Pure-White 5-Tab Bottom Navigation Bar (<640px) */}
+      {/* Mobile Pure-White 7-Tab Bottom Navigation Bar (<640px) */}
       <nav
         aria-label="Mobile admin navigation"
         data-testid="admin-mobile-bottom-nav"
         className="no-print fixed inset-x-0 bottom-0 z-40 border-t border-[#E2E8F0] bg-white pb-[env(safe-area-inset-bottom,0px)] sm:hidden"
       >
-        <div className="grid grid-cols-5">
+        <div className="flex w-full items-stretch overflow-x-auto">
           {tabs.map((tab) => {
-            const active = !calendarDrawerOpen && activeTab === tab.id;
+            const active = activeTab === tab.id;
             return (
               <button
                 key={`mobile-${tab.id}`}
                 type="button"
                 data-testid={`admin-mobile-tab-${tab.id}`}
-                onClick={() => {
-                  setCalendarDrawerOpen(false);
-                  setActiveTab(tab.id);
-                }}
-                className={`relative flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative flex min-w-[66px] flex-1 flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[10px] font-semibold transition ${
                   active
                     ? 'border-[#0B2545] text-[#0B2545]'
                     : 'border-transparent text-slate-500 hover:text-[#0B2545]'

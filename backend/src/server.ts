@@ -616,6 +616,54 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       return;
     }
 
+    if (method === 'GET' && urlPath === '/api/admin/leave-requests') {
+      const authResult = await adminClient.verifyAdminJwt(
+        req.headers.authorization
+      );
+      if (!authResult.ok) {
+        writeJson(
+          req,
+          res,
+          authResult.statusCode,
+          { error: authResult.error },
+          allowedOrigins
+        );
+        return;
+      }
+
+      const employeeId =
+        parsedUrl.searchParams.get('employeeId')?.trim() || undefined;
+      const statusParam =
+        parsedUrl.searchParams.get('status')?.trim() || undefined;
+      const rawLimit = Number(parsedUrl.searchParams.get('limit') ?? 150);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 150;
+
+      try {
+        const rows = adminClient.listLeaveRequests
+          ? await adminClient.listLeaveRequests({
+              employeeId,
+              status: statusParam,
+              limit,
+            })
+          : [];
+        writeJson(req, res, 200, { rows }, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Failed to load leave requests.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
     if (method === 'GET' && urlPath === '/api/admin/firebase-status') {
       const authResult = await adminClient.verifyAdminJwt(
         req.headers.authorization

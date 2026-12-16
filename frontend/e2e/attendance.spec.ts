@@ -596,6 +596,8 @@ test.describe('HSG Telangana E2E Flows', () => {
     await expect(page.getByTestId('admin-mobile-bottom-nav')).toBeVisible({
       timeout: 15_000,
     });
+    await expect(page.getByTestId('admin-mobile-tab-report')).toBeVisible();
+    await expect(page.getByTestId('admin-mobile-tab-calendar')).toBeVisible();
     await expect(page.getByTestId('admin-mobile-overview-bento')).toBeVisible();
     await page.getByTestId('admin-mobile-tab-register').click();
     await expect(page.getByTestId('register-window-today')).toHaveClass(

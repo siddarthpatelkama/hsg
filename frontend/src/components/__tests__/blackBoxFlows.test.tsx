@@ -698,16 +698,33 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(screen.queryByText(/Rapid App \/ Camera Toggle Anomaly/i)).toBeNull();
     expect(screen.getByTestId('admin-tab-schools')).toBeTruthy();
     expect(screen.getByTestId('admin-tab-register')).toBeTruthy();
+    expect(screen.getByTestId('admin-tab-metrics')).toBeTruthy();
+    expect(screen.getByTestId('admin-tab-report')).toBeTruthy();
+    expect(screen.getByTestId('admin-tab-calendar')).toBeTruthy();
+    expect(screen.getByTestId('admin-tab-staff')).toBeTruthy();
     expect(screen.queryByTestId('admin-tab-monthly')).toBeNull();
 
-    // Monthly Report must live inside Profile Metrics -> Monthly View only
+    // Profile Metrics shows "All Employees" option alongside individual employee selection,
+    // without Chronological Audit Timeline, Immutable Governance Audit Log, embedded Calendar, or embedded Monthly Report
     fireEvent.click(screen.getByTestId('admin-tab-metrics'));
     expect(
-      await screen.findByTestId('profile-metrics-monthly-report')
+      await screen.findByTestId('all-employees-metrics-banner')
     ).toBeTruthy();
     expect(
-      screen.getByText(/Monthly Working-Day Attendance Report/i)
+      screen.getByTestId('all-employees-metrics-breakdown')
     ).toBeTruthy();
+    expect(
+      screen.queryByText(/Chronological Audit Timeline/i)
+    ).toBeNull();
+    expect(
+      screen.queryByTestId('immutable-audit-log-panel')
+    ).toBeNull();
+    expect(
+      screen.queryByTestId('profile-metrics-monthly-report')
+    ).toBeNull();
+    expect(
+      screen.queryByTestId('attendance-calendar-panel')
+    ).toBeNull();
 
     // Compacted daily telemetry keeps App Opens (7) intact and Refresh Daily Summary works cleanly
     expect(screen.getAllByText('7').length).toBeGreaterThan(0);
@@ -719,9 +736,28 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       ).toBeTruthy();
     });
 
-    // Switching to Specific IST Date must hide the monthly report
-    fireEvent.click(screen.getByRole('button', { name: 'Specific IST Date' }));
-    expect(screen.queryByTestId('profile-metrics-monthly-report')).toBeNull();
+    // Switch Select Employee from All Employees to single employee & verify identity bar
+    const empSelect = screen.getByLabelText(/Select employee/i) as HTMLSelectElement;
+    expect(
+      within(empSelect).getByRole('option', { name: /All Employees/i })
+    ).toBeTruthy();
+    fireEvent.change(empSelect, { target: { value: EMPLOYEE_PROFILE.id } });
+    await waitFor(() => {
+      expect(screen.queryByTestId('all-employees-metrics-banner')).toBeNull();
+    });
+    expect(
+      screen.getAllByText(new RegExp(EMPLOYEE_PROFILE.hsg_id)).length
+    ).toBeGreaterThanOrEqual(2);
+    fireEvent.change(empSelect, { target: { value: '__ALL__' } });
+    expect(
+      await screen.findByTestId('all-employees-metrics-banner')
+    ).toBeTruthy();
+
+    // Dedicated Monthly Report tab sits right beside Profile Metrics
+    fireEvent.click(screen.getByTestId('admin-tab-report'));
+    expect(
+      await screen.findByText(/Monthly Working-Day Attendance Report/i)
+    ).toBeTruthy();
     fireEvent.click(screen.getByTestId('admin-tab-overview'));
 
     // Open Admin Settings modal (defaults to Section 1: Attendance & Schedule)
@@ -799,11 +835,13 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     ).toBeTruthy();
 
-    // Permanent Selfie Preservation — manual cleanup/digest/weekly trigger buttons stay removed
+    // Verification Selfie Preservation line & option and manual cleanup/digest/weekly buttons stay removed
     expect(
-      within(dialog).getByText(/Verification Selfie Preservation/i)
-    ).toBeTruthy();
-    expect(within(dialog).getByText(/Permanent · Never Expires/i)).toBeTruthy();
+      within(dialog).queryByText(/Verification Selfie Preservation/i)
+    ).toBeNull();
+    expect(
+      within(dialog).queryByText(/Permanent · Never Expires/i)
+    ).toBeNull();
     expect(
       within(dialog).queryByTestId('settings-cleanup-selfies-btn')
     ).toBeNull();
@@ -957,6 +995,19 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     await waitFor(() => {
       expect(dlSpy).toHaveBeenCalledWith('uid-staff-1/checkin.jpg');
       expect(checkinImg.getAttribute('src')).toBe('blob:admin-fallback-checkin');
+    });
+
+    // Selecting Check-In selfie opens the Full-Page Lightbox Viewer with Close button
+    fireEvent.click(screen.getByTestId('selfie-checkin-expand-trigger'));
+    const fullScreenModal = await screen.findByTestId('selfie-fullscreen-modal');
+    expect(
+      within(fullScreenModal).getByTestId('selfie-fullscreen-img').getAttribute('src')
+    ).toBe('blob:admin-fallback-checkin');
+    fireEvent.click(
+      within(fullScreenModal).getByTestId('selfie-fullscreen-close-btn')
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('selfie-fullscreen-modal')).toBeNull();
     });
   });
 
@@ -1835,8 +1886,8 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       )
     );
 
-    // Profile Metrics -> Monthly View -> Holiday Management Range + Seed Fixed Holidays
-    fireEvent.click(await screen.findByTestId('admin-tab-metrics'));
+    // Monthly Report Tab (beside Profile Metrics) -> Holiday Management Range + Seed Fixed Holidays
+    fireEvent.click(await screen.findByTestId('admin-tab-report'));
     fireEvent.click(await screen.findByRole('button', { name: /Manage Holidays/i }));
 
     const holidayForm = screen
@@ -2089,24 +2140,6 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
     vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
     vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([]);
-    const listAuditSpy = vi
-      .spyOn(dataClient, 'listAdminAuditLogs')
-      .mockResolvedValue([
-        {
-          id: 'aud-99',
-          actor_user_id: null,
-          actor_email: ADMIN_SESSION.email,
-          action_type: 'employee_approved',
-          target_table: 'employees',
-          target_id: EMPLOYEE_PROFILE.id,
-          target_label: EMPLOYEE_PROFILE.full_name,
-          summary: 'Approved R. Sai',
-          before_state: null,
-          after_state: null,
-          metadata: {},
-          created_at: '2026-12-13T09:00:00.000Z',
-        },
-      ]);
 
     render(
       React.createElement(
@@ -2128,16 +2161,32 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
           fromDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
         })
       );
-      expect(listAuditSpy).toHaveBeenCalledWith({ limit: 150 });
     });
 
     expect(screen.getByTestId('admin-mobile-bottom-nav')).toBeTruthy();
+    expect(screen.getByTestId('admin-mobile-tab-report')).toBeTruthy();
+    expect(screen.getByTestId('admin-mobile-tab-calendar')).toBeTruthy();
     expect(screen.getByTestId('admin-mobile-overview-bento')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('admin-mobile-tab-metrics'));
-    const auditPanel = await screen.findByTestId('immutable-audit-log-panel');
-    expect(auditPanel.textContent).toContain('Approved R. Sai');
-    expect(within(auditPanel).getByTestId('export-audit-csv-btn')).toBeTruthy();
+    expect(
+      await screen.findByTestId('all-employees-metrics-banner')
+    ).toBeTruthy();
+    expect(screen.queryByTestId('immutable-audit-log-panel')).toBeNull();
+    expect(screen.queryByText(/Chronological Audit Timeline/i)).toBeNull();
+    cleanup();
+
+    // Website Terms page must not reference Immutable Governance Audit Log
+    render(
+      React.createElement(LegalPage, {
+        doc: 'terms',
+        onNavigateHome: () => {},
+        onSwitchDoc: () => {},
+      })
+    );
+    expect(
+      screen.queryByText(/immutable governance audit/i)
+    ).toBeNull();
   });
 
   it('Pending Check-Out & Request DOC Flow: shows Pending Check-Out on Calendar, submits Request DOC, Admin Notification approves Full Day, Calendar flips green', async () => {
@@ -2918,14 +2967,11 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       });
     });
 
-    // Hot trace (1) + unique archived Firebase trace (1) = 2 merged timeline events
-    expect(
-      await screen.findByText(/Chronological Audit Timeline \(2\)/i)
-    ).toBeTruthy();
-    expect(
-      await screen.findByText(/Includes 1 from Firebase Archive/i)
-    ).toBeTruthy();
-    expect(screen.getByText('Firebase Archive')).toBeTruthy();
+    // Deduplicated Firebase archived trace (te-fb-only-1 gps_acquire) + hot trace (te-hot-1 app_open)
+    // must aggregate cleanly into GPS Fixes (1) and App Opens (1) without Chronological Audit Timeline UI
+    expect(screen.queryByText(/Chronological Audit Timeline/i)).toBeNull();
+    expect(screen.queryByTestId('immutable-audit-log-panel')).toBeNull();
+    expect(screen.getAllByText('1').length).toBeGreaterThanOrEqual(2);
   });
 
   it('requestStartupPushPermissions prompts browser notification permission at startup cleanly without crashing', async () => {

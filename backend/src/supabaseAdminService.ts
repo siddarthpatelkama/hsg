@@ -244,6 +244,11 @@ export interface SupabaseAdminClient {
     eventDate?: string;
     limit?: number;
   }) => Promise<ArchivedTelemetryDoc[]>;
+  listLeaveRequests?: (filters?: {
+    employeeId?: string;
+    status?: string;
+    limit?: number;
+  }) => Promise<Array<Record<string, unknown>>>;
   archiveToFirebase?: (input?: {
     retentionDays?: number;
     includeAuditLogs?: boolean;
@@ -1269,6 +1274,28 @@ export function createSupabaseAdminClient(
       return { isWorkingDay: false, reason: 'Saturday non-working day (Mon-Fri mode).' };
     }
     return { isWorkingDay: true };
+  };
+
+  const listLeaveRequests = async (filters?: {
+    employeeId?: string;
+    status?: string;
+    limit?: number;
+  }): Promise<Array<Record<string, unknown>>> => {
+    const capped = Math.min(500, Math.max(1, Math.round(filters?.limit ?? 150)));
+    const params: string[] = [
+      'select=*',
+      'order=created_at.desc',
+      `limit=${capped}`,
+    ];
+    if (filters?.employeeId) {
+      params.push(`employee_id=eq.${encodeURIComponent(filters.employeeId)}`);
+    }
+    if (filters?.status) {
+      params.push(`status=eq.${encodeURIComponent(filters.status)}`);
+    }
+    return restGet<Array<Record<string, unknown>>>(
+      `leave_requests?${params.join('&')}`
+    );
   };
 
   const dispatchPushReminder = async (input: {
@@ -2306,6 +2333,7 @@ export function createSupabaseAdminClient(
     getFirebaseStatus: firebaseClient.getStatus,
     checkLiveFirebaseStatus: firebaseClient.checkLiveStatus,
     listArchivedTelemetry: firebaseClient.queryArchivedTelemetryFromFirestore,
+    listLeaveRequests,
     archiveToFirebase,
     dispatchPushReminder,
     dispatchCheckoutProximityAlert,

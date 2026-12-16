@@ -220,17 +220,16 @@ export const LegalPage: React.FC<LegalPageProps> = ({
 
               <section className="space-y-2 text-sm leading-relaxed text-slate-700">
                 <h3 className="text-base font-bold text-[#0B2545]">
-                  3. Retention Separation, Governance Audit &amp; Working Rules
+                  3. Retention Separation &amp; Working Rules
                 </h3>
                 <p>
                   Server-derived Indian Standard Time (IST) timestamps,
                   Full-Day/Half-Day selections, and geofence status records are
                   governed by State HQ policies strictly for employment and
-                  volunteer duty verification. Administrative actions are logged
-                  in an immutable governance audit trail, while verification
-                  selfie files are preserved securely under short-lived signed
-                  URLs and detailed telemetry traces older than the active window
-                  transfer safely to Firebase Firestore.
+                  volunteer duty verification. Verification selfie files are
+                  preserved securely under short-lived signed URLs, and detailed
+                  telemetry traces older than the active window transfer safely
+                  to Firebase Firestore.
                 </p>
               </section>
 

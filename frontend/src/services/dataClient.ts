@@ -1830,11 +1830,12 @@ export const dataClient = {
     limit?: number;
   }): Promise<LeaveRequest[]> {
     const client = requireSupabase();
+    const cappedLimit = Math.min(500, Math.max(1, filters?.limit ?? 150));
     let query = client
       .from('leave_requests')
       .select('*')
       .order('created_at', { ascending: false })
-      .limit(Math.min(500, Math.max(1, filters?.limit ?? 150)));
+      .limit(cappedLimit);
     if (filters?.employeeId) {
       query = query.eq('employee_id', filters.employeeId);
     }
@@ -1842,18 +1843,70 @@ export const dataClient = {
       query = query.eq('status', filters.status);
     }
     const { data, error } = await query;
-    if (error) {
-      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
-      if (
-        error.code === '42P01' ||
-        error.code === 'PGRST205' ||
-        /leave_requests/i.test(msg)
-      ) {
-        return [];
-      }
-      throw toError(error, 'Failed to load leave requests.');
+    if (!error) {
+      return (data ?? []) as LeaveRequest[];
     }
-    return (data ?? []) as LeaveRequest[];
+
+    const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+    if (
+      error.code === '42P01' ||
+      error.code === 'PGRST205' ||
+      /relation .*leave_requests.* does not exist/i.test(msg) ||
+      /could not find the table .*leave_requests/i.test(msg)
+    ) {
+      return [];
+    }
+
+    // Fallback 1: SECURITY DEFINER RPC (handles setups where authenticated SELECT table grant was missed)
+    try {
+      const { data: rpcData, error: rpcError } = await client.rpc(
+        'list_leave_requests',
+        {
+          p_employee_id: filters?.employeeId ?? null,
+          p_status: filters?.status ?? null,
+          p_limit: cappedLimit,
+        }
+      );
+      if (!rpcError && Array.isArray(rpcData)) {
+        return rpcData as LeaveRequest[];
+      }
+    } catch {
+      // Continue to backend service_role fallback for admins
+    }
+
+    // Fallback 2: Authenticated Admin Backend endpoint (service_role)
+    const backendUrl = getBackendUrl();
+    if (!filters?.employeeId && backendUrl) {
+      try {
+        const { data: sessionData } = await client.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        if (accessToken) {
+          const qs = new URLSearchParams();
+          qs.set('limit', String(cappedLimit));
+          if (filters?.status) qs.set('status', filters.status);
+          const resp = await fetch(
+            `${backendUrl}/api/admin/leave-requests?${qs.toString()}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+              },
+            }
+          );
+          if (resp.ok) {
+            const payload = (await resp.json()) as {
+              rows?: LeaveRequest[];
+            };
+            if (Array.isArray(payload.rows)) {
+              return payload.rows;
+            }
+          }
+        }
+      } catch {
+        // Fall through to explicit actionable error below
+      }
+    }
+
+    throw toError(error, 'Failed to load leave requests.');
   },
 
   async submitLeaveRequest(input: {

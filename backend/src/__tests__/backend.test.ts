@@ -2777,4 +2777,75 @@ describe('Firebase timed push reminders, working-day/leave filters, checkout pro
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it('GET /api/admin/leave-requests requires Admin JWT and returns service-role leave rows cleanly', async () => {
+    const baseClient = createSupabaseAdminClient({
+      supabaseUrl: 'https://demo.supabase.co',
+      supabaseServiceRoleKey: 'service-role',
+      fetchImpl: (async (url: string | URL) => {
+        if (String(url).includes('/rest/v1/leave_requests')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'lr-srv-1',
+                employee_id: 'emp-1',
+                leave_type: 'sick',
+                start_date: '2026-12-18',
+                end_date: '2026-12-29',
+                reason: 'Medical checkup',
+                status: 'pending',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const httpServer = createAppServer({
+      supabaseAdminClient: {
+        ...baseClient,
+        verifyAdminJwt: async (authHeader?: string) => {
+          if (authHeader === 'Bearer admin-leave-jwt') {
+            return {
+              ok: true,
+              userId: 'adm-1',
+              email: 'admin@hsg.in',
+            };
+          }
+          return {
+            ok: false,
+            statusCode: 403,
+            error: 'Admin required',
+          };
+        },
+      },
+    });
+
+    await new Promise<void>((resolve) =>
+      httpServer.listen(0, '127.0.0.1', () => resolve())
+    );
+    const addr = httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const deniedRes = await fetch(`${base}/api/admin/leave-requests`);
+      expect(deniedRes.status).toBe(403);
+
+      const okRes = await fetch(`${base}/api/admin/leave-requests`, {
+        headers: { Authorization: 'Bearer admin-leave-jwt' },
+      });
+      expect(okRes.status).toBe(200);
+      const body = (await okRes.json()) as {
+        rows: Array<{ id: string; status: string }>;
+      };
+      expect(body.rows).toHaveLength(1);
+      expect(body.rows[0].id).toBe('lr-srv-1');
+      expect(body.rows[0].status).toBe('pending');
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });

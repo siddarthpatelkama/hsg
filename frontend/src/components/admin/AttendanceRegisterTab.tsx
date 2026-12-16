@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Maximize2,
   Printer,
   RefreshCw,
   Search,
@@ -70,6 +71,18 @@ interface SelfieModalState {
   checkoutError: string | null;
   loading: boolean;
   error: string | null;
+}
+
+interface ExpandedSelfieState {
+  label: 'Check-In Selfie' | 'Check-Out Selfie';
+  url: string;
+  employeeName: string;
+  schoolName: string;
+  attendanceDate: string;
+  timestampIst: string;
+  geofenceStatus: GeofenceStatus | null;
+  distanceM: number | null;
+  accuracy: number | null;
 }
 
 function revokeIfBlobUrl(url: string | null | undefined) {
@@ -220,7 +233,11 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const [expandedSelfie, setExpandedSelfie] =
+    useState<ExpandedSelfieState | null>(null);
+
   const closeSelfieModal = () => {
+    setExpandedSelfie(null);
     setSelfieModal((prev) => {
       if (prev) {
         revokeIfBlobUrl(prev.checkinUrl);
@@ -924,17 +941,65 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       </StatusBadge>
                     </div>
                     {selfieModal.checkinUrl ? (
-                      <img
-                        src={selfieModal.checkinUrl}
-                        alt="Check-in live selfie"
-                        onError={() =>
-                          void handleSelfieImgFallback(
-                            'checkin',
-                            selfieModal.record.checkin_photo_path
-                          )
-                        }
-                        className="aspect-[4/3] w-full rounded-lg border border-slate-200 bg-slate-900 object-contain"
-                      />
+                      <div className="group relative">
+                        <button
+                          type="button"
+                          data-testid="selfie-checkin-expand-trigger"
+                          onClick={() =>
+                            setExpandedSelfie({
+                              label: 'Check-In Selfie',
+                              url: selfieModal.checkinUrl!,
+                              employeeName: selfieModal.employeeName,
+                              schoolName: selfieModal.schoolName,
+                              attendanceDate: selfieModal.record.attendance_date,
+                              timestampIst:
+                                formatIstDateTime(selfieModal.record.checkin_at) ||
+                                '—',
+                              geofenceStatus:
+                                selfieModal.record.checkin_geofence_status,
+                              distanceM: selfieModal.record.checkin_distance_m,
+                              accuracy: selfieModal.record.checkin_accuracy,
+                            })
+                          }
+                          aria-label="Open Check-In selfie full page"
+                          className="block w-full cursor-zoom-in overflow-hidden rounded-lg border border-slate-200 bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
+                        >
+                          <img
+                            src={selfieModal.checkinUrl}
+                            alt="Check-in live selfie"
+                            onError={() =>
+                              void handleSelfieImgFallback(
+                                'checkin',
+                                selfieModal.record.checkin_photo_path
+                              )
+                            }
+                            className="aspect-[4/3] w-full object-contain transition duration-200 group-hover:scale-[1.02]"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSelfie({
+                              label: 'Check-In Selfie',
+                              url: selfieModal.checkinUrl!,
+                              employeeName: selfieModal.employeeName,
+                              schoolName: selfieModal.schoolName,
+                              attendanceDate: selfieModal.record.attendance_date,
+                              timestampIst:
+                                formatIstDateTime(selfieModal.record.checkin_at) ||
+                                '—',
+                              geofenceStatus:
+                                selfieModal.record.checkin_geofence_status,
+                              distanceM: selfieModal.record.checkin_distance_m,
+                              accuracy: selfieModal.record.checkin_accuracy,
+                            })
+                          }
+                          className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#0B2545]/20 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0B2545] transition hover:bg-slate-100"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                          View Full Page
+                        </button>
+                      </div>
                     ) : selfieModal.checkinError ? (
                       <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-center text-xs text-red-700">
                         <span>{selfieModal.checkinError}</span>
@@ -984,17 +1049,65 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                       </StatusBadge>
                     </div>
                     {selfieModal.checkoutUrl ? (
-                      <img
-                        src={selfieModal.checkoutUrl}
-                        alt="Check-out live selfie"
-                        onError={() =>
-                          void handleSelfieImgFallback(
-                            'checkout',
-                            selfieModal.record.checkout_photo_path
-                          )
-                        }
-                        className="aspect-[4/3] w-full rounded-lg border border-slate-200 bg-slate-900 object-contain"
-                      />
+                      <div className="group relative">
+                        <button
+                          type="button"
+                          data-testid="selfie-checkout-expand-trigger"
+                          onClick={() =>
+                            setExpandedSelfie({
+                              label: 'Check-Out Selfie',
+                              url: selfieModal.checkoutUrl!,
+                              employeeName: selfieModal.employeeName,
+                              schoolName: selfieModal.schoolName,
+                              attendanceDate: selfieModal.record.attendance_date,
+                              timestampIst:
+                                formatIstDateTime(selfieModal.record.checkout_at) ||
+                                '—',
+                              geofenceStatus:
+                                selfieModal.record.checkout_geofence_status,
+                              distanceM: selfieModal.record.checkout_distance_m,
+                              accuracy: selfieModal.record.checkout_accuracy,
+                            })
+                          }
+                          aria-label="Open Check-Out selfie full page"
+                          className="block w-full cursor-zoom-in overflow-hidden rounded-lg border border-slate-200 bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B2545]"
+                        >
+                          <img
+                            src={selfieModal.checkoutUrl}
+                            alt="Check-out live selfie"
+                            onError={() =>
+                              void handleSelfieImgFallback(
+                                'checkout',
+                                selfieModal.record.checkout_photo_path
+                              )
+                            }
+                            className="aspect-[4/3] w-full object-contain transition duration-200 group-hover:scale-[1.02]"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSelfie({
+                              label: 'Check-Out Selfie',
+                              url: selfieModal.checkoutUrl!,
+                              employeeName: selfieModal.employeeName,
+                              schoolName: selfieModal.schoolName,
+                              attendanceDate: selfieModal.record.attendance_date,
+                              timestampIst:
+                                formatIstDateTime(selfieModal.record.checkout_at) ||
+                                '—',
+                              geofenceStatus:
+                                selfieModal.record.checkout_geofence_status,
+                              distanceM: selfieModal.record.checkout_distance_m,
+                              accuracy: selfieModal.record.checkout_accuracy,
+                            })
+                          }
+                          className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#0B2545]/20 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0B2545] transition hover:bg-slate-100"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                          View Full Page
+                        </button>
+                      </div>
                     ) : selfieModal.checkoutError ? (
                       <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-center text-xs text-red-700">
                         <span>{selfieModal.checkoutError}</span>
@@ -1035,6 +1148,65 @@ export const AttendanceRegisterTab: React.FC<AttendanceRegisterTabProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {expandedSelfie && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-Page Selfie Viewer"
+          data-testid="selfie-fullscreen-modal"
+          className="no-print fixed inset-0 z-[70] flex flex-col bg-slate-950/95 text-white backdrop-blur-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-slate-950/80 px-4 py-3 sm:px-6">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-white">
+                  {expandedSelfie.label}
+                </span>
+                <StatusBadge
+                  variant={geofenceBadgeVariant(expandedSelfie.geofenceStatus)}
+                >
+                  {expandedSelfie.geofenceStatus ?? 'none'}
+                </StatusBadge>
+              </div>
+              <p className="truncate text-sm font-bold text-white">
+                {expandedSelfie.employeeName} · {expandedSelfie.schoolName}
+              </p>
+              <p className="text-[11px] text-slate-300 tabular-nums">
+                {expandedSelfie.attendanceDate} · IST {expandedSelfie.timestampIst}{' '}
+                · Distance:{' '}
+                {expandedSelfie.distanceM !== null
+                  ? `${Math.round(expandedSelfie.distanceM)} m`
+                  : '—'}{' '}
+                (±{expandedSelfie.accuracy ?? '—'} m)
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="selfie-fullscreen-close-btn"
+              onClick={() => setExpandedSelfie(null)}
+              aria-label="Close full-page selfie viewer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-red-400/50 bg-red-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg transition hover:bg-red-500 focus:outline-none focus:ring-2 focus:ring-red-400"
+            >
+              <X className="h-4 w-4" />
+              Close
+            </button>
+          </div>
+
+          <div
+            onClick={() => setExpandedSelfie(null)}
+            className="flex min-h-0 flex-1 cursor-pointer items-center justify-center p-3 sm:p-8"
+          >
+            <img
+              src={expandedSelfie.url}
+              alt={`${expandedSelfie.label} full page`}
+              data-testid="selfie-fullscreen-img"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-full max-w-full cursor-default rounded-2xl border border-white/15 bg-black object-contain shadow-2xl"
+            />
           </div>
         </div>
       )}
