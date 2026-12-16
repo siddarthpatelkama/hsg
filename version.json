@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.2.4",
+  "versionCode": 8,
+  "versionName": "1.2.5",
   "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
-  "notes": "Single-step cumulative update: bold red mobile Calendar close buttons, mobile grid polish, Node 24 CI actions, and CI-safe Firebase unit test isolation.",
+  "notes": "Single-step cumulative update: bold red mobile Calendar close buttons, mobile grid polish, Node 24 CI & Capacitor CLI release build fix, and background >200m checkout guard.",
   "forceUpdate": false
 }
