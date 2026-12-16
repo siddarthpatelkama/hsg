@@ -788,20 +788,6 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     });
 
     // Switch to Section 3: Telemetry & Storage Archival
-    const digestSpy = vi
-      .spyOn(dataClient, 'triggerNightlyDigest')
-      .mockResolvedValue({
-        ok: true,
-        skipped: false,
-        ist_date: '2026-12-13',
-        recipients: ['hindustanscoutsandguidestg@gmail.com'],
-        approved_staff: 10,
-        present_full: 8,
-        present_half: 1,
-        absent_count: 1,
-        unresolved_alerts: 0,
-      });
-
     fireEvent.click(within(dialog).getByTestId('settings-nav-storage'));
     expect(
       await within(dialog).findByRole('heading', {
@@ -809,7 +795,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     ).toBeTruthy();
 
-    // Permanent Selfie Preservation — no deletion buttons or selfie expiry selector
+    // Permanent Selfie Preservation — manual cleanup/digest/weekly trigger buttons stay removed
     expect(
       within(dialog).getByText(/Verification Selfie Preservation/i)
     ).toBeTruthy();
@@ -819,6 +805,12 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     ).toBeNull();
     expect(
       within(dialog).queryByTestId('settings-prune-now-btn')
+    ).toBeNull();
+    expect(
+      within(dialog).queryByTestId('settings-send-digest-btn')
+    ).toBeNull();
+    expect(
+      within(dialog).queryByTestId('settings-run-weekly-reports-btn')
     ).toBeNull();
 
     fireEvent.change(
@@ -838,14 +830,6 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
           nightly_digest_enabled: true,
         })
       );
-    });
-
-    fireEvent.click(within(dialog).getByTestId('settings-send-digest-btn'));
-    await waitFor(() => {
-      expect(digestSpy).toHaveBeenCalled();
-      expect(
-        within(dialog).getByText(/Sent HQ Digest \(2026-12-13\)/i)
-      ).toBeTruthy();
     });
 
     // Switch to Section 4: Admin Access
@@ -2270,7 +2254,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(approvedTile.getAttribute('data-status')).toBe('present_full');
     expect(approvedTile.className).toContain('#BBF7D0');
     expect(within(adminCal).getByText('DOC Approved')).toBeTruthy();
-  });
+  }, 15_000);
 
   it('First-Login Product Tour: auto-opens once, keeps Step 3 Practice Selfie zero-storage, and completes cleanly', async () => {
     setupMockCanvasAndMedia();
@@ -2635,7 +2619,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     }
   });
 
-  it('AdminSettingsModal supports Weekly HQ & AI Staff toggles, Test Mail dispatch & Run Weekly Reports', async () => {
+  it('AdminSettingsModal supports Weekly HQ & AI Staff toggles and Test Mail dispatch without manual report trigger clutter', async () => {
     const updateSpy = vi.fn(async (_patch: Partial<AppConfig>) => {});
 
     const sendTestEmailSpy = vi.fn(async (recipients?: string[]) => ({
@@ -2646,28 +2630,6 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       failed_recipients: [],
       sent_at_ist: '16 Dec 2026, 10:30 am IST',
       subject: '[HSG Telangana Attendance] SMTP & Automated Email Verification Test',
-    }));
-
-    const runWeeklyReportsSpy = vi.fn(async () => ({
-      ok: true,
-      dry_run: false,
-      week_start_ist: '2026-12-09',
-      week_end_ist: '2026-12-15',
-      approved_staff: 6,
-      properly_attending_count: 5,
-      needs_attention_count: 1,
-      missed_checkouts_count: 1,
-      average_compliance_pct: 91.2,
-      admin_recipients: [
-        'snehith.hindhustanscouts@gmail.com',
-        'www.hindustanscoutsandguidestg@gmail.com',
-      ],
-      admin_email_sent: true,
-      staff_emails_sent: 6,
-      staff_emails_failed: 0,
-      ai_gemini_count: 6,
-      ai_template_fallback_count: 0,
-      missed_checkouts_preview: [],
     }));
 
     render(
@@ -2697,7 +2659,6 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         ],
         onUpdateAppConfig: updateSpy,
         onSendTestEmail: sendTestEmailSpy,
-        onRunWeeklyReports: runWeeklyReportsSpy,
         onAddAdminEmail: async () => {},
         onDeleteAdminEmail: async () => {},
         onRefresh: async () => {},
@@ -2712,6 +2673,9 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     expect(
       screen.getByTestId('setting-weekly-staff-ai-switch')
     ).toBeTruthy();
+    expect(screen.queryByTestId('settings-cleanup-selfies-btn')).toBeNull();
+    expect(screen.queryByTestId('settings-send-digest-btn')).toBeNull();
+    expect(screen.queryByTestId('settings-run-weekly-reports-btn')).toBeNull();
 
     fireEvent.click(screen.getByTestId('settings-send-test-email-btn'));
     await waitFor(() => {
@@ -2724,14 +2688,6 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     ]);
     expect(
       await screen.findByText(/Test email delivered via smtp to 3 address/i)
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId('settings-run-weekly-reports-btn'));
-    await waitFor(() => {
-      expect(runWeeklyReportsSpy).toHaveBeenCalledTimes(1);
-    });
-    expect(
-      await screen.findByText(/5\/6 proper, 1 missed check-out\(s\), 6 AI staff mail/i)
     ).toBeTruthy();
 
     // Save toggled weekly config

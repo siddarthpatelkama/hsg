@@ -1,7 +1,7 @@
 {
   "name": "hsg-telangana-attendance",
   "private": true,
-  "version": "1.2.1",
+  "version": "1.2.2",
   "type": "module",
   "scripts": {
     "dev": "vite",

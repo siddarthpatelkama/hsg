@@ -159,4 +159,4 @@ To prevent Render Free Tier from sleeping and guarantee exact IST email dispatch
 2. Open **Settings → Telemetry & Storage**.
 3. Under **SMTP Email Verification Recipients**, verify `snehith.hindhustanscouts@gmail.com, www.hindustanscoutsandguidestg@gmail.com, siddarthpatelkama9@gmail.com` is filled in and click **Send Test Mail**.
 4. Confirm you receive `[HSG Telangana Attendance] SMTP & Automated Email Verification Test` in all 3 inboxes!
-5. Click **Run Weekly AI Reports** to test both the HQ Admin Missed-Check-Out Digest and Individual Staff AI Motivational emails live against your Supabase records.
+5. Weekly HQ Admin summaries and Individual Staff AI Performance emails run automatically every **Monday `08:00 IST`** (via `cron-job.org` `/api/jobs/weekly-reports?async=true` and Render scheduler).

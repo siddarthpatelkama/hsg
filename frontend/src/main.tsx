@@ -12,8 +12,20 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       .then((regs) => Promise.all(regs.map((r) => r.unregister())))
       .catch(() => {});
   } else if (import.meta.env.PROD) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
     window.addEventListener('load', () => {
-      void navigator.serviceWorker.register('/sw.js').catch(() => {});
+      void navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          void reg.update().catch(() => {});
+        })
+        .catch(() => {});
     });
   }
 }

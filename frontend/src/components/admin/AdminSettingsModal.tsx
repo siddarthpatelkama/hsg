@@ -3,7 +3,6 @@ import {
   Clock,
   Database,
   Loader2,
-  Mail,
   MailPlus,
   MapPin,
   RefreshCw,
@@ -17,10 +16,8 @@ import type {
   AppConfig,
   FirebaseArchiveResult,
   FirebaseStatus,
-  NightlyDigestResult,
   OnboardingMode,
   TestEmailResult,
-  WeeklyReportsRunResult,
   WorkingDaysMode,
 } from '../../types/domain';
 import { formatIstDateTime } from '../../services/monthlyReport';
@@ -54,9 +51,7 @@ export interface AdminSettingsModalProps {
       >
     >
   ) => Promise<void>;
-  onSendNightlyDigest?: () => Promise<NightlyDigestResult | void>;
   onSendTestEmail?: (recipients?: string[]) => Promise<TestEmailResult | void>;
-  onRunWeeklyReports?: () => Promise<WeeklyReportsRunResult | void>;
   firebaseStatus?: FirebaseStatus | null;
   onArchiveToFirebase?: () => Promise<FirebaseArchiveResult | void>;
   onAddAdminEmail: (email: string) => Promise<void>;
@@ -72,9 +67,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   appConfig,
   adminEmails,
   onUpdateAppConfig,
-  onSendNightlyDigest,
   onSendTestEmail,
-  onRunWeeklyReports,
   firebaseStatus = null,
   onArchiveToFirebase,
   onAddAdminEmail,
@@ -125,9 +118,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [testRecipientsInput, setTestRecipientsInput] = useState(
     'snehith.hindhustanscouts@gmail.com, www.hindustanscoutsandguidestg@gmail.com, siddarthpatelkama9@gmail.com'
   );
-  const [sendingDigest, setSendingDigest] = useState(false);
   const [sendingTestMail, setSendingTestMail] = useState(false);
-  const [runningWeeklyReports, setRunningWeeklyReports] = useState(false);
   const [archivingFirebase, setArchivingFirebase] = useState(false);
 
   // Section 4: Admin Access
@@ -281,32 +272,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     }
   };
 
-  const handleSendDigestNow = async () => {
-    if (!onSendNightlyDigest || sendingDigest) return;
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setSendingDigest(true);
-    try {
-      const res = await onSendNightlyDigest();
-      if (res && typeof res === 'object' && 'ist_date' in res) {
-        const presentTotal = res.present_full + res.present_half;
-        setSuccessMsg(
-          !res.skipped
-            ? `Sent HQ Digest (${res.ist_date}) to ${res.recipients.length} admin(s): ${presentTotal}/${res.approved_staff} present.`
-            : `Digest skipped or SMTP not configured (${res.reason ?? 'disabled'}).`
-        );
-      } else {
-        setSuccessMsg('Nightly HQ email digest dispatched.');
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to send nightly HQ digest.'
-      );
-    } finally {
-      setSendingDigest(false);
-    }
-  };
-
   const handleSendTestEmailNow = async () => {
     if (!onSendTestEmail || sendingTestMail) return;
     setErrorMsg(null);
@@ -347,38 +312,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     }
   };
 
-  const handleRunWeeklyReportsNow = async () => {
-    if (!onRunWeeklyReports || runningWeeklyReports) return;
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setRunningWeeklyReports(true);
-    try {
-      const res = await onRunWeeklyReports();
-      if (res && typeof res === 'object' && 'week_end_ist' in res) {
-        if (res.skipped) {
-          setSuccessMsg(
-            res.reason ??
-              'Weekly HQ & AI staff reports skipped (SMTP credentials not configured yet).'
-          );
-        } else {
-          setSuccessMsg(
-            `Weekly report (${res.week_start_ist} to ${res.week_end_ist}): ${res.properly_attending_count}/${res.approved_staff} proper, ${res.missed_checkouts_count} missed check-out(s), ${res.staff_emails_sent} AI staff mail(s) sent.`
-          );
-        }
-      } else {
-        setSuccessMsg('Weekly HQ & AI staff reports dispatched.');
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Failed to run weekly HQ & AI staff reports.'
-      );
-    } finally {
-      setRunningWeeklyReports(false);
-    }
-  };
-
   const handleArchiveFirebaseNow = async () => {
     if (!onArchiveToFirebase || archivingFirebase) return;
     setErrorMsg(null);
@@ -394,7 +327,9 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
           );
         } else {
           setSuccessMsg(
-            `Transferred ${res.archived.telemetry_events} detailed trace(s) to Firebase Firestore; daily & monthly summaries remain safely stored in Supabase.`
+            res.archived.telemetry_events > 0
+              ? `Transferred ${res.archived.telemetry_events} detailed trace(s) to Firebase Firestore; daily & monthly summaries remain safely stored in Supabase.`
+              : `Firebase Firestore is connected. All current traces remain in hot Supabase storage (only detailed traces older than ${res.cutoff_date} transfer automatically). Summaries stay in Supabase.`
           );
         }
       }
@@ -1166,43 +1101,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {onSendNightlyDigest && (
-                      <button
-                        type="button"
-                        data-testid="settings-send-digest-btn"
-                        onClick={() => void handleSendDigestNow()}
-                        disabled={sendingDigest || savingConfig}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
-                      >
-                        <Mail
-                          className={`h-3.5 w-3.5 ${sendingDigest ? 'animate-pulse' : ''}`}
-                        />
-                        {sendingDigest
-                          ? 'Sending...'
-                          : 'Send Test Digest Now'}
-                      </button>
-                    )}
-
-                    {onRunWeeklyReports && (
-                      <button
-                        type="button"
-                        data-testid="settings-run-weekly-reports-btn"
-                        onClick={() => void handleRunWeeklyReportsNow()}
-                        disabled={runningWeeklyReports || savingConfig}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
-                      >
-                        <MailPlus
-                          className={`h-3.5 w-3.5 ${runningWeeklyReports ? 'animate-pulse' : ''}`}
-                        />
-                        {runningWeeklyReports
-                          ? 'Generating...'
-                          : 'Run Weekly AI Reports'}
-                      </button>
-                    )}
-                  </div>
-
+                <div className="flex justify-end">
                   <button
                     type="submit"
                     disabled={savingConfig}

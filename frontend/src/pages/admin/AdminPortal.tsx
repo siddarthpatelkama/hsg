@@ -27,12 +27,10 @@ import type {
   Holiday,
   LeaveRequest,
   MonthlyEmployeeSummary,
-  NightlyDigestResult,
   School,
   TelemetryEvent,
   TelemetryRollupResult,
   TestEmailResult,
-  WeeklyReportsRunResult,
   WorkingDayOverride,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
@@ -495,18 +493,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return res;
   };
 
-  const handleSendNightlyDigest = async (): Promise<NightlyDigestResult> => {
-    const res = await dataClient.triggerNightlyDigest({ force: true });
-    showToast({
-      variant: !res.skipped ? 'success' : 'info',
-      title: !res.skipped ? 'HQ Digest Dispatched' : 'HQ Digest Notice',
-      description: !res.skipped
-        ? `Sent ${res.ist_date} digest to ${res.recipients.length} admin(s).`
-        : res.reason ?? 'Digest not dispatched.',
-    });
-    return res;
-  };
-
   const handleSendTestEmail = async (
     recipients?: string[]
   ): Promise<TestEmailResult> => {
@@ -521,20 +507,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       description: res.skipped
         ? res.reason ?? 'Configure SMTP env vars on Render.'
         : `Delivered ${res.sent_count}/${res.recipients.length} test email(s) via ${res.channel}.`,
-    });
-    return res;
-  };
-
-  const handleRunWeeklyReports = async (): Promise<WeeklyReportsRunResult> => {
-    const res = await dataClient.triggerWeeklyReports({ force: true });
-    showToast({
-      variant: res.skipped ? 'info' : 'success',
-      title: res.skipped
-        ? 'Weekly Report Notice'
-        : 'Weekly HQ & AI Staff Mails Sent',
-      description: res.skipped
-        ? res.reason ?? 'SMTP not configured on Render.'
-        : `Admin summary sent (${res.missed_checkouts_count} missed check-outs); ${res.staff_emails_sent} AI staff motivation mail(s) delivered.`,
     });
     return res;
   };
@@ -841,9 +813,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         appConfig={appConfig}
         adminEmails={adminEmails}
         onUpdateAppConfig={handleUpdateAppConfig}
-        onSendNightlyDigest={handleSendNightlyDigest}
         onSendTestEmail={handleSendTestEmail}
-        onRunWeeklyReports={handleRunWeeklyReports}
         firebaseStatus={firebaseStatus}
         onArchiveToFirebase={handleArchiveToFirebase}
         onAddAdminEmail={handleAddAdminEmail}
