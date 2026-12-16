@@ -1,5 +1,9 @@
 import { Capacitor } from '@capacitor/core';
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import type {
+  FirebasePerformance,
+  PerformanceTrace,
+} from 'firebase/performance';
 import { dataClient } from './dataClient';
 
 export interface FirebaseWebEnvConfig {
@@ -104,6 +108,11 @@ export async function getDevicePushStatus(): Promise<DevicePushStatus> {
 
 let cachedApp: FirebaseApp | null = null;
 let analyticsInitialized = false;
+let performanceInitialized = false;
+let cachedPerformance: FirebasePerformance | null = null;
+let cachedTraceFactory:
+  | ((perf: FirebasePerformance, name: string) => PerformanceTrace)
+  | null = null;
 let androidListenersBound = false;
 let webMessageListenerBound = false;
 let lastNativeFcmToken: string | null = null;
@@ -174,9 +183,47 @@ export async function initFirebaseWebApp(): Promise<FirebaseApp | null> {
       }
     }
 
+    if (!performanceInitialized && typeof PerformanceObserver !== 'undefined') {
+      performanceInitialized = true;
+      try {
+        const perfMod = await import('firebase/performance');
+        cachedPerformance = perfMod.getPerformance(cachedApp);
+        cachedTraceFactory = perfMod.trace;
+      } catch {
+        // Ignore Performance Monitoring failures in restricted WebViews or jsdom
+      }
+    }
+
     return cachedApp;
   } catch {
     return null;
+  }
+}
+
+export function isFirebasePerformanceActive(): boolean {
+  return Boolean(cachedPerformance);
+}
+
+export function startFirebasePerfTrace(traceName: string): {
+  stop: () => void;
+} {
+  if (!cachedPerformance || !cachedTraceFactory) {
+    return { stop: () => {} };
+  }
+  try {
+    const perfTrace = cachedTraceFactory(cachedPerformance, traceName);
+    perfTrace.start();
+    return {
+      stop: () => {
+        try {
+          perfTrace.stop();
+        } catch {
+          // Non-fatal
+        }
+      },
+    };
+  } catch {
+    return { stop: () => {} };
   }
 }
 

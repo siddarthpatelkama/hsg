@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -113,6 +113,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [calendarEmployeeId, setCalendarEmployeeId] = useState<string>('');
   const [calendarInspectMode, setCalendarInspectMode] =
     useState<CalendarInspectMode>('single');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
@@ -167,6 +175,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         dataClient.getBackendFirebaseStatus().catch(() => null),
       ]);
 
+      if (!mountedRef.current) return;
       setEmployees(empList);
       setSchools(schList);
       setRecords(recList);
@@ -189,16 +198,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       setFirebaseStatus(fbStatus);
       void dataClient
         .getPushCoverageSummary()
-        .then((stats) => setPushCoverage(stats))
-        .catch(() => setPushCoverage(null));
+        .then((stats) => {
+          if (mountedRef.current && typeof window !== 'undefined') {
+            setPushCoverage(stats);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && typeof window !== 'undefined') {
+            setPushCoverage(null);
+          }
+        });
     } catch (err) {
-      setLoadError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to load State HQ Admin Portal data.'
-      );
+      if (mountedRef.current && typeof window !== 'undefined') {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to load State HQ Admin Portal data.'
+        );
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && typeof window !== 'undefined') {
+        setLoading(false);
+      }
     }
   }, []);
 

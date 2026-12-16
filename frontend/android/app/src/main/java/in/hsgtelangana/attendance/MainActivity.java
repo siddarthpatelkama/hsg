@@ -46,8 +46,15 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(true);
         }
 
-        // Pad the root view using hardware-reported systemBars + displayCutout + IME
-        // so the top header always begins cleanly below any punch-hole, notch, or pill camera.
+        // Use single-pass IME padding on Android 11+ (adjustNothing + ime inset) and
+        // let adjustResize handle legacy API < 30 without double-shrinking WebView.
+        final boolean handleImeViaInsets = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        if (handleImeViaInsets) {
+            getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        }
+
+        // Pad the root view using hardware-reported systemBars + displayCutout (+ IME once)
+        // so the top header clears notches/cutouts cleanly without leaving a white band above keyboard.
         View rootView = findViewById(android.R.id.content);
         if (rootView != null) {
             rootView.setBackgroundColor(Color.WHITE);
@@ -56,15 +63,29 @@ public class MainActivity extends BridgeActivity {
                     WindowInsetsCompat.Type.systemBars()
                         | WindowInsetsCompat.Type.displayCutout()
                 );
-                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-                int bottomPadding = Math.max(safeBars.bottom, ime.bottom);
+                Insets ime = handleImeViaInsets
+                    ? windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+                    : Insets.NONE;
+                boolean imeVisible = handleImeViaInsets
+                    && windowInsets.isVisible(WindowInsetsCompat.Type.ime());
+                int bottomPadding = imeVisible
+                    ? Math.max(safeBars.bottom, ime.bottom)
+                    : safeBars.bottom;
                 view.setPadding(
                     safeBars.left,
                     safeBars.top,
                     safeBars.right,
                     bottomPadding
                 );
-                return WindowInsetsCompat.CONSUMED;
+                return new WindowInsetsCompat.Builder(windowInsets)
+                    .setInsets(
+                        WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout(),
+                        Insets.NONE
+                    )
+                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                    .setVisible(WindowInsetsCompat.Type.ime(), false)
+                    .build();
             });
             ViewCompat.requestApplyInsets(rootView);
         }

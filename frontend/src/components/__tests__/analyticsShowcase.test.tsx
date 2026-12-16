@@ -363,6 +363,22 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
           inside_punches: 57,
           compliance_pct: 98.3,
         },
+        {
+          district: 'Hyderabad',
+          campuses: 4,
+          total_punches: 42,
+          completed_shifts: 41,
+          inside_punches: 42,
+          compliance_pct: 100,
+        },
+        {
+          district: 'Tiruvallur',
+          campuses: 1,
+          total_punches: 0,
+          completed_shifts: 0,
+          inside_punches: 0,
+          compliance_pct: null,
+        },
       ],
       hourly_cadence: [
         { hour_ist: 9, checkins: 88, checkouts: 0 },
@@ -378,7 +394,7 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
     render(<PublicAnalyticsPage onNavigateHome={navHome} />);
 
     expect(
-      await screen.findByText(/Proof at the School Gate, Even Offline/i)
+      await screen.findByText(/Telangana Operations & App Usage Analytics/i)
     ).toBeTruthy();
     expect(rpcSpy).toHaveBeenCalled();
     expect(screen.getByTestId('public-kpi-campuses').textContent).toBe('11');
@@ -386,38 +402,39 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
       screen.getByTestId('public-kpi-shift-completion').textContent
     ).toBe('95%');
     expect(screen.getByTestId('public-kpi-geofence').textContent).toBe('97.4%');
-    expect(screen.getByTestId('public-kpi-signals').textContent).toBe('1073');
-    expect(screen.getByText('Medchal-Malkajgiri')).toBeTruthy();
+    expect(screen.getByTestId('public-kpi-app-usage').textContent).toBe('430');
+    expect(screen.getByTestId('app-usage-metrics-grid').textContent).toContain('290');
+    expect(screen.getByTestId('app-usage-metrics-grid').textContent).toContain('245');
 
-    // Interactive 5-layer verification pipeline switches threat/architecture details cleanly
-    expect(screen.getByTestId('interactive-verification-pipeline')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('pipeline-gate-offline-vault'));
-    expect(
-      screen.getByTestId('pipeline-gate-detail').textContent
-    ).toContain('12 offline punches sealed & synced');
+    // No promotional quotations or LinkedIn quote drawer rendered
+    expect(screen.queryByTestId('copy-linkedin-post-btn')).toBeNull();
+    expect(screen.queryByTestId('linkedin-post-draft-panel')).toBeNull();
 
-    // One-click Copy LinkedIn Post populates real live counts (zero PII) & supports 3 tones
-    fireEvent.click(screen.getByTestId('copy-linkedin-post-btn'));
-    const draftPanel = await screen.findByTestId('linkedin-post-draft-panel');
-    expect(draftPanel.textContent).toContain('11 campuses across 4 districts');
-    expect(draftPanel.textContent).toContain(
-      'https://hindusthanscoutsandguidestg.onvoroa.com/analytics'
+    // Interactive Telangana Regional District Footprint map + synchronized table
+    expect(screen.getByTestId('telangana-district-map-card')).toBeTruthy();
+    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
+      'Medchal-Malkajgiri'
     );
-    expect(draftPanel.textContent).not.toContain('—');
+    fireEvent.click(screen.getByTestId('map-pin-hyderabad'));
+    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
+      'Hyderabad'
+    );
+    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
+      '100% inside'
+    );
+    fireEvent.click(screen.getByTestId('district-row-tiruvallur'));
+    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
+      'Tiruvallur'
+    );
+    expect(screen.getByTestId('map-selected-district-impact').textContent).toContain(
+      'No punches yet'
+    );
 
-    fireEvent.click(screen.getByTestId('linkedin-tone-engineering'));
-    expect(draftPanel.textContent).toContain('PostgreSQL Haversine RPC');
-    expect(draftPanel.textContent).not.toContain('—');
-
-    fireEvent.click(screen.getByTestId('linkedin-tone-short'));
-    expect(draftPanel.textContent).toContain('WhatsApp selfies kept breaking');
-    expect(draftPanel.textContent).not.toContain('—');
-
-    // Zero PII leaks on public showcase or generated LinkedIn draft
+    // Zero PII leaks on public showcase
     expect(document.body.textContent).not.toMatch(/staff\.analytics@example\.com/);
     expect(document.body.textContent).not.toMatch(/HSG\/TS\/701\/2026/);
 
-    // Clean Frame screenshot mode hides navigation controls cleanly
+    // Clean View toggle hides header navigation controls cleanly
     fireEvent.click(screen.getByTestId('toggle-screenshot-mode-btn'));
     expect(screen.queryByTestId('public-analytics-portal-btn')).toBeNull();
     fireEvent.click(screen.getByTestId('exit-screenshot-mode-btn'));
@@ -431,6 +448,19 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
     window.history.pushState({}, '', '/analytics');
     render(<App />);
     expect(await screen.findByTestId('public-analytics-page')).toBeTruthy();
+
+    // Verify Firebase Performance Monitoring SDK wiring in Web client + Android Gradle
+    const appBuildGradle = readFileSync(
+      resolve(__dirname, '../../../android/app/build.gradle'),
+      'utf8'
+    );
+    const rootBuildGradle = readFileSync(
+      resolve(__dirname, '../../../android/build.gradle'),
+      'utf8'
+    );
+    expect(rootBuildGradle).toContain("com.google.firebase:perf-plugin:2.0.2");
+    expect(appBuildGradle).toContain("com.google.firebase:firebase-perf");
+    expect(appBuildGradle).toContain("com.google.firebase.firebase-perf");
 
     // Static check on migration 021 SQL: grants anon + excludes PII columns
     const sql021 = readFileSync(
