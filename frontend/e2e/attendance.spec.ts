@@ -701,7 +701,8 @@ test.describe('HSG Telangana E2E Flows', () => {
       page.getByTestId('admin-doc-notifications-badge')
     ).toHaveCount(0);
 
-    await page.getByTestId('admin-calendar-btn').click();
+    await expect(page.getByTestId('admin-calendar-btn')).toHaveCount(0);
+    await page.getByTestId('admin-tab-calendar').click();
     await expect(page.getByTestId(`cal-day-${todayIst}`)).toHaveAttribute(
       'data-status',
       'present_full'
@@ -778,7 +779,8 @@ test.describe('HSG Telangana E2E Flows', () => {
     );
     await drawer.getByTestId('notification-center-close-btn').click();
 
-    await page.getByTestId('admin-calendar-btn').click();
+    await expect(page.getByTestId('admin-calendar-btn')).toHaveCount(0);
+    await page.getByTestId('admin-tab-calendar').click();
     await expect(page.getByTestId(`cal-day-${todayIst}`)).toHaveAttribute(
       'data-status',
       'on_leave'

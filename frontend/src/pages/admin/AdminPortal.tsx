@@ -652,24 +652,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </button>
               <button
                 type="button"
-                data-testid="admin-calendar-btn"
-                aria-label="Calendar"
-                onClick={() =>
-                  setActiveTab((prev) =>
-                    prev === 'calendar' ? 'overview' : 'calendar'
-                  )
-                }
-                className={`inline-flex min-h-8 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0B2545] sm:min-h-9 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs ${
-                  activeTab === 'calendar'
-                    ? 'border-[#0B2545] bg-[#0B2545] text-white'
-                    : 'border-[#E2E8F0] bg-white text-[#0B2545] hover:bg-[#F8FAFC]'
-                }`}
-              >
-                <CalendarDays className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Calendar</span>
-              </button>
-              <button
-                type="button"
                 data-testid="admin-settings-button"
                 aria-label="Settings"
                 onClick={() => setSettingsOpen(true)}

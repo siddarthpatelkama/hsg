@@ -1441,7 +1441,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
-    fireEvent.click(await screen.findByTestId('admin-calendar-btn'));
+    fireEvent.click(await screen.findByTestId('admin-tab-calendar'));
     const adminCal = await screen.findByTestId('attendance-calendar-panel');
     fireEvent.click(within(adminCal).getByTestId('declare-today-working-btn'));
 
@@ -1668,7 +1668,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     );
 
-    fireEvent.click(await screen.findByTestId('admin-calendar-btn'));
+    fireEvent.click(await screen.findByTestId('admin-tab-calendar'));
     const adminCal = await screen.findByTestId('attendance-calendar-panel');
 
     // All Admin buttons are always visible together, including bold Red Close button at top-right
@@ -2362,7 +2362,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       expect(screen.queryByTestId('admin-doc-notifications-badge')).toBeNull();
     });
 
-    fireEvent.click(screen.getByTestId('admin-calendar-btn'));
+    fireEvent.click(screen.getByTestId('admin-tab-calendar'));
     const adminCal = await screen.findByTestId('attendance-calendar-panel');
     const approvedTile = within(adminCal).getByTestId(`cal-day-${todayIst}`);
     expect(approvedTile.getAttribute('data-status')).toBe('present_full');
@@ -2549,7 +2549,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     });
 
     fireEvent.click(within(drawer).getByTestId('notification-center-close-btn'));
-    fireEvent.click(screen.getByTestId('admin-calendar-btn'));
+    fireEvent.click(screen.getByTestId('admin-tab-calendar'));
     const cal = await screen.findByTestId('attendance-calendar-panel');
     expect(
       within(cal).getByTestId(`cal-day-${todayIst}`).getAttribute('data-status')
