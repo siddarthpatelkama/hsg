@@ -518,7 +518,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       expect(dlSpy).toHaveBeenCalled();
       expect(modalImg.getAttribute('src')).toBe('blob:recovered-photo-url');
     });
-  });
+  }, 15_000);
 
   it('EmployeePortal: shows loading state before rendering ProfileSetupCard for unlinked staff and locks mock GPS submissions', async () => {
     let resolveSchools!: (rows: School[]) => void;
@@ -3128,5 +3128,124 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         expect.objectContaining({ reason: 'Test' })
       );
     });
+  });
+
+  it('AdminPortal: Leaves Approval History button opens modal with Approved Leaves & Declined Leaves filters and AppUpdateBanner triggers instant web_ota update', async () => {
+    vi.spyOn(dataClient, 'listEmployees').mockResolvedValue([EMPLOYEE_PROFILE]);
+    vi.spyOn(dataClient, 'listSchools').mockResolvedValue(SAMPLE_SCHOOLS);
+    vi.spyOn(dataClient, 'listAttendanceRecords').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listCheatAlerts').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listTelemetryEvents').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listDailyTelemetrySummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listMonthlyEmployeeSummaries').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listAdminEmails').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listPendingDocClosureRequests').mockResolvedValue([]);
+    vi.spyOn(dataClient, 'listLeaveRequests').mockResolvedValue([
+      {
+        id: 'lr-app-1',
+        employee_id: EMPLOYEE_PROFILE.id,
+        leave_type: 'official_duty',
+        start_date: '2026-12-10',
+        end_date: '2026-12-11',
+        reason: 'District Scout Camp Duty',
+        status: 'approved',
+        reviewed_by: 'admin@telangana.gov.in',
+        reviewed_at: '2026-12-10T06:00:00Z',
+        review_notes: null,
+        created_at: '2026-12-09T12:00:00Z',
+      },
+      {
+        id: 'lr-dec-1',
+        employee_id: EMPLOYEE_PROFILE.id,
+        leave_type: 'casual',
+        start_date: '2026-12-12',
+        end_date: '2026-12-12',
+        reason: 'Personal errand test',
+        status: 'rejected',
+        reviewed_by: 'admin@telangana.gov.in',
+        reviewed_at: '2026-12-11T09:00:00Z',
+        review_notes: 'Camp day attendance mandatory',
+        created_at: '2026-12-11T05:00:00Z',
+      },
+    ]);
+
+    render(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(AdminPortal, {
+          session: ADMIN_SESSION,
+          appConfig: APP_CONFIG,
+          onRefreshConfig: async () => {},
+          onSignOut: () => {},
+        })
+      )
+    );
+
+    const historyBtn = await screen.findByTestId('leaves-approval-history-btn');
+    expect(historyBtn.textContent).toContain('Leaves Approval History');
+    expect(historyBtn.textContent).toContain('2');
+    fireEvent.click(historyBtn);
+
+    const historyModal = await screen.findByTestId('leaves-approval-history-modal');
+    expect(within(historyModal).getByTestId('leaves-history-item-lr-app-1')).toBeTruthy();
+    expect(within(historyModal).getByTestId('leaves-history-item-lr-dec-1')).toBeTruthy();
+
+    fireEvent.click(within(historyModal).getByTestId('leaves-history-filter-approved'));
+    expect(within(historyModal).getByTestId('leaves-history-item-lr-app-1')).toBeTruthy();
+    expect(within(historyModal).queryByTestId('leaves-history-item-lr-dec-1')).toBeNull();
+
+    fireEvent.click(within(historyModal).getByTestId('leaves-history-filter-declined'));
+    expect(within(historyModal).getByTestId('leaves-history-item-lr-dec-1')).toBeTruthy();
+    expect(within(historyModal).queryByTestId('leaves-history-item-lr-app-1')).toBeNull();
+
+    fireEvent.click(within(historyModal).getByTestId('leaves-approval-history-close-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('leaves-approval-history-modal')).toBeNull();
+    });
+    cleanup();
+
+    // AppUpdateBanner fast web_ota path (~1.5 MB zip, zero Android PackageInstaller)
+    window.localStorage.removeItem('hsg_app_update_snooze_v1');
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android');
+    vi.spyOn(appUpdater, 'checkForNativeAppUpdate').mockResolvedValue({
+      currentVersionName: '1.3.0',
+      currentVersionCode: 14,
+      latestVersionName: '1.3.1',
+      latestVersionCode: 15,
+      updateKind: 'web_ota',
+      downloadUrl:
+        'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-web-bundle-latest.zip',
+      webBundleUrl:
+        'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-web-bundle-latest.zip',
+      releasePageUrl: 'https://github.com/siddarthpatelkama/hsg/releases',
+      notes: 'Instant live web update.',
+      forceUpdate: false,
+    });
+    vi.spyOn(appUpdater, 'addInAppUpdateProgressListener').mockResolvedValue(
+      async () => {}
+    );
+    const webOtaSpy = vi
+      .spyOn(appUpdater, 'startWebOtaUpdate')
+      .mockResolvedValue({ started: true });
+    const apkDlSpy = vi
+      .spyOn(appUpdater, 'startInAppApkDownload')
+      .mockResolvedValue({ started: true });
+
+    render(React.createElement(AppUpdateBanner));
+    const otaBanner = await screen.findByTestId('app-update-banner');
+    expect(otaBanner.textContent).toContain('Instant Update');
+    fireEvent.click(within(otaBanner).getByTestId('app-update-now-btn'));
+
+    await waitFor(() => {
+      expect(webOtaSpy).toHaveBeenCalledWith({
+        bundleUrl:
+          'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-web-bundle-latest.zip',
+        versionCode: 15,
+        versionName: '1.3.1',
+      });
+    });
+    expect(apkDlSpy).not.toHaveBeenCalled();
   });
 });

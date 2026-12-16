@@ -56,6 +56,12 @@ function assertValidManifest(manifest) {
   if (!String(manifest.apkUrl ?? '').startsWith(trustedPrefix)) {
     throw new Error(`apkUrl must stay under ${trustedPrefix}`);
   }
+  if (
+    manifest.webBundleUrl &&
+    !String(manifest.webBundleUrl).startsWith(trustedPrefix)
+  ) {
+    throw new Error(`webBundleUrl must stay under ${trustedPrefix}`);
+  }
 }
 
 function main() {

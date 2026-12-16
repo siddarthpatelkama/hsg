@@ -4,10 +4,19 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 export type InAppDownloadPhase =
   | 'idle'
   | 'downloading'
+  | 'applying'
   | 'permission_needed'
   | 'ready'
   | 'installing'
   | 'error';
+
+export interface InstalledBuildState {
+  apkVersionCode: number;
+  apkVersionName: string;
+  activeWebVersionCode: number;
+  activeWebVersionName: string;
+  supportsWebOta: boolean;
+}
 
 export interface InAppDownloadProgress {
   status: InAppDownloadPhase;
@@ -18,9 +27,18 @@ export interface InAppDownloadProgress {
 }
 
 interface InAppUpdaterNativePlugin {
+  getInstalledBuildState?: () => Promise<InstalledBuildState>;
   canRequestPackageInstalls(): Promise<{ granted: boolean }>;
   openInstallPermissionSettings(): Promise<{ opened: boolean }>;
   startDownload(options: { downloadUrl: string }): Promise<{
+    started: boolean;
+    alreadyInProgress?: boolean;
+  }>;
+  startWebOtaUpdate?: (options: {
+    bundleUrl: string;
+    versionCode: number;
+    versionName: string;
+  }) => Promise<{
     started: boolean;
     alreadyInProgress?: boolean;
   }>;
@@ -38,14 +56,14 @@ const SNOOZE_STORAGE_KEY = 'hsg_app_update_snooze_v1';
 let inAppUpdaterInstance: InAppUpdaterNativePlugin | null = null;
 
 function getInAppUpdaterPlugin(): InAppUpdaterNativePlugin {
-  if (!inAppUpdaterInstance) {
-    const key = '__hsgInAppUpdaterPlugin';
-    const g = globalThis as Record<string, unknown>;
-    if (!g[key]) {
-      g[key] = registerPlugin<InAppUpdaterNativePlugin>('InAppUpdater');
-    }
-    inAppUpdaterInstance = g[key] as InAppUpdaterNativePlugin;
+  const key = '__hsgInAppUpdaterPlugin';
+  const g = globalThis as Record<string, unknown>;
+  if (!g[key]) {
+    g[key] =
+      inAppUpdaterInstance ??
+      registerPlugin<InAppUpdaterNativePlugin>('InAppUpdater');
   }
+  inAppUpdaterInstance = g[key] as InAppUpdaterNativePlugin;
   return inAppUpdaterInstance;
 }
 
@@ -95,6 +113,18 @@ export async function startInAppApkDownload(
   return getInAppUpdaterPlugin().startDownload({ downloadUrl });
 }
 
+export async function startWebOtaUpdate(options: {
+  bundleUrl: string;
+  versionCode: number;
+  versionName: string;
+}): Promise<{ started: boolean; alreadyInProgress?: boolean }> {
+  const plugin = getInAppUpdaterPlugin();
+  if (typeof plugin.startWebOtaUpdate !== 'function') {
+    throw new Error('Live web OTA plugin is unavailable on this APK version.');
+  }
+  return plugin.startWebOtaUpdate(options);
+}
+
 export async function installDownloadedApk(): Promise<{
   started: boolean;
   permissionRequired?: boolean;
@@ -117,7 +147,9 @@ export async function addInAppUpdateProgressListener(
 export interface RemoteAppVersionInfo {
   versionCode: number;
   versionName: string;
+  minNativeVersionCode?: number;
   apkUrl: string;
+  webBundleUrl?: string;
   releasePageUrl?: string;
   notes?: string;
   forceUpdate?: boolean;
@@ -128,7 +160,9 @@ export interface AvailableAppUpdate {
   currentVersionCode: number;
   latestVersionName: string;
   latestVersionCode: number;
+  updateKind?: 'web_ota' | 'apk';
   downloadUrl: string;
+  webBundleUrl?: string;
   releasePageUrl: string;
   notes: string;
   forceUpdate: boolean;
@@ -210,7 +244,15 @@ async function fetchVoroaManifest(
     return {
       versionCode: json.versionCode,
       versionName: String(json.versionName ?? json.versionCode),
+      minNativeVersionCode:
+        typeof json.minNativeVersionCode === 'number'
+          ? json.minNativeVersionCode
+          : undefined,
       apkUrl: json.apkUrl,
+      webBundleUrl:
+        typeof json.webBundleUrl === 'string' && json.webBundleUrl.trim()
+          ? json.webBundleUrl.trim()
+          : undefined,
       releasePageUrl: json.releasePageUrl || DEFAULT_RELEASE_PAGE_URL,
       notes: json.notes ?? '',
       forceUpdate: Boolean(json.forceUpdate),
@@ -248,6 +290,10 @@ async function fetchGithubLatestRelease(
     const apkAsset = (json.assets ?? []).find((a) =>
       String(a.name ?? '').toLowerCase().endsWith('.apk')
     );
+    const webBundleAsset = (json.assets ?? []).find((a) => {
+      const n = String(a.name ?? '').toLowerCase();
+      return n.includes('web-bundle') && n.endsWith('.zip');
+    });
 
     return {
       versionCode,
@@ -256,6 +302,7 @@ async function fetchGithubLatestRelease(
         apkAsset?.browser_download_url ||
         json.html_url ||
         DEFAULT_RELEASE_PAGE_URL,
+      webBundleUrl: webBundleAsset?.browser_download_url || undefined,
       releasePageUrl: json.html_url || DEFAULT_RELEASE_PAGE_URL,
       notes: (json.body ?? '').trim(),
       forceUpdate: false,
@@ -274,12 +321,32 @@ export async function checkForNativeAppUpdate(
 
   let installedCode = 1;
   let installedName = '1.0';
+  let apkNativeCode = 1;
+  let supportsWebOta = false;
+
   try {
-    const info = await App.getInfo();
-    installedCode = Number(info.build) || 1;
-    installedName = info.version || '1.0';
+    const plugin = getInAppUpdaterPlugin();
+    if (typeof plugin.getInstalledBuildState === 'function') {
+      const state = await plugin.getInstalledBuildState();
+      apkNativeCode = Number(state.apkVersionCode) || 1;
+      installedCode =
+        Math.max(apkNativeCode, Number(state.activeWebVersionCode) || 0) || 1;
+      installedName = state.activeWebVersionName || state.apkVersionName || '1.0';
+      supportsWebOta = Boolean(state.supportsWebOta);
+    }
   } catch {
-    // Default baseline when plugin metadata isn't readable
+    // Fallback to standard App.getInfo() below
+  }
+
+  if (apkNativeCode <= 1 && !supportsWebOta) {
+    try {
+      const info = await App.getInfo();
+      installedCode = Number(info.build) || 1;
+      apkNativeCode = installedCode;
+      installedName = info.version || '1.0';
+    } catch {
+      // Default baseline when plugin metadata isn't readable
+    }
   }
 
   const [voroaInfo, githubInfo] = await Promise.all([
@@ -314,6 +381,14 @@ export async function checkForNativeAppUpdate(
       ? githubInfo.apkUrl
       : newest.apkUrl;
 
+  const minNativeRequired = voroaInfo?.minNativeVersionCode ?? newest.minNativeVersionCode ?? 14;
+  const resolvedWebBundleUrl =
+    (githubInfo &&
+      githubInfo.versionCode >= newest.versionCode &&
+      githubInfo.webBundleUrl) ||
+    newest.webBundleUrl ||
+    voroaInfo?.webBundleUrl;
+
   if (
     !isUpdateNewer(
       installedCode,
@@ -325,12 +400,19 @@ export async function checkForNativeAppUpdate(
     return null;
   }
 
+  const canUseWebOta =
+    supportsWebOta &&
+    Boolean(resolvedWebBundleUrl) &&
+    apkNativeCode >= minNativeRequired;
+
   return {
     currentVersionName: installedName,
     currentVersionCode: installedCode,
     latestVersionName: newest.versionName,
     latestVersionCode: newest.versionCode,
-    downloadUrl: directApkUrl,
+    updateKind: canUseWebOta ? 'web_ota' : 'apk',
+    downloadUrl: canUseWebOta && resolvedWebBundleUrl ? resolvedWebBundleUrl : directApkUrl,
+    webBundleUrl: resolvedWebBundleUrl,
     releasePageUrl: newest.releasePageUrl || DEFAULT_RELEASE_PAGE_URL,
     notes: newest.notes || 'Single-step cumulative update includes all latest improvements.',
     forceUpdate: Boolean(newest.forceUpdate),

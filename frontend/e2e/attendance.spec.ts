@@ -68,24 +68,24 @@ async function setupMockSessionAndRoutes(
     opts.role === 'admin'
       ? null
       : {
-          id: 'emp-e2e-1',
-          auth_user_id: userId,
-          email,
-          full_name: fullName,
-          hsg_id: opts.role === 'pending_staff' ? 'HSG/TS/9002/2026' : 'HSG/TS/9001/2026',
-          designation: 'Scout Master',
-          assigned_school_id: schoolRow.id,
-          approval_status: opts.role === 'pending_staff' ? 'pending' : 'approved',
-          profile_locked: true,
-          dpdp_consent_at: opts.dpdpConsentAt !== undefined ? opts.dpdpConsentAt : null,
-          dpdp_consent_version: '2026-12-v1',
-          product_tour_completed_at:
-            opts.productTourCompletedAt !== undefined
-              ? opts.productTourCompletedAt
-              : '2026-12-01T00:00:00Z',
-          created_at: '2026-01-01T00:00:00Z',
-          updated_at: '2026-01-01T00:00:00Z',
-        };
+        id: 'emp-e2e-1',
+        auth_user_id: userId,
+        email,
+        full_name: fullName,
+        hsg_id: opts.role === 'pending_staff' ? 'HSG/TS/9002/2026' : 'HSG/TS/9001/2026',
+        designation: 'Scout Master',
+        assigned_school_id: schoolRow.id,
+        approval_status: opts.role === 'pending_staff' ? 'pending' : 'approved',
+        profile_locked: true,
+        dpdp_consent_at: opts.dpdpConsentAt !== undefined ? opts.dpdpConsentAt : null,
+        dpdp_consent_version: '2026-12-v1',
+        product_tour_completed_at:
+          opts.productTourCompletedAt !== undefined
+            ? opts.productTourCompletedAt
+            : '2026-12-01T00:00:00Z',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      };
 
   let todayAttendance: Record<string, unknown> | null =
     opts.sharedRecordHolder?.record ?? null;
@@ -313,14 +313,14 @@ async function setupMockSessionAndRoutes(
       return json(
         opts.workingDayOverrideToday !== false
           ? [
-              {
-                id: 'wdo-today',
-                override_date: todayIst,
-                reason: 'State HQ E2E Active Day',
-                created_by: 'hsg.admin@telangana.gov.in',
-                created_at: '2026-12-01T00:00:00Z',
-              },
-            ]
+            {
+              id: 'wdo-today',
+              override_date: todayIst,
+              reason: 'State HQ E2E Active Day',
+              created_by: 'hsg.admin@telangana.gov.in',
+              created_at: '2026-12-01T00:00:00Z',
+            },
+          ]
           : []
       );
     }

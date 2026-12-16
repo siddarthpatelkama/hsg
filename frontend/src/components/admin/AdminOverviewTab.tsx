@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   FileCheck2,
+  History,
   MapPinOff,
   Maximize2,
   RefreshCw,
@@ -107,10 +108,34 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
     date: string;
   } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [leavesHistoryOpen, setLeavesHistoryOpen] = useState(false);
+  const [leavesHistoryFilter, setLeavesHistoryFilter] = useState<
+    'all' | 'approved' | 'rejected'
+  >('all');
   const pendingLeaveRequests = useMemo(
     () => leaveRequests.filter((l) => l.status === 'pending'),
     [leaveRequests]
   );
+  const approvedLeaves = useMemo(
+    () => leaveRequests.filter((l) => l.status === 'approved'),
+    [leaveRequests]
+  );
+  const declinedLeaves = useMemo(
+    () => leaveRequests.filter((l) => l.status === 'rejected'),
+    [leaveRequests]
+  );
+  const reviewedLeaves = useMemo(
+    () =>
+      leaveRequests.filter(
+        (l) => l.status === 'approved' || l.status === 'rejected'
+      ),
+    [leaveRequests]
+  );
+  const filteredHistoryLeaves = useMemo(() => {
+    if (leavesHistoryFilter === 'approved') return approvedLeaves;
+    if (leavesHistoryFilter === 'rejected') return declinedLeaves;
+    return reviewedLeaves;
+  }, [approvedLeaves, declinedLeaves, leavesHistoryFilter, reviewedLeaves]);
 
   const handleLeaveDecision = async (
     leaveId: string,
@@ -538,7 +563,7 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
       </div>
 
       {/* Daily Roll-Call & Pending Leave Requests (Elevated above DOC queue so staff leave applications never hide off-screen) */}
-      {(adminCheckinProgress || pendingLeaveRequests.length > 0) && (
+      {(adminCheckinProgress || leaveRequests.length > 0) && (
         <section
           data-testid="admin-leave-requests-panel"
           className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm sm:p-5"
@@ -562,11 +587,30 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
                 )}
               </div>
             </div>
-            {pendingLeaveRequests.length > 0 && (
-              <StatusBadge variant="warning">
-                {pendingLeaveRequests.length} Leave Pending
-              </StatusBadge>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {pendingLeaveRequests.length > 0 && (
+                <StatusBadge variant="warning">
+                  {pendingLeaveRequests.length} Leave Pending
+                </StatusBadge>
+              )}
+              <button
+                type="button"
+                data-testid="leaves-approval-history-btn"
+                onClick={() => {
+                  setLeavesHistoryFilter('all');
+                  setLeavesHistoryOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B2545]/25 bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] transition hover:bg-slate-100"
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>Leaves Approval History</span>
+                {reviewedLeaves.length > 0 && (
+                  <span className="rounded-full bg-[#0B2545] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+                    {reviewedLeaves.length}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
           {pendingLeaveRequests.length === 0 ? (
@@ -1069,6 +1113,144 @@ export const AdminOverviewTab: React.FC<AdminOverviewTabProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="max-h-full max-w-full cursor-default rounded-2xl border border-white/15 bg-black object-contain shadow-2xl"
             />
+          </div>
+        </div>
+      )}
+
+      {leavesHistoryOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Leaves Approval History"
+          data-testid="leaves-approval-history-modal"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-4"
+        >
+          <div className="flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:px-5 sm:py-4">
+              <div className="flex items-center gap-2.5">
+                <History className="h-5 w-5 text-[#0B2545]" />
+                <div>
+                  <h3 className="text-sm font-bold text-[#0B2545] sm:text-base">
+                    Leaves Approval History
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Review Approved Leaves and Declined Leaves processed by State HQ
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="leaves-approval-history-close-btn"
+                onClick={() => setLeavesHistoryOpen(false)}
+                aria-label="Close leaves approval history"
+                className="rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-700 hover:bg-red-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5 sm:px-5">
+              <button
+                type="button"
+                data-testid="leaves-history-filter-all"
+                onClick={() => setLeavesHistoryFilter('all')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  leavesHistoryFilter === 'all'
+                    ? 'bg-[#0B2545] text-white shadow-sm'
+                    : 'border border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                All Reviewed ({reviewedLeaves.length})
+              </button>
+              <button
+                type="button"
+                data-testid="leaves-history-filter-approved"
+                onClick={() => setLeavesHistoryFilter('approved')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  leavesHistoryFilter === 'approved'
+                    ? 'bg-[#15803D] text-white shadow-sm'
+                    : 'border border-emerald-200 bg-emerald-50 text-[#15803D] hover:bg-emerald-100'
+                }`}
+              >
+                Approved Leaves ({approvedLeaves.length})
+              </button>
+              <button
+                type="button"
+                data-testid="leaves-history-filter-declined"
+                onClick={() => setLeavesHistoryFilter('rejected')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  leavesHistoryFilter === 'rejected'
+                    ? 'bg-rose-700 text-white shadow-sm'
+                    : 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                }`}
+              >
+                Declined Leaves ({declinedLeaves.length})
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+              {filteredHistoryLeaves.length === 0 ? (
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-10 text-center text-xs text-slate-500">
+                  {leavesHistoryFilter === 'approved'
+                    ? 'No approved leaves recorded yet.'
+                    : leavesHistoryFilter === 'rejected'
+                      ? 'No declined leaves recorded yet.'
+                      : 'No approved or declined leave history recorded yet.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-xl border border-[#E2E8F0] bg-white">
+                  {filteredHistoryLeaves.map((lr) => {
+                    const emp = employeesById[lr.employee_id];
+                    const isApproved = lr.status === 'approved';
+                    return (
+                      <div
+                        key={lr.id}
+                        data-testid={`leaves-history-item-${lr.id}`}
+                        className="space-y-1.5 px-4 py-3.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-bold text-[#0F172A]">
+                              {emp?.full_name ?? 'Staff Member'}
+                            </span>{' '}
+                            <span className="font-mono text-[11px] text-slate-500">
+                              ({emp?.hsg_id ?? '—'})
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge variant="info">
+                              {lr.leave_type.replace('_', ' ')}
+                            </StatusBadge>
+                            <StatusBadge
+                              variant={isApproved ? 'success' : 'danger'}
+                            >
+                              {isApproved ? 'Approved' : 'Declined'}
+                            </StatusBadge>
+                          </div>
+                        </div>
+                        <p className="font-mono text-[11px] font-semibold text-[#0B2545]">
+                          {lr.start_date}
+                          {lr.end_date !== lr.start_date
+                            ? ` to ${lr.end_date}`
+                            : ''}
+                        </p>
+                        <p className="text-slate-700">{lr.reason}</p>
+                        {(lr.reviewed_by || lr.reviewed_at || lr.review_notes) && (
+                          <p className="text-[11px] text-slate-500">
+                            {isApproved ? 'Approved' : 'Declined'}
+                            {lr.reviewed_by ? ` by ${lr.reviewed_by}` : ''}
+                            {lr.reviewed_at
+                              ? ` · IST ${formatIstDateTime(lr.reviewed_at)}`
+                              : ''}
+                            {lr.review_notes ? ` · Note: ${lr.review_notes}` : ''}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

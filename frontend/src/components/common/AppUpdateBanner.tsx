@@ -18,6 +18,7 @@ import {
   isNativeInAppApkUpdaterSupported,
   snoozeAppUpdateReminder,
   startInAppApkDownload,
+  startWebOtaUpdate,
   type AvailableAppUpdate,
   type InAppDownloadPhase,
   type InAppDownloadProgress,
@@ -99,6 +100,35 @@ export const AppUpdateBanner: React.FC = () => {
 
   const handleUpdateNow = async () => {
     setErrorMsg(null);
+
+    if (
+      updateInfo.updateKind === 'web_ota' &&
+      isNativeInAppApkUpdaterSupported()
+    ) {
+      const bundleUrl = updateInfo.webBundleUrl || updateInfo.downloadUrl;
+      setPhase('downloading');
+      setProgress({
+        status: 'downloading',
+        progressPct: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+      });
+      try {
+        await startWebOtaUpdate({
+          bundleUrl,
+          versionCode: updateInfo.latestVersionCode,
+          versionName: updateInfo.latestVersionName,
+        });
+      } catch (err) {
+        setPhase('error');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Unable to apply instant live update. Please retry.'
+        );
+      }
+      return;
+    }
 
     if (
       isNativeInAppApkUpdaterSupported() &&
@@ -198,7 +228,9 @@ export const AppUpdateBanner: React.FC = () => {
             </div>
           </div>
           <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#15803D]">
-            In-App Update
+            {updateInfo.updateKind === 'web_ota'
+              ? 'Instant Update (~1–3s)'
+              : 'In-App Update'}
           </span>
         </div>
 
@@ -209,13 +241,17 @@ export const AppUpdateBanner: React.FC = () => {
               'Includes the latest attendance, calendar, and Firebase reminder updates.'}
           </p>
 
-          {phase === 'downloading' && (
+          {(phase === 'downloading' || phase === 'applying') && (
             <div
               data-testid="app-update-progress-box"
               className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/70 p-3"
             >
               <div className="flex items-center justify-between font-semibold text-[#0B2545]">
-                <span>Downloading inside app...</span>
+                <span>
+                  {phase === 'applying'
+                    ? 'Applying live update & reloading...'
+                    : 'Downloading inside app...'}
+                </span>
                 <span className="tabular-nums">{progress.progressPct}%</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">

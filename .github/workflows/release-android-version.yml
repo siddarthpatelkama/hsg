@@ -88,7 +88,9 @@ jobs:
             for (const p of ['version.json', 'frontend/public/app-version.json']) {
               const j = JSON.parse(fs.readFileSync(p, 'utf8'));
               j.forceUpdate = isForce;
+              j.minNativeVersionCode = Number(j.minNativeVersionCode) || 14;
               j.apkUrl = 'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk';
+              j.webBundleUrl = 'https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-web-bundle-latest.zip';
               j.releasePageUrl = 'https://github.com/siddarthpatelkama/hsg/releases/tag/v${{ steps.version.outputs.version_name }}';
               fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
             }
@@ -164,33 +166,40 @@ jobs:
           fi
           cp "$APK_SRC" "release-dist/hsg-telangana-v${{ steps.version.outputs.version_name }}.apk"
           cp "$APK_SRC" "release-dist/hsg-telangana-latest.apk"
+          (cd frontend/dist && zip -r -q ../../release-dist/hsg-web-bundle-latest.zip . -x "mediapipe/*")
+          cp "release-dist/hsg-web-bundle-latest.zip" "release-dist/hsg-web-bundle-v${{ steps.version.outputs.version_name }}.zip"
 
-      - name: Publish Single-Step GitHub Release APK
+      - name: Publish Single-Step GitHub Release APK & Live Web Bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="v${{ steps.version.outputs.version_name }}"
           TITLE="HSG Telangana App ${TAG_NAME} (Build ${{ steps.version.outputs.version_code }})"
-          NOTES="Single-step cumulative update (Build ${{ steps.version.outputs.version_code }}). Installs cleanly over any prior matching build without intermediate updates."
+          NOTES="Single-step cumulative update (Build ${{ steps.version.outputs.version_code }}). Includes tiny Live Web OTA bundle (~1.5 MB, zero Android installer wait) + full cumulative APK."
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" \
               "release-dist/hsg-telangana-v${{ steps.version.outputs.version_name }}.apk" \
               "release-dist/hsg-telangana-latest.apk" \
+              "release-dist/hsg-web-bundle-v${{ steps.version.outputs.version_name }}.zip" \
+              "release-dist/hsg-web-bundle-latest.zip" \
               --clobber
           else
             gh release create "$TAG_NAME" \
               "release-dist/hsg-telangana-v${{ steps.version.outputs.version_name }}.apk" \
               "release-dist/hsg-telangana-latest.apk" \
+              "release-dist/hsg-web-bundle-v${{ steps.version.outputs.version_name }}.zip" \
+              "release-dist/hsg-web-bundle-latest.zip" \
               --title "$TITLE" \
               --notes "$NOTES" \
               --latest
           fi
 
-      - name: Upload APK & Generated Version Manifest
+      - name: Upload APK, Web OTA Zip & Generated Version Manifest
         uses: actions/upload-artifact@v6
         with:
           name: hsg-telangana-v${{ steps.version.outputs.version_name }}-vc${{ steps.version.outputs.version_code }}
           path: |
             release-dist/hsg-telangana-latest.apk
+            release-dist/hsg-web-bundle-latest.zip
             frontend/public/app-version.json
             version.json
