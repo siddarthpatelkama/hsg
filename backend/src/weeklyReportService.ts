@@ -733,7 +733,7 @@ export async function generateStaffWeeklyAiMotivation(params: {
           contents: [{ role: 'user', parts: [{ text: promptText }] }],
           generationConfig: {
             temperature: 0.45,
-            maxOutputTokens: 350,
+            maxOutputTokens: 900,
             responseMimeType: 'application/json',
           },
         }),
