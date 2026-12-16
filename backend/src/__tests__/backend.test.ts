@@ -1894,4 +1894,70 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
     expect(r3.engine).toBe('coaching_template');
     expect(pool.getSummary().cooldownCount).toBe(3);
   });
+
+  it('sendTestEmails fails fast on Render SMTP timeout and prioritizes GMAIL_ALERT_WEBHOOK_URL / BREVO_API_KEY HTTPS relays', async () => {
+    // 1. When SMTP hits Connection timeout on recipient #1, stops immediately instead of hanging remaining recipients
+    vi.stubEnv('SMTP_HOST', 'smtp.gmail.com');
+    vi.stubEnv('SMTP_PORT', '465');
+    vi.stubEnv('SMTP_USER', 'hq@hsgtelangana.in');
+    vi.stubEnv('SMTP_PASS', 'app-pass-123');
+    vi.stubEnv('GMAIL_ALERT_WEBHOOK_URL', '');
+    vi.stubEnv('BREVO_API_KEY', '');
+    vi.stubEnv('RESEND_API_KEY', '');
+
+    let smtpCalls = 0;
+    try {
+      const smtpBlockedClient = createSupabaseAdminClient({
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseServiceRoleKey: 'service-role-key',
+        smtpSender: async () => {
+          smtpCalls += 1;
+          throw new Error('Connection timeout');
+        },
+      });
+
+      const blockedRes = await smtpBlockedClient.sendTestEmails({
+        recipients: ['a@gmail.com', 'b@gmail.com', 'c@gmail.com'],
+      });
+      expect(smtpCalls).toBe(1); // Failed fast on first recipient without waiting for b & c!
+      expect(blockedRes.ok).toBe(false);
+      expect(blockedRes.sent_count).toBe(0);
+      expect(blockedRes.reason).toContain('Render Free Tier blocks outbound SMTP ports 465 & 587');
+      expect(blockedRes.reason).toContain('GMAIL_ALERT_WEBHOOK_URL');
+
+      // 2. When GMAIL_ALERT_WEBHOOK_URL (HTTPS port 443) is set, delivers via HTTPS without calling blocked SMTP
+      smtpCalls = 0;
+      vi.stubEnv(
+        'GMAIL_ALERT_WEBHOOK_URL',
+        'https://script.google.com/macros/s/demo/exec'
+      );
+      const webhookCalls: Array<{ url: string; body: string }> = [];
+      const httpsRelayClient = createSupabaseAdminClient({
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseServiceRoleKey: 'service-role-key',
+        smtpSender: async () => {
+          smtpCalls += 1;
+          throw new Error('Should not hit blocked SMTP when HTTPS relay exists');
+        },
+        fetchImpl: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          webhookCalls.push({
+            url: String(input),
+            body: String(init?.body ?? ''),
+          });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+      });
+
+      const relayRes = await httpsRelayClient.sendTestEmails({
+        recipients: ['a@gmail.com', 'b@gmail.com'],
+      });
+      expect(smtpCalls).toBe(0);
+      expect(relayRes.ok).toBe(true);
+      expect(relayRes.channel).toBe('gmail_webhook');
+      expect(relayRes.sent_count).toBe(2);
+      expect(webhookCalls).toHaveLength(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

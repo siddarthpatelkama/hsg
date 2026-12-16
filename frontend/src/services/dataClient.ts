@@ -271,6 +271,8 @@ async function postBackendAdminJob<T>(
   if (!token) {
     throw new Error('Admin session token is required.');
   }
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), 35000);
   let resp: Response;
   try {
     resp = await fetch(`${backendUrl}${path}`, {
@@ -280,17 +282,23 @@ async function postBackendAdminJob<T>(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(body),
+      signal: controller.signal,
     });
   } catch (err) {
     throw formatBackendNetworkError(backendUrl, path, err);
+  } finally {
+    globalThis.clearTimeout(timeoutId);
   }
   const payload = (await resp.json().catch(() => ({}))) as T & {
     error?: string;
+    reason?: string;
     ok?: boolean;
   };
   if (!resp.ok || payload.ok === false) {
     throw new Error(
-      payload.error || `Backend job request failed (HTTP ${resp.status}).`
+      payload.error ||
+        payload.reason ||
+        `Backend job request failed (HTTP ${resp.status}).`
     );
   }
   return payload;

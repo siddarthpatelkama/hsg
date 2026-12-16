@@ -51,11 +51,9 @@ Open **Render → `hsg-backend` → Environment** and set/verify every key below
 | `WEBHOOK_SHARED_SECRET` | Any strong 32+ character random string *(required in production)* |
 | `CRON_SECRET` | Strong 32+ character random string *(shared with `cron-job.org` `x-cron-secret` header)* |
 | `ADMIN_ALERT_EMAIL` | `snehith.hindhustanscouts@gmail.com,www.hindustanscoutsandguidestg@gmail.com,hindustanscoutsandguidestg@gmail.com` |
-| `SMTP_HOST` | `smtp.gmail.com` |
-| `SMTP_PORT` | `465` |
-| `SMTP_SECURE` | `true` |
-| `SMTP_USER` | Your Gmail sender ID *(e.g. `hindustanscoutsandguidestg@gmail.com`)* |
-| `SMTP_PASS` | Your Gmail **16-character App Password** *(Google Account → Security → 2-Step Verification → App passwords)* |
+| `GMAIL_ALERT_WEBHOOK_URL` | **Required on Render Free Tier (HTTPS Port 443 — fixes SMTP `Connection timeout`)**: Deploy [`backend/scripts/gmail_apps_script_relay.gs`](backend/scripts/gmail_apps_script_relay.gs) in Google Apps Script (`https://script.google.com`) under your Gmail (`Execute as: Me`, `Who has access: Anyone`) and paste the `/exec` URL here |
+| `BREVO_API_KEY` | *(Alternative to `GMAIL_ALERT_WEBHOOK_URL`)* Brevo HTTP API key if using Brevo over HTTPS port 443 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | *(Optional fallback — only works on Paid Render or VPS; Render Free Tier blocks ports 465 & 587)* |
 | `ALERT_FROM_EMAIL` | `HSG Telangana HQ <hindustanscoutsandguidestg@gmail.com>` |
 | `GEMINI_API_KEY` | *(Optional)* Primary Google AI Studio key for Gemini 2.5 Flash staff coaching prose |
 | `GEMINI_API_KEY_2` | *(Optional)* 1st backup Gemini API key — auto-used immediately if `GEMINI_API_KEY` errors or hits quota (with 24h cooldown) |

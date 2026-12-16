@@ -44,6 +44,9 @@ export async function defaultSmtpSender(params: SmtpSendParams): Promise<void> {
     host: params.host,
     port: params.port,
     secure: params.secure,
+    connectionTimeout: 7000,
+    greetingTimeout: 7000,
+    socketTimeout: 12000,
     auth: {
       user: params.user,
       pass: params.pass,
@@ -224,6 +227,7 @@ export async function handleAlertNotifierWebhook(
   ].join('\n');
 
   const deliveries: string[] = [];
+  let smtpErrorMsg: string | null = null;
 
   if (smtpHost && smtpUser && smtpPass && adminAlertEmail) {
     try {
@@ -240,12 +244,8 @@ export async function handleAlertNotifierWebhook(
       });
       deliveries.push('smtp');
     } catch (err) {
-      return {
-        ok: false,
-        statusCode: 502,
-        reason: err instanceof Error ? err.message : 'SMTP delivery failed.',
-        deliveries,
-      };
+      smtpErrorMsg =
+        err instanceof Error ? err.message : 'SMTP delivery failed.';
     }
   }
 
@@ -254,6 +254,8 @@ export async function handleAlertNotifierWebhook(
       const resp = await fetchImpl(gmailWebhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
           to: adminAlertEmail || null,
           subject,
@@ -279,6 +281,15 @@ export async function handleAlertNotifierWebhook(
         deliveries,
       };
     }
+  }
+
+  if (deliveries.length === 0 && smtpErrorMsg) {
+    return {
+      ok: false,
+      statusCode: 502,
+      reason: smtpErrorMsg,
+      deliveries,
+    };
   }
 
   if (deliveries.length === 0) {

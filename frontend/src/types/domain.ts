@@ -430,7 +430,7 @@ export interface TestEmailResult {
   ok: boolean;
   skipped?: boolean;
   reason?: string;
-  channel: 'smtp' | 'gmail_webhook' | 'none';
+  channel: 'smtp' | 'gmail_webhook' | 'brevo_api' | 'resend_api' | 'none';
   recipients: string[];
   sent_count: number;
   failed_recipients: Array<{ email: string; error: string }>;

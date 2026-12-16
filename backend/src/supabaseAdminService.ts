@@ -124,11 +124,18 @@ export interface PushDispatchSummary {
   fcm: FcmSendResult;
 }
 
+export type EmailChannelUsed =
+  | 'smtp'
+  | 'gmail_webhook'
+  | 'brevo_api'
+  | 'resend_api'
+  | 'none';
+
 export interface TestEmailDispatchResult {
   ok: boolean;
   skipped?: boolean;
   reason?: string;
-  channel: 'smtp' | 'gmail_webhook' | 'none';
+  channel: EmailChannelUsed;
   recipients: string[];
   sent_count: number;
   failed_recipients: Array<{ email: string; error: string }>;
@@ -920,7 +927,6 @@ export function createSupabaseAdminClient(
       };
     }
 
-    const smtp = resolveSmtpConfig();
     const envDigestEmails = (process.env.ADMIN_ALERT_EMAIL ?? '')
       .split(/[\s,;]+/)
       .map((s) => s.trim().toLowerCase())
@@ -944,12 +950,12 @@ export function createSupabaseAdminClient(
     ).length;
     const absentEmployees = employees.filter((e) => !checkedInIds.has(e.id));
 
-    if (!smtp.configured || recipients.length === 0) {
+    if (!hasEmailChannelConfigured() || recipients.length === 0) {
       return {
         ok: true,
         skipped: true,
         reason:
-          'SMTP credentials or authorized admin recipients are not configured.',
+          'No email channel configured (set GMAIL_ALERT_WEBHOOK_URL, BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials).',
         ist_date: todayIst,
         recipients,
         approved_staff: employees.length,
@@ -987,17 +993,14 @@ export function createSupabaseAdminClient(
         : 'All approved staff completed check-in today.',
     ].join('\n');
 
-    await smtpSender({
-      host: smtp.smtpHost,
-      port: smtp.smtpPort,
-      secure: smtp.smtpSecure,
-      user: smtp.smtpUser,
-      pass: smtp.smtpPass,
-      from: smtp.alertFromEmail,
+    const digestMail = await sendViaSmtpOrWebhook({
       to: recipients.join(', '),
       subject,
       text: bodyText,
     });
+    if (!digestMail.ok) {
+      throw new Error(digestMail.reason);
+    }
     lastSentDigestIstDate = todayIst;
 
     return {
@@ -1245,40 +1248,157 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const parseFromAddress = (rawFrom: string): { name: string; email: string } => {
+    const match = rawFrom.match(/^\s*([^<]+?)\s*<\s*([^>\s]+)\s*>\s*$/);
+    if (match?.[1] && match?.[2]) {
+      return { name: match[1].trim(), email: match[2].trim() };
+    }
+    const clean = rawFrom.replace(/[<>]/g, '').trim();
+    return {
+      name: 'HSG Telangana HQ',
+      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)
+        ? clean
+        : 'alerts@hsgtelangana.in',
+    };
+  };
+
+  const getEmailRelayEnv = () => ({
+    gmailWebhookUrl: (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim(),
+    brevoApiKey: (process.env.BREVO_API_KEY ?? '').trim(),
+    resendApiKey: (process.env.RESEND_API_KEY ?? '').trim(),
+    webhookSecret: (process.env.WEBHOOK_SHARED_SECRET ?? '').trim(),
+  });
+
+  const hasEmailChannelConfigured = (): boolean => {
+    const smtp = resolveSmtpConfig();
+    const relay = getEmailRelayEnv();
+    return Boolean(
+      relay.gmailWebhookUrl ||
+        relay.brevoApiKey ||
+        relay.resendApiKey ||
+        smtp.configured
+    );
+  };
+
+  const isSmtpNetworkBlockError = (message: string): boolean =>
+    /ETIMEDOUT|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ECONNRESET|connection timeout|timed out/i.test(
+      message
+    );
+
   const sendViaSmtpOrWebhook = async (mail: {
     to: string;
     subject: string;
     text: string;
     html?: string;
   }): Promise<
-    | { ok: true; channel: 'smtp' | 'gmail_webhook' }
-    | { ok: false; reason: string; channel: 'smtp' | 'gmail_webhook' | 'none' }
+    | { ok: true; channel: Exclude<EmailChannelUsed, 'none'> }
+    | {
+        ok: false;
+        reason: string;
+        channel: EmailChannelUsed;
+        connectionBlocked?: boolean;
+      }
   > => {
     const smtp = resolveSmtpConfig();
-    const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
+    const relay = getEmailRelayEnv();
+    const fromParsed = parseFromAddress(smtp.alertFromEmail);
 
-    if (smtp.configured) {
-      await smtpSender({
-        host: smtp.smtpHost,
-        port: smtp.smtpPort,
-        secure: smtp.smtpSecure,
-        user: smtp.smtpUser,
-        pass: smtp.smtpPass,
-        from: smtp.alertFromEmail,
-        to: mail.to,
-        subject: mail.subject,
-        text: mail.text,
-        ...(mail.html ? { html: mail.html } : {}),
-      });
-      return { ok: true, channel: 'smtp' };
+    // 1. Prefer HTTPS port 443 transports first (never blocked on Render Free Tier)
+    if (relay.gmailWebhookUrl) {
+      try {
+        const resp = await fetchImpl(relay.gmailWebhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            to: mail.to,
+            subject: mail.subject,
+            text: mail.text,
+            ...(mail.html ? { html: mail.html } : {}),
+            ...(relay.webhookSecret ? { secret: relay.webhookSecret } : {}),
+          }),
+        });
+        const respText = await resp.text().catch(() => '');
+        if (!resp.ok) {
+          return {
+            ok: false,
+            channel: 'gmail_webhook',
+            reason: respText || `Gmail webhook returned HTTP ${resp.status}.`,
+          };
+        }
+        try {
+          const parsed = JSON.parse(respText) as { ok?: boolean; error?: string };
+          if (parsed.ok === false) {
+            return {
+              ok: false,
+              channel: 'gmail_webhook',
+              reason: parsed.error || 'Gmail Apps Script relay returned ok=false.',
+            };
+          }
+        } catch {
+          // Non-JSON 200 OK (some Apps Script deployments return text)
+        }
+        return { ok: true, channel: 'gmail_webhook' };
+      } catch (err) {
+        return {
+          ok: false,
+          channel: 'gmail_webhook',
+          reason:
+            err instanceof Error
+              ? err.message
+              : 'Gmail Apps Script HTTPS request failed.',
+        };
+      }
     }
 
-    if (gmailWebhookUrl) {
-      const resp = await fetchImpl(gmailWebhookUrl, {
+    if (relay.brevoApiKey) {
+      const toList = mail.to
+        .split(/[\s,;]+/)
+        .map((e) => e.trim())
+        .filter(Boolean)
+        .map((email) => ({ email }));
+      const resp = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'api-key': relay.brevoApiKey,
+        },
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
-          to: mail.to,
+          sender: fromParsed,
+          to: toList,
+          subject: mail.subject,
+          textContent: mail.text,
+          ...(mail.html ? { htmlContent: mail.html } : {}),
+        }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        return {
+          ok: false,
+          channel: 'brevo_api',
+          reason: errText || `Brevo API returned HTTP ${resp.status}.`,
+        };
+      }
+      return { ok: true, channel: 'brevo_api' };
+    }
+
+    if (relay.resendApiKey) {
+      const toList = mail.to
+        .split(/[\s,;]+/)
+        .map((e) => e.trim())
+        .filter(Boolean);
+      const resp = await fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${relay.resendApiKey}`,
+        },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          from: smtp.alertFromEmail,
+          to: toList,
           subject: mail.subject,
           text: mail.text,
           ...(mail.html ? { html: mail.html } : {}),
@@ -1288,18 +1408,48 @@ export function createSupabaseAdminClient(
         const errText = await resp.text().catch(() => '');
         return {
           ok: false,
-          channel: 'gmail_webhook',
-          reason: errText || `Gmail webhook returned HTTP ${resp.status}.`,
+          channel: 'resend_api',
+          reason: errText || `Resend API returned HTTP ${resp.status}.`,
         };
       }
-      return { ok: true, channel: 'gmail_webhook' };
+      return { ok: true, channel: 'resend_api' };
+    }
+
+    // 2. Classic SMTP fallback (works on local dev / VPS / paid Render; blocked on Render Free Tier)
+    if (smtp.configured) {
+      try {
+        await smtpSender({
+          host: smtp.smtpHost,
+          port: smtp.smtpPort,
+          secure: smtp.smtpSecure,
+          user: smtp.smtpUser,
+          pass: smtp.smtpPass,
+          from: smtp.alertFromEmail,
+          to: mail.to,
+          subject: mail.subject,
+          text: mail.text,
+          ...(mail.html ? { html: mail.html } : {}),
+        });
+        return { ok: true, channel: 'smtp' };
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : 'SMTP delivery failed.';
+        const blocked = isSmtpNetworkBlockError(raw);
+        return {
+          ok: false,
+          channel: 'smtp',
+          connectionBlocked: blocked,
+          reason: blocked
+            ? `SMTP port ${smtp.smtpPort} timed out (${raw}). Render Free Tier blocks outbound SMTP ports 465 & 587. Fix: deploy backend/scripts/gmail_apps_script_relay.gs on Google Apps Script and set GMAIL_ALERT_WEBHOOK_URL (or BREVO_API_KEY / RESEND_API_KEY) on Render for instant HTTPS port 443 delivery.`
+            : raw,
+        };
+      }
     }
 
     return {
       ok: false,
       channel: 'none',
       reason:
-        'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured in the backend environment.',
+        'No email channel configured (set GMAIL_ALERT_WEBHOOK_URL, BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials).',
     };
   };
 
@@ -1319,8 +1469,6 @@ export function createSupabaseAdminClient(
     const sentAtIst = `${formatTimestampIst(new Date())} IST`;
     const triggeredBy = input?.triggeredBy?.trim() || 'State HQ Admin Portal';
 
-    const smtp = resolveSmtpConfig();
-    const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
     const samplePayload = renderTestEmailPayload({
       recipientEmail: finalRecipients[0],
       triggeredBy,
@@ -1328,12 +1476,12 @@ export function createSupabaseAdminClient(
       backendUrl: input?.backendUrl,
     });
 
-    if (!smtp.configured && !gmailWebhookUrl) {
+    if (!hasEmailChannelConfigured()) {
       return {
         ok: true,
         skipped: true,
         reason:
-          'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured on the backend server. Add your Gmail App Password in Render Environment Variables to send live emails.',
+          'No email channel configured on Render. Add GMAIL_ALERT_WEBHOOK_URL (free HTTPS Google Apps Script relay in backend/scripts/gmail_apps_script_relay.gs) or BREVO_API_KEY / RESEND_API_KEY in Render Environment Variables.',
         channel: 'none',
         recipients: finalRecipients,
         sent_count: 0,
@@ -1344,9 +1492,7 @@ export function createSupabaseAdminClient(
     }
 
     let sentCount = 0;
-    let usedChannel: 'smtp' | 'gmail_webhook' | 'none' = smtp.configured
-      ? 'smtp'
-      : 'gmail_webhook';
+    let usedChannel: EmailChannelUsed = 'none';
     const failedRecipients: Array<{ email: string; error: string }> = [];
 
     for (const email of finalRecipients) {
@@ -1367,13 +1513,18 @@ export function createSupabaseAdminClient(
           sentCount += 1;
           usedChannel = res.channel;
         } else {
+          usedChannel = res.channel;
           failedRecipients.push({ email, error: res.reason });
+          if (res.connectionBlocked) {
+            break;
+          }
         }
       } catch (err) {
-        failedRecipients.push({
-          email,
-          error: err instanceof Error ? err.message : 'Mail delivery error.',
-        });
+        const msg = err instanceof Error ? err.message : 'Mail delivery error.';
+        failedRecipients.push({ email, error: msg });
+        if (isSmtpNetworkBlockError(msg)) {
+          break;
+        }
       }
     }
 
@@ -1387,9 +1538,13 @@ export function createSupabaseAdminClient(
       subject: samplePayload.subject,
       ...(failedRecipients.length > 0 && sentCount === 0
         ? {
-            reason: `All test emails failed: ${failedRecipients
-              .map((f) => `${f.email} (${f.error})`)
-              .join('; ')}`,
+            reason:
+              failedRecipients.length === 1 &&
+              failedRecipients[0].error.includes('Render Free Tier')
+                ? failedRecipients[0].error
+                : `All test emails failed: ${failedRecipients
+                    .map((f) => `${f.email} (${f.error})`)
+                    .join('; ')}`,
           }
         : {}),
     };
@@ -1579,8 +1734,6 @@ export function createSupabaseAdminClient(
       ])
     );
 
-    const smtp = resolveSmtpConfig();
-    const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
     const pool = getGeminiPool();
 
     const missedPreview = report.missedCheckoutEntries.slice(0, 20).map((m) => ({
@@ -1590,12 +1743,12 @@ export function createSupabaseAdminClient(
       school_name: m.schoolName,
     }));
 
-    if (!dryRun && !smtp.configured && !gmailWebhookUrl) {
+    if (!dryRun && !hasEmailChannelConfigured()) {
       return {
         ok: true,
         skipped: true,
         reason:
-          'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured on the backend server.',
+          'No email channel configured (set GMAIL_ALERT_WEBHOOK_URL, BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials).',
         dry_run: false,
         week_start_ist: weekStartIst,
         week_end_ist: weekEndIst,
@@ -1615,6 +1768,7 @@ export function createSupabaseAdminClient(
     }
 
     let adminEmailSent = false;
+    let firstBlockedError: string | null = null;
     if (!dryRun && shouldSendAdmin && adminRecipients.length > 0) {
       const adminPayload = renderWeeklyAdminEmail(report);
       for (const adminEmail of adminRecipients) {
@@ -1626,8 +1780,36 @@ export function createSupabaseAdminClient(
         });
         if (res.ok) {
           adminEmailSent = true;
+        } else if (res.connectionBlocked) {
+          firstBlockedError = res.reason;
+          break;
         }
       }
+    }
+
+    if (firstBlockedError) {
+      const poolSummary = pool.getSummary();
+      return {
+        ok: false,
+        reason: firstBlockedError,
+        dry_run: false,
+        week_start_ist: weekStartIst,
+        week_end_ist: weekEndIst,
+        approved_staff: report.totalApprovedStaff,
+        properly_attending_count: report.properlyAttendingCount,
+        needs_attention_count: report.needsAttentionCount,
+        missed_checkouts_count: report.totalMissedCheckouts,
+        average_compliance_pct: report.averageCompliancePct,
+        admin_recipients: adminRecipients,
+        admin_email_sent: false,
+        staff_emails_sent: 0,
+        staff_emails_failed: report.totalApprovedStaff,
+        ai_gemini_count: 0,
+        ai_template_fallback_count: 0,
+        gemini_keys_configured: poolSummary.configuredCount,
+        gemini_keys_in_cooldown: poolSummary.cooldownCount,
+        missed_checkouts_preview: missedPreview,
+      };
     }
 
     let staffEmailsSent = 0;
