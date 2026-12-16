@@ -10,6 +10,8 @@ import { createAppServer, startDailyTelemetryRollupScheduler } from '../server.j
 import { createSupabaseAdminClient } from '../supabaseAdminService.js';
 import {
   buildWeeklyAttendanceReport,
+  GEMINI_COOLDOWN_MS,
+  GeminiKeyPool,
   generateStaffWeeklyAiMotivation,
   renderWeeklyAdminEmail,
 } from '../weeklyReportService.js';
@@ -1722,6 +1724,50 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
             (m) => m.to === 'scout1@example.com' && (m.html ?? '').includes('Suresh Naik')
           )
         ).toBe(true);
+
+        // 4. Calling /api/jobs/weekly-reports twice on same IST day without force skips duplicate dispatch
+        sentMails.length = 0;
+        const dupWeeklyRes = await fetch(`${base}/api/jobs/weekly-reports`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-cron-secret': 'cron-weekly-secret',
+          },
+          body: JSON.stringify({ weekEndIst: '2026-12-13' }),
+        });
+        expect(dupWeeklyRes.status).toBe(200);
+        const dupWeeklyJson = (await dupWeeklyRes.json()) as {
+          ok: boolean;
+          skipped?: boolean;
+          reason?: string;
+        };
+        expect(dupWeeklyJson.ok).toBe(true);
+        expect(dupWeeklyJson.skipped).toBe(true);
+        expect(sentMails).toHaveLength(0);
+
+        // 5. ?async=true returns 202 Accepted immediately for cron-job.org 30s timeout safety
+        const asyncRes = await fetch(
+          `${base}/api/jobs/weekly-reports?async=true`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-cron-secret': 'cron-weekly-secret',
+            },
+            body: JSON.stringify({ weekEndIst: '2026-12-13', dryRun: true }),
+          }
+        );
+        expect(asyncRes.status).toBe(202);
+        const asyncJson = (await asyncRes.json()) as {
+          ok: boolean;
+          queued: boolean;
+          job: string;
+        };
+        expect(asyncJson).toEqual({
+          ok: true,
+          queued: true,
+          job: 'weekly-reports',
+        });
       } finally {
         await new Promise<void>((resolve, reject) => {
           server.close((err) => (err ? reject(err) : resolve()));
@@ -1730,5 +1776,122 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('GeminiKeyPool rotates across 3 API keys on errors and enforces 24-hour cooldown on quota hits', async () => {
+    const sampleMetric = buildWeeklyAttendanceReport({
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      holidays: [],
+      overrides: [],
+      leaves: [],
+      schools: [{ id: 's1', name: 'Narepally Campus' }],
+      employees: [
+        {
+          id: 'e1',
+          email: 'scout@hsgtg.in',
+          full_name: 'Kiran Verma',
+          hsg_id: 'HSG/TS/022',
+          designation: 'Scout Master',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+      ],
+      attendance: [],
+    }).staffMetrics[0];
+
+    let nowMs = 1_797_000_000_000;
+    const pool = new GeminiKeyPool(['key-one', 'key-two', 'key-three'], () => nowMs);
+    const attemptedKeys: string[] = [];
+
+    const validJsonBody = (headline: string) =>
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    headline,
+                    summaryText:
+                      'Namaste Kiran, your service with Hindustan Scouts & Guides Telangana at Narepally Campus builds student discipline and community trust every single week.\n\nStart Monday with an on-time geofenced Check-In and lock Check-Out cleanly before departure.',
+                    actionTip: 'Capture Check-In and Check-Out selfies at campus gate.',
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+    let failKeyTwoToo = false;
+    let failAllThree = false;
+    const rotatingFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const keyUsed = new URL(url).searchParams.get('key') ?? '';
+      attemptedKeys.push(keyUsed);
+
+      if (failAllThree) {
+        return new Response('quota exceeded', { status: 429 });
+      }
+      if (keyUsed === 'key-one') {
+        return new Response(
+          JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED' } }),
+          { status: 429 }
+        );
+      }
+      if (keyUsed === 'key-two' && failKeyTwoToo) {
+        return new Response('server overloaded', { status: 503 });
+      }
+      return new Response(validJsonBody(`Rotated via ${keyUsed}`), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    // 1. Key 1 hits 429 -> immediately rotates to Key 2 and succeeds
+    const r1 = await generateStaffWeeklyAiMotivation({
+      staff: sampleMetric,
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      geminiKeyPool: pool,
+      fetchImpl: rotatingFetch,
+    });
+    expect(r1.engine).toBe('gemini-2.5-flash');
+    expect(r1.headline).toBe('Rotated via key-two');
+    expect(attemptedKeys).toEqual(['key-one', 'key-two']);
+
+    // 2. 1 hour later: Key 1 stays in 24h cooldown, so Key 2 runs directly without wasting a request
+    attemptedKeys.length = 0;
+    nowMs += 60 * 60 * 1000;
+    failKeyTwoToo = true;
+    const r2 = await generateStaffWeeklyAiMotivation({
+      staff: sampleMetric,
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      geminiKeyPool: pool,
+      fetchImpl: rotatingFetch,
+    });
+    // Key 2 errored with 503, so it rotated to Key 3 automatically
+    expect(r2.engine).toBe('gemini-2.5-flash');
+    expect(r2.headline).toBe('Rotated via key-three');
+    expect(attemptedKeys).toEqual(['key-two', 'key-three']);
+
+    const midSummary = pool.getSummary();
+    expect(midSummary.slots[0].active).toBe(false);
+    expect(midSummary.slots[0].cooldownRemainingMinutes).toBeGreaterThan(22 * 60);
+
+    // 3. After full 24h cooldown elapses, Key 1 automatically comes back as active
+    nowMs += GEMINI_COOLDOWN_MS + 1000;
+    expect(pool.getSummary().slots[0].active).toBe(true);
+
+    // 4. If all 3 keys error/limit, falls back cleanly to coaching_template
+    failAllThree = true;
+    const r3 = await generateStaffWeeklyAiMotivation({
+      staff: sampleMetric,
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      geminiKeyPool: pool,
+      fetchImpl: rotatingFetch,
+    });
+    expect(r3.engine).toBe('coaching_template');
+    expect(pool.getSummary().cooldownCount).toBe(3);
   });
 });

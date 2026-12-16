@@ -459,11 +459,164 @@ export function buildCoachingTemplateSummary(
   };
 }
 
+export const GEMINI_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const GEMINI_TRANSIENT_BACKOFF_MS = 15 * 60 * 1000;
+
+export interface GeminiKeySlotInput {
+  slotName: string;
+  apiKey: string;
+}
+
+export interface GeminiKeySlotStatus {
+  slotName: string;
+  active: boolean;
+  cooldownUntilMs: number;
+  cooldownUntilIso: string | null;
+  cooldownRemainingMinutes: number;
+  successCount: number;
+  errorCount: number;
+  lastError: string | null;
+}
+
+export function resolveGeminiApiKeySlots(
+  candidates?: Array<string | undefined | null>
+): GeminiKeySlotInput[] {
+  const seen = new Set<string>();
+  const out: GeminiKeySlotInput[] = [];
+  const list = candidates ?? [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+    ...(process.env.GEMINI_API_KEYS ?? '').split(/[\s,;]+/),
+  ];
+
+  const defaultLabels = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'];
+  let idx = 0;
+  for (const raw of list) {
+    for (const part of String(raw ?? '').split(/[\s,;]+/)) {
+      const cleaned = part.trim();
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      const slotName =
+        idx < defaultLabels.length ? defaultLabels[idx] : `GEMINI_API_KEY_${idx + 1}`;
+      out.push({ slotName, apiKey: cleaned });
+      idx += 1;
+    }
+  }
+  return out;
+}
+
+export function isGeminiQuotaOrFatalStatus(
+  statusCode: number | undefined,
+  detailText: string
+): boolean {
+  if (
+    statusCode === 429 ||
+    statusCode === 401 ||
+    statusCode === 403 ||
+    statusCode === 400
+  ) {
+    return true;
+  }
+  return /RESOURCE_EXHAUSTED|quota|rate.?limit|exceeded|billing|API_KEY_INVALID|expired|permission/i.test(
+    detailText
+  );
+}
+
+export class GeminiKeyPool {
+  private readonly nowFn: () => number;
+  private readonly slots: Array<{
+    slotName: string;
+    apiKey: string;
+    cooldownUntilMs: number;
+    successCount: number;
+    errorCount: number;
+    lastError: string | null;
+  }>;
+
+  constructor(
+    candidates?: Array<string | undefined | null>,
+    nowFn: () => number = () => Date.now()
+  ) {
+    this.nowFn = nowFn;
+    this.slots = resolveGeminiApiKeySlots(candidates).map((s) => ({
+      slotName: s.slotName,
+      apiKey: s.apiKey,
+      cooldownUntilMs: 0,
+      successCount: 0,
+      errorCount: 0,
+      lastError: null,
+    }));
+  }
+
+  hasAnyKeys(): boolean {
+    return this.slots.length > 0;
+  }
+
+  getAvailableSlots(): Array<{ slotName: string; apiKey: string }> {
+    const now = this.nowFn();
+    return this.slots
+      .filter((s) => s.cooldownUntilMs <= now)
+      .map((s) => ({ slotName: s.slotName, apiKey: s.apiKey }));
+  }
+
+  markSuccess(apiKey: string): void {
+    const slot = this.slots.find((s) => s.apiKey === apiKey);
+    if (!slot) return;
+    slot.successCount += 1;
+    slot.cooldownUntilMs = 0;
+    slot.lastError = null;
+  }
+
+  markError(apiKey: string, reason: string, statusCode?: number): void {
+    const slot = this.slots.find((s) => s.apiKey === apiKey);
+    if (!slot) return;
+    const now = this.nowFn();
+    const is24h = isGeminiQuotaOrFatalStatus(statusCode, reason);
+    const durationMs = is24h ? GEMINI_COOLDOWN_MS : GEMINI_TRANSIENT_BACKOFF_MS;
+    slot.errorCount += 1;
+    slot.lastError = reason.slice(0, 240);
+    slot.cooldownUntilMs = now + durationMs;
+  }
+
+  getSummary(): {
+    configuredCount: number;
+    activeCount: number;
+    cooldownCount: number;
+    slots: GeminiKeySlotStatus[];
+  } {
+    const now = this.nowFn();
+    const statuses: GeminiKeySlotStatus[] = this.slots.map((s) => {
+      const active = s.cooldownUntilMs <= now;
+      const remainingMs = active ? 0 : s.cooldownUntilMs - now;
+      return {
+        slotName: s.slotName,
+        active,
+        cooldownUntilMs: active ? 0 : s.cooldownUntilMs,
+        cooldownUntilIso: active ? null : new Date(s.cooldownUntilMs).toISOString(),
+        cooldownRemainingMinutes: Math.ceil(remainingMs / 60_000),
+        successCount: s.successCount,
+        errorCount: s.errorCount,
+        lastError: s.lastError,
+      };
+    });
+    const activeCount = statuses.filter((s) => s.active).length;
+    return {
+      configuredCount: statuses.length,
+      activeCount,
+      cooldownCount: statuses.length - activeCount,
+      slots: statuses,
+    };
+  }
+}
+
 export async function generateStaffWeeklyAiMotivation(params: {
   staff: WeeklyStaffMetric;
   weekStartIst: string;
   weekEndIst: string;
   geminiApiKey?: string;
+  geminiApiKeys?: string[];
+  geminiKeyPool?: GeminiKeyPool;
   fetchImpl?: typeof fetch;
 }): Promise<StaffWeeklyAiSummary> {
   const fallback = buildCoachingTemplateSummary(
@@ -472,8 +625,15 @@ export async function generateStaffWeeklyAiMotivation(params: {
     params.weekEndIst
   );
 
-  const apiKey = params.geminiApiKey?.trim() ?? '';
-  if (!apiKey) {
+  const pool =
+    params.geminiKeyPool ??
+    new GeminiKeyPool([
+      ...(params.geminiApiKeys ?? []),
+      ...(params.geminiApiKey ? [params.geminiApiKey] : []),
+    ]);
+
+  const availableSlots = pool.getAvailableSlots();
+  if (availableSlots.length === 0) {
     return fallback;
   }
 
@@ -503,61 +663,78 @@ export async function generateStaffWeeklyAiMotivation(params: {
     }),
   ].join('\n');
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const response = await fetchFn(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: promptText }] }],
-        generationConfig: {
-          temperature: 0.45,
-          maxOutputTokens: 350,
-          responseMimeType: 'application/json',
-        },
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
+  for (const slot of availableSlots) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(slot.apiKey)}`;
+      const response = await fetchFn(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: promptText }] }],
+          generationConfig: {
+            temperature: 0.45,
+            maxOutputTokens: 350,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
 
-    if (!response.ok) {
-      return fallback;
-    }
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        pool.markError(
+          slot.apiKey,
+          `HTTP ${response.status}: ${errBody || 'Gemini API error'}`,
+          response.status
+        );
+        continue;
+      }
 
-    const payload = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const raw = payload.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
-    if (!raw) return fallback;
-
-    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleaned) as Partial<{
-      headline: string;
-      summaryText: string;
-      actionTip: string;
-    }>;
-
-    if (
-      typeof parsed.headline === 'string' &&
-      typeof parsed.summaryText === 'string' &&
-      parsed.summaryText.trim().length >= 30
-    ) {
-      return {
-        engine: 'gemini-2.5-flash',
-        headline: parsed.headline.trim().slice(0, 120),
-        summaryText: parsed.summaryText.trim().slice(0, 1500),
-        actionTip:
-          typeof parsed.actionTip === 'string' && parsed.actionTip.trim().length > 0
-            ? parsed.actionTip.trim().slice(0, 300)
-            : fallback.actionTip,
+      const payload = (await response.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
       };
-    }
+      const raw = payload.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? '';
+      if (!raw) {
+        pool.markError(slot.apiKey, 'Empty candidate output from Gemini.');
+        continue;
+      }
 
-    return fallback;
-  } catch {
-    return fallback;
+      const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const parsed = JSON.parse(cleaned) as Partial<{
+        headline: string;
+        summaryText: string;
+        actionTip: string;
+      }>;
+
+      if (
+        typeof parsed.headline === 'string' &&
+        typeof parsed.summaryText === 'string' &&
+        parsed.summaryText.trim().length >= 30
+      ) {
+        pool.markSuccess(slot.apiKey);
+        return {
+          engine: 'gemini-2.5-flash',
+          headline: parsed.headline.trim().slice(0, 120),
+          summaryText: parsed.summaryText.trim().slice(0, 1500),
+          actionTip:
+            typeof parsed.actionTip === 'string' && parsed.actionTip.trim().length > 0
+              ? parsed.actionTip.trim().slice(0, 300)
+              : fallback.actionTip,
+        };
+      }
+
+      pool.markError(slot.apiKey, 'Invalid JSON schema returned by Gemini.');
+    } catch (err) {
+      pool.markError(
+        slot.apiKey,
+        err instanceof Error ? err.message : 'Network/timeout error calling Gemini.'
+      );
+    }
   }
+
+  return fallback;
 }
 
 export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {

@@ -57,7 +57,10 @@ Open **Render → `hsg-backend` → Environment** and set/verify every key below
 | `SMTP_USER` | Your Gmail sender ID *(e.g. `hindustanscoutsandguidestg@gmail.com`)* |
 | `SMTP_PASS` | Your Gmail **16-character App Password** *(Google Account → Security → 2-Step Verification → App passwords)* |
 | `ALERT_FROM_EMAIL` | `HSG Telangana HQ <hindustanscoutsandguidestg@gmail.com>` |
-| `GEMINI_API_KEY` | *(Optional)* Google AI Studio key for Gemini 2.5 Flash staff coaching prose *(falls back cleanly to HSG templates if omitted)* |
+| `GEMINI_API_KEY` | *(Optional)* Primary Google AI Studio key for Gemini 2.5 Flash staff coaching prose |
+| `GEMINI_API_KEY_2` | *(Optional)* 1st backup Gemini API key — auto-used immediately if `GEMINI_API_KEY` errors or hits quota (with 24h cooldown) |
+| `GEMINI_API_KEY_3` | *(Optional)* 2nd backup Gemini API key — auto-used if both `GEMINI_API_KEY` and `GEMINI_API_KEY_2` fail (if all 3 fail, falls back cleanly to HSG templates) |
+| `ENABLE_AUTO_EMAIL_CRON` | `false` *(Recommended when using `cron-job.org` so internal 15-min timer lets `cron-job.org` send at exact IST times)* |
 | `FIREBASE_PROJECT_ID` | `hsgtg-a5c04` |
 | `FIREBASE_CLIENT_EMAIL` | `firebase-adminsdk-fbsvc@hsgtg-a5c04.iam.gserviceaccount.com` |
 | `FIREBASE_PRIVATE_KEY` | Paste the `private_key` value from your downloaded `hsgtg-a5c04-firebase-adminsdk-*.json` file |
@@ -112,11 +115,13 @@ To prevent Render Free Tier from sleeping and guarantee exact IST email dispatch
 | Schedule (IST / UTC) | Method | URL | Headers Required |
 | --- | --- | --- | --- |
 | Every **12 minutes** *(Keep-Alive)* | `GET` | `https://hsg-backend-snox.onrender.com/health` | None *(never saves telemetry)* |
-| Every **12 minutes** *(Frontend Optional)* | `GET` | `https://hindusthanscoutsandguidestg.onvoroa.com/health` | None *(never saves telemetry)* |
+| Every **12 minutes** *(Frontend Optional)* | `GET` | `https://hindusthanscoutsandguidestg.onvoroa.com/health.json` | None *(static 200 JSON, never saves telemetry)* |
 | Daily **`20:05 IST`** (`14:35 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/telemetry-rollup` | `x-cron-secret: <YOUR_CRON_SECRET>` |
-| Daily **`20:10 IST`** (`14:40 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/nightly-digest` | `x-cron-secret: <YOUR_CRON_SECRET>` |
-| **Mondays `08:00 IST`** (`02:30 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/weekly-reports` | `x-cron-secret: <YOUR_CRON_SECRET>` |
-| **Sundays `23:30 IST`** (`18:00 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/archive-to-firebase` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`20:10 IST`** (`14:40 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/nightly-digest?async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| **Mondays `08:00 IST`** (`02:30 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/weekly-reports?async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| **Sundays `23:30 IST`** (`18:00 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/archive-to-firebase?async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+
+> **Why `?async=true` on email/archive cron URLs?** `cron-job.org` free tier aborts HTTP requests after 30 seconds. `?async=true` returns `202 Accepted` immediately while Render finishes Gemini summaries + SMTP/Firestore dispatch cleanly in background, and Render shares same-day IST dedupe so no duplicate mails go out.
 
 ---
 

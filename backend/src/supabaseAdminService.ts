@@ -16,6 +16,7 @@ import {
   DEFAULT_HQ_WEEKLY_ADMIN_EMAILS,
   DEFAULT_TEST_EMAIL_RECIPIENTS,
   formatTimestampIst,
+  GeminiKeyPool,
   generateStaffWeeklyAiMotivation,
   getIsoDayOfWeek,
   renderTestEmailPayload,
@@ -37,6 +38,8 @@ export interface SupabaseAdminServiceConfig {
   smtpSender?: SmtpSender;
   firebaseConfig?: FirebaseServiceConfig;
   geminiApiKey?: string;
+  geminiApiKeys?: string[];
+  nowFn?: () => number;
 }
 
 export type AdminAuthResult =
@@ -151,6 +154,8 @@ export interface WeeklyReportsRunResult {
   staff_emails_failed: number;
   ai_gemini_count: number;
   ai_template_fallback_count: number;
+  gemini_keys_configured?: number;
+  gemini_keys_in_cooldown?: number;
   missed_checkouts_preview: Array<{
     full_name: string;
     hsg_id: string;
@@ -384,6 +389,22 @@ export function createSupabaseAdminClient(
     fetchImpl,
     ...config.firebaseConfig,
   });
+  let geminiPool: GeminiKeyPool | null = null;
+  let lastSentDigestIstDate = '';
+  let lastSentWeeklyIstDate = '';
+
+  const getGeminiPool = (): GeminiKeyPool => {
+    if (!geminiPool) {
+      const explicitList =
+        config.geminiApiKeys !== undefined
+          ? config.geminiApiKeys
+          : config.geminiApiKey !== undefined
+            ? [config.geminiApiKey]
+            : undefined;
+      geminiPool = new GeminiKeyPool(explicitList, config.nowFn);
+    }
+    return geminiPool;
+  };
 
   const translatePermissionError = (rawMessage: string): string => {
     if (/42501|permission denied/i.test(rawMessage)) {
@@ -838,6 +859,21 @@ export function createSupabaseAdminClient(
     }
 
     const todayIst = getServerTimePayload().istDate;
+    if (!input?.force && lastSentDigestIstDate === todayIst) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: `Nightly HQ digest was already dispatched today (${todayIst} IST).`,
+        ist_date: todayIst,
+        recipients: [],
+        approved_staff: 0,
+        present_full: 0,
+        present_half: 0,
+        absent_count: 0,
+        unresolved_alerts: 0,
+      };
+    }
+
     const [
       cfgRows,
       adminRows,
@@ -885,12 +921,14 @@ export function createSupabaseAdminClient(
     }
 
     const smtp = resolveSmtpConfig();
+    const envDigestEmails = (process.env.ADMIN_ALERT_EMAIL ?? '')
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
     const recipients = Array.from(
       new Set([
         ...adminRows.map((a) => a.email.trim().toLowerCase()).filter(Boolean),
-        ...(process.env.ADMIN_ALERT_EMAIL
-          ? [process.env.ADMIN_ALERT_EMAIL.trim().toLowerCase()]
-          : []),
+        ...envDigestEmails,
       ])
     );
 
@@ -960,6 +998,7 @@ export function createSupabaseAdminClient(
       subject,
       text: bodyText,
     });
+    lastSentDigestIstDate = todayIst;
 
     return {
       ok: true,
@@ -1425,6 +1464,33 @@ export function createSupabaseAdminClient(
     const { weekStartIst, weekEndIst } = computeWeeklyWindowIst(input?.weekEndIst);
     const lookbackStartIst = shiftIsoDate(weekEndIst, -45);
     const dryRun = Boolean(input?.dryRun);
+    const todayIst = getServerTimePayload().istDate;
+
+    if (!input?.force && !dryRun && lastSentWeeklyIstDate === todayIst) {
+      const poolSummary = getGeminiPool().getSummary();
+      return {
+        ok: true,
+        skipped: true,
+        reason: `Weekly HQ & AI staff report was already dispatched today (${todayIst} IST).`,
+        dry_run: false,
+        week_start_ist: weekStartIst,
+        week_end_ist: weekEndIst,
+        approved_staff: 0,
+        properly_attending_count: 0,
+        needs_attention_count: 0,
+        missed_checkouts_count: 0,
+        average_compliance_pct: 0,
+        admin_recipients: [],
+        admin_email_sent: false,
+        staff_emails_sent: 0,
+        staff_emails_failed: 0,
+        ai_gemini_count: 0,
+        ai_template_fallback_count: 0,
+        gemini_keys_configured: poolSummary.configuredCount,
+        gemini_keys_in_cooldown: poolSummary.cooldownCount,
+        missed_checkouts_preview: [],
+      };
+    }
 
     const [
       cfgRows,
@@ -1515,11 +1581,7 @@ export function createSupabaseAdminClient(
 
     const smtp = resolveSmtpConfig();
     const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
-    const geminiApiKey = (
-      config.geminiApiKey ??
-      process.env.GEMINI_API_KEY ??
-      ''
-    ).trim();
+    const pool = getGeminiPool();
 
     const missedPreview = report.missedCheckoutEntries.slice(0, 20).map((m) => ({
       full_name: m.fullName,
@@ -1579,7 +1641,7 @@ export function createSupabaseAdminClient(
           staff,
           weekStartIst,
           weekEndIst,
-          geminiApiKey,
+          geminiKeyPool: pool,
           fetchImpl,
         });
         if (aiSummary.engine === 'gemini-2.5-flash') {
@@ -1617,6 +1679,11 @@ export function createSupabaseAdminClient(
       }
     }
 
+    if (!dryRun && (adminEmailSent || staffEmailsSent > 0)) {
+      lastSentWeeklyIstDate = todayIst;
+    }
+
+    const poolSummary = pool.getSummary();
     return {
       ok: true,
       dry_run: dryRun,
@@ -1633,6 +1700,8 @@ export function createSupabaseAdminClient(
       staff_emails_failed: staffEmailsFailed,
       ai_gemini_count: aiGeminiCount,
       ai_template_fallback_count: aiTemplateFallbackCount,
+      gemini_keys_configured: poolSummary.configuredCount,
+      gemini_keys_in_cooldown: poolSummary.cooldownCount,
       missed_checkouts_preview: missedPreview,
     };
   };

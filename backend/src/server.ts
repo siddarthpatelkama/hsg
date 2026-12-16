@@ -475,11 +475,34 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         return;
       }
 
-      let body: { force?: unknown } = {};
+      let body: { force?: unknown; async?: unknown } = {};
       try {
-        body = await readJsonBody<{ force?: unknown }>(req);
+        body = await readJsonBody<{ force?: unknown; async?: unknown }>(req);
       } catch {
         // Ignore empty body safely
+      }
+
+      const runAsync =
+        parsedUrl.searchParams.get('async') === 'true' ||
+        Boolean(body.async);
+
+      if (runAsync) {
+        void adminClient
+          .sendNightlyHqDigest({ force: Boolean(body.force) })
+          .catch((err) =>
+            console.warn(
+              '[hsg-nightly-digest async]',
+              err instanceof Error ? err.message : err
+            )
+          );
+        writeJson(
+          req,
+          res,
+          202,
+          { ok: true, queued: true, job: 'nightly-digest' },
+          allowedOrigins
+        );
+        return;
       }
 
       try {
@@ -607,20 +630,55 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         retentionDays?: unknown;
         includeAuditLogs?: unknown;
         dryRun?: unknown;
+        async?: unknown;
       } = {};
       try {
         body = await readJsonBody<{
           retentionDays?: unknown;
           includeAuditLogs?: unknown;
           dryRun?: unknown;
+          async?: unknown;
         }>(req);
       } catch {
         // Optional body
       }
 
+      const runAsync =
+        parsedUrl.searchParams.get('async') === 'true' ||
+        Boolean(body.async);
+
       try {
         if (!adminClient.archiveToFirebase) {
           throw new Error('Firebase archival service is not initialized.');
+        }
+        if (runAsync) {
+          void adminClient
+            .archiveToFirebase({
+              retentionDays:
+                typeof body.retentionDays === 'number'
+                  ? body.retentionDays
+                  : undefined,
+              includeAuditLogs:
+                typeof body.includeAuditLogs === 'boolean'
+                  ? body.includeAuditLogs
+                  : undefined,
+              dryRun:
+                typeof body.dryRun === 'boolean' ? body.dryRun : undefined,
+            })
+            .catch((err) =>
+              console.warn(
+                '[hsg-firebase-archive async]',
+                err instanceof Error ? err.message : err
+              )
+            );
+          writeJson(
+            req,
+            res,
+            202,
+            { ok: true, queued: true, job: 'archive-to-firebase' },
+            allowedOrigins
+          );
+          return;
         }
         const summary = await adminClient.archiveToFirebase({
           retentionDays:
@@ -787,6 +845,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         sendAdmin?: unknown;
         sendStaffAi?: unknown;
         force?: unknown;
+        async?: unknown;
       } = {};
       try {
         body = await readJsonBody<{
@@ -795,16 +854,21 @@ export function createAppServer(options: AppServerOptions = {}): Server {
           sendAdmin?: unknown;
           sendStaffAi?: unknown;
           force?: unknown;
+          async?: unknown;
         }>(req);
       } catch {
         // Optional body
       }
 
+      const runAsync =
+        parsedUrl.searchParams.get('async') === 'true' ||
+        Boolean(body.async);
+
       try {
         if (!adminClient.sendWeeklyReports) {
           throw new Error('Weekly report dispatcher is not initialized.');
         }
-        const summary = await adminClient.sendWeeklyReports({
+        const reportArgs = {
           weekEndIst:
             typeof body.weekEndIst === 'string' ? body.weekEndIst : undefined,
           dryRun: typeof body.dryRun === 'boolean' ? body.dryRun : undefined,
@@ -813,7 +877,26 @@ export function createAppServer(options: AppServerOptions = {}): Server {
           sendStaffAi:
             typeof body.sendStaffAi === 'boolean' ? body.sendStaffAi : undefined,
           force: typeof body.force === 'boolean' ? body.force : undefined,
-        });
+        };
+        if (runAsync) {
+          void adminClient
+            .sendWeeklyReports(reportArgs)
+            .catch((err) =>
+              console.warn(
+                '[hsg-weekly-reports async]',
+                err instanceof Error ? err.message : err
+              )
+            );
+          writeJson(
+            req,
+            res,
+            202,
+            { ok: true, queued: true, job: 'weekly-reports' },
+            allowedOrigins
+          );
+          return;
+        }
+        const summary = await adminClient.sendWeeklyReports(reportArgs);
         writeJson(req, res, 200, summary, allowedOrigins);
       } catch (err) {
         writeJson(
@@ -890,12 +973,15 @@ export function startDailyTelemetryRollupScheduler(
       return false;
     }
 
+    const allowAutoEmailCron = process.env.ENABLE_AUTO_EMAIL_CRON !== 'false';
     const needRollup = lastRunIstDate !== todayIst;
     const needDigest =
+      allowAutoEmailCron &&
       Boolean(adminClient.sendNightlyHqDigest) &&
       isAfterDigestHour &&
       lastDigestIstDate !== todayIst;
     const needWeekly =
+      allowAutoEmailCron &&
       Boolean(adminClient.sendWeeklyReports) &&
       isMondayMorningIst &&
       lastWeeklyIstDate !== todayIst;
@@ -978,7 +1064,8 @@ const isDirectExecution =
 
 if (isDirectExecution) {
   const port = Number(process.env.PORT ?? 8787);
-  const server = createAppServer();
+  const sharedAdminClient = createSupabaseAdminClient();
+  const server = createAppServer({ supabaseAdminClient: sharedAdminClient });
   server.listen(port, () => {
     console.log(
       `[hsg-telangana-backend] listening on http://localhost:${port}`
@@ -990,6 +1077,6 @@ if (isDirectExecution) {
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() &&
     process.env.ENABLE_AUTO_TELEMETRY_ROLLUP !== 'false'
   ) {
-    startDailyTelemetryRollupScheduler();
+    startDailyTelemetryRollupScheduler(sharedAdminClient);
   }
 }
