@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   createServer,
   type IncomingMessage,
@@ -909,6 +910,56 @@ export function createAppServer(options: AppServerOptions = {}): Server {
               err instanceof Error
                 ? err.message
                 : 'Weekly HQ & AI staff report job failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    // TEMPORARY one-time verification endpoint (removed immediately after live 3-mail dispatch)
+    if (method === 'POST' && urlPath === '/api/temp-send-three-ai-samples') {
+      const provided = String(req.headers['x-preview-secret'] ?? '').trim();
+      const expectedDigest =
+        '28b7de9c09ed231e3e8449df15b5615e860439cdd810c303aa58faf7fd80310f';
+      const providedDigest = crypto
+        .createHash('sha256')
+        .update(provided)
+        .digest('hex');
+      const validSecret =
+        provided.length > 0 &&
+        crypto.timingSafeEqual(
+          Buffer.from(providedDigest, 'utf8'),
+          Buffer.from(expectedDigest, 'utf8')
+        );
+      if (!validSecret) {
+        writeJson(
+          req,
+          res,
+          401,
+          { ok: false, error: 'Unauthorized temporary preview call.' },
+          allowedOrigins
+        );
+        return;
+      }
+
+      try {
+        if (!adminClient.sendThreeSampleAiPreviews) {
+          throw new Error('Preview dispatcher missing.');
+        }
+        const result = await adminClient.sendThreeSampleAiPreviews(
+          'siddarthpatelkama9@gmail.com'
+        );
+        writeJson(req, res, 200, result, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error ? err.message : 'Preview sample send failed.',
           },
           allowedOrigins
         );

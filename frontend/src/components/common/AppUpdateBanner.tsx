@@ -42,12 +42,12 @@ export const AppUpdateBanner: React.FC = () => {
           <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <div className="min-w-0">
             <span className="font-bold">
-              Update Available: v{updateInfo.latestVersionName} (Build{' '}
+              Direct Update Ready: v{updateInfo.latestVersionName} (Build{' '}
               {updateInfo.latestVersionCode})
             </span>{' '}
             <span className="text-amber-900">
-              — You are on v{updateInfo.currentVersionName} (Build{' '}
-              {updateInfo.currentVersionCode}). {updateInfo.notes}
+              — Jump straight from v{updateInfo.currentVersionName} (Build{' '}
+              {updateInfo.currentVersionCode}) in one update. {updateInfo.notes}
             </span>
           </div>
         </div>
@@ -61,7 +61,9 @@ export const AppUpdateBanner: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B2545] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#133560]"
           >
             <Download className="h-3.5 w-3.5" />
-            Update in Chrome
+            {/\.apk(\?|$)/i.test(updateInfo.downloadUrl)
+              ? 'Download Latest APK'
+              : 'Install Latest Update'}
             <ExternalLink className="h-3 w-3" />
           </button>
 

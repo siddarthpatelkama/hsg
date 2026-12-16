@@ -1054,7 +1054,11 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
 
     const banner = await screen.findByTestId('app-update-banner');
     expect(banner.textContent).toMatch(/v1\.2 \(Build 3\)/);
-    fireEvent.click(screen.getByRole('button', { name: /Update in Chrome/i }));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Install Latest Update|Download Latest APK/i,
+      })
+    );
 
     expect(openExtSpy).toHaveBeenCalledWith(
       'https://github.com/siddarthpatelkama/hsg/releases'

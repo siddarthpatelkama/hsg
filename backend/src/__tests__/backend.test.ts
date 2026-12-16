@@ -9,11 +9,13 @@ import { executeTelemetryRollupJob } from '../jobs/telemetryRollupJob.js';
 import { createAppServer, startDailyTelemetryRollupScheduler } from '../server.js';
 import { createSupabaseAdminClient } from '../supabaseAdminService.js';
 import {
+  attachWeekOverWeekComparison,
   buildWeeklyAttendanceReport,
   GEMINI_COOLDOWN_MS,
   GeminiKeyPool,
   generateStaffWeeklyAiMotivation,
   renderWeeklyAdminEmail,
+  renderWeeklyStaffEmail,
 } from '../weeklyReportService.js';
 import {
   handleAlertNotifierWebhook,
@@ -1423,7 +1425,7 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
     const adminMail = renderWeeklyAdminEmail(report);
     expect(adminMail.subject).toContain('1 Missed Check-Outs');
     expect(adminMail.html).toContain('Daud Sushmita');
-    expect(adminMail.html).toContain('DOC Requested (Pending HQ)');
+    expect(adminMail.html).toContain('DOC Pending HQ');
     expect(adminMail.text).toContain('Arjun Rao');
   });
 
@@ -1959,5 +1961,100 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('attachWeekOverWeekComparison & mobile-first renderWeeklyAdminEmail / renderWeeklyStaffEmail include deltas and responsive layout', () => {
+    const prevReport = buildWeeklyAttendanceReport({
+      weekStartIst: '2026-12-03',
+      weekEndIst: '2026-12-09',
+      holidays: [],
+      overrides: [],
+      leaves: [],
+      schools: [{ id: 's1', name: 'Medipalli Campus' }],
+      employees: [
+        {
+          id: 'e1',
+          email: 'e1@hsgtg.in',
+          full_name: 'Arjun Rao',
+          hsg_id: 'HSG/TS/001',
+          designation: 'Scout Master',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+      ],
+      attendance: [
+        {
+          employee_id: 'e1',
+          attendance_date: '2026-12-04',
+          attendance_type: 'full_day',
+          checkin_at: '2026-12-04T03:30:00Z',
+          checkout_at: '2026-12-04T11:30:00Z',
+          doc_closure_status: 'none',
+          school_id: 's1',
+        },
+      ],
+    });
+
+    const currRaw = buildWeeklyAttendanceReport({
+      weekStartIst: '2026-12-10',
+      weekEndIst: '2026-12-16',
+      holidays: [],
+      overrides: [],
+      leaves: [],
+      schools: [{ id: 's1', name: 'Medipalli Campus' }],
+      employees: [
+        {
+          id: 'e1',
+          email: 'e1@hsgtg.in',
+          full_name: 'Arjun Rao',
+          hsg_id: 'HSG/TS/001',
+          designation: 'Scout Master',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+      ],
+      attendance: [
+        ...['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-14', '2026-12-15', '2026-12-16'].map((d) => ({
+          employee_id: 'e1',
+          attendance_date: d,
+          attendance_type: 'full_day' as const,
+          checkin_at: `${d}T03:30:00Z`,
+          checkout_at: `${d}T11:30:00Z`,
+          doc_closure_status: 'none',
+          school_id: 's1',
+        })),
+      ],
+    });
+
+    const compared = attachWeekOverWeekComparison(currRaw, prevReport);
+    expect(compared.staffMetrics[0].previousCompliancePct).toBe(16.7);
+    expect(compared.staffMetrics[0].complianceDeltaPct).toBe(83.3);
+    expect(compared.averageComplianceDeltaPct).toBe(83.3);
+
+    const adminEmail = renderWeeklyAdminEmail(compared);
+    expect(adminEmail.html).toContain('viewport');
+    expect(adminEmail.html).toContain('#0f766e');
+    expect(adminEmail.html).toContain('#d97706');
+    expect(adminEmail.html).toContain('Last Wk:');
+    expect(adminEmail.html).toContain('+83.3%');
+    expect(adminEmail.text).toContain('Prev Wk: 16.7%');
+
+    const staffEmail = renderWeeklyStaffEmail(
+      compared.staffMetrics[0],
+      {
+        weekStartIst: '2026-12-10',
+        weekEndIst: '2026-12-16',
+        generatedAtIst: '16 Dec 2026 IST',
+      },
+      {
+        engine: 'coaching_template',
+        headline: 'Great Week Ahead',
+        summaryText: 'Warm appreciation for consistent attendance.',
+        actionTip: 'Keep the steady streak.',
+      }
+    );
+    expect(staffEmail.html).toContain('#0f766e');
+    expect(staffEmail.html).toContain('Last Week:');
+    expect(staffEmail.html).toContain('+83.3%');
   });
 });

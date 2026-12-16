@@ -11,6 +11,7 @@ import {
   type SmtpSender,
 } from './webhookHandlers.js';
 import {
+  attachWeekOverWeekComparison,
   buildWeeklyAttendanceReport,
   computeWeeklyWindowIst,
   DEFAULT_HQ_WEEKLY_ADMIN_EMAILS,
@@ -23,12 +24,14 @@ import {
   renderWeeklyAdminEmail,
   renderWeeklyStaffEmail,
   shiftIsoDate,
+  type WeeklyAttendanceReport,
   type WeeklyAttendanceRow,
   type WeeklyEmployeeRow,
   type WeeklyHolidayRow,
   type WeeklyLeaveRow,
   type WeeklyOverrideRow,
   type WeeklySchoolRow,
+  type WeeklyStaffMetric,
 } from './weeklyReportService.js';
 
 export interface SupabaseAdminServiceConfig {
@@ -198,6 +201,15 @@ export interface SupabaseAdminClient {
     sendStaffAi?: boolean;
     force?: boolean;
   }) => Promise<WeeklyReportsRunResult>;
+  sendThreeSampleAiPreviews?: (
+    targetEmail: string
+  ) => Promise<{
+    ok: boolean;
+    recipient: string;
+    sent: number;
+    engines: string[];
+    errors: string[];
+  }>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
   getFirebaseStatus?: () => FirebaseStatusResult;
   archiveToFirebase?: (input?: {
@@ -1617,6 +1629,8 @@ export function createSupabaseAdminClient(
     }
 
     const { weekStartIst, weekEndIst } = computeWeeklyWindowIst(input?.weekEndIst);
+    const prevWeekEndIst = shiftIsoDate(weekStartIst, -1);
+    const prevWeekStartIst = shiftIsoDate(prevWeekEndIst, -6);
     const lookbackStartIst = shiftIsoDate(weekEndIst, -45);
     const dryRun = Boolean(input?.dryRun);
     const todayIst = getServerTimePayload().istDate;
@@ -1681,7 +1695,7 @@ export function createSupabaseAdminClient(
         `working_day_overrides?select=override_date,reason&override_date=gte.${lookbackStartIst}&override_date=lte.${weekEndIst}`
       ).catch(() => []),
       restGet<WeeklyLeaveRow[]>(
-        `leave_requests?select=employee_id,start_date,end_date,status&status=eq.approved&end_date=gte.${weekStartIst}&start_date=lte.${weekEndIst}`
+        `leave_requests?select=employee_id,start_date,end_date,status&status=eq.approved&end_date=gte.${prevWeekStartIst}&start_date=lte.${weekEndIst}`
       ).catch(() => []),
     ]);
 
@@ -1708,7 +1722,7 @@ export function createSupabaseAdminClient(
       weekEndIst
     );
 
-    const report = buildWeeklyAttendanceReport({
+    const currentReportRaw = buildWeeklyAttendanceReport({
       employees,
       schools,
       attendance: attendanceRows,
@@ -1720,6 +1734,24 @@ export function createSupabaseAdminClient(
       workingDaysMode,
       streakByEmployeeId,
     });
+
+    const previousReport = buildWeeklyAttendanceReport({
+      employees,
+      schools,
+      attendance: attendanceRows,
+      holidays,
+      overrides,
+      leaves,
+      weekStartIst: prevWeekStartIst,
+      weekEndIst: prevWeekEndIst,
+      workingDaysMode,
+      streakByEmployeeId,
+    });
+
+    const report: WeeklyAttendanceReport = attachWeekOverWeekComparison(
+      currentReportRaw,
+      previousReport
+    );
 
     const envAlertEmails = (process.env.ADMIN_ALERT_EMAIL ?? '')
       .split(/[\s,;]+/)
@@ -1888,6 +1920,141 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const sendThreeSampleAiPreviews = async (
+    targetEmail: string
+  ): Promise<{
+    ok: boolean;
+    recipient: string;
+    sent: number;
+    engines: string[];
+    errors: string[];
+  }> => {
+    const cleanTarget = targetEmail.trim().toLowerCase();
+    const { weekStartIst, weekEndIst } = computeWeeklyWindowIst('2026-12-16');
+    const generatedAtIst = `${formatTimestampIst(new Date())} IST`;
+    const pool = getGeminiPool();
+
+    const samples: WeeklyStaffMetric[] = [
+      {
+        employeeId: 'sample-best',
+        email: cleanTarget,
+        fullName: 'Ananya Sharma (Sample: Top Performer)',
+        hsgId: 'HSG/TS/0101/2026',
+        designation: 'Guide Captain',
+        schoolName: 'Sage School Medipalli',
+        orgWorkingDays: 6,
+        approvedLeaveDays: 0,
+        effectiveWorkingDays: 6,
+        attendedFullDays: 6,
+        attendedHalfDays: 0,
+        completedDays: 6,
+        docApprovedDays: 0,
+        missedCheckoutDates: [],
+        absentDates: [],
+        compliancePct: 100,
+        currentStreak: 18,
+        attendingProperly: true,
+        performanceTier: 'Exemplary',
+        previousCompliancePct: 91.7,
+        previousCompletedDays: 5,
+        previousEffectiveWorkingDays: 6,
+        previousMissedCheckouts: 0,
+        complianceDeltaPct: 8.3,
+      },
+      {
+        employeeId: 'sample-average',
+        email: cleanTarget,
+        fullName: 'Ramesh Naik (Sample: Average Performer)',
+        hsgId: 'HSG/TS/0204/2026',
+        designation: 'Scout Master',
+        schoolName: 'St Pauls High School - Narapally',
+        orgWorkingDays: 6,
+        approvedLeaveDays: 1,
+        effectiveWorkingDays: 5,
+        attendedFullDays: 3,
+        attendedHalfDays: 1,
+        completedDays: 4,
+        docApprovedDays: 0,
+        missedCheckoutDates: [],
+        absentDates: ['2026-12-15'],
+        compliancePct: 70,
+        currentStreak: 2,
+        attendingProperly: false,
+        performanceTier: 'Steady',
+        previousCompliancePct: 60,
+        previousCompletedDays: 3,
+        previousEffectiveWorkingDays: 5,
+        previousMissedCheckouts: 0,
+        complianceDeltaPct: 10,
+      },
+      {
+        employeeId: 'sample-support',
+        email: cleanTarget,
+        fullName: 'Kiran Kumar (Sample: Needs Encouragement)',
+        hsgId: 'HSG/TS/0318/2026',
+        designation: 'Scout Master',
+        schoolName: 'Sri Vani High School Atmakur',
+        orgWorkingDays: 6,
+        approvedLeaveDays: 0,
+        effectiveWorkingDays: 6,
+        attendedFullDays: 2,
+        attendedHalfDays: 0,
+        completedDays: 2,
+        docApprovedDays: 0,
+        missedCheckoutDates: ['2026-12-16'],
+        absentDates: ['2026-12-11', '2026-12-12', '2026-12-14'],
+        compliancePct: 33.3,
+        currentStreak: 0,
+        attendingProperly: false,
+        performanceTier: 'Action Needed',
+        previousCompliancePct: 16.7,
+        previousCompletedDays: 1,
+        previousEffectiveWorkingDays: 6,
+        previousMissedCheckouts: 1,
+        complianceDeltaPct: 16.6,
+      },
+    ];
+
+    let sent = 0;
+    const engines: string[] = [];
+    const errors: string[] = [];
+
+    for (const staffSample of samples) {
+      const aiSummary = await generateStaffWeeklyAiMotivation({
+        staff: staffSample,
+        weekStartIst,
+        weekEndIst,
+        geminiKeyPool: pool,
+        fetchImpl,
+      });
+      engines.push(aiSummary.engine);
+      const rendered = renderWeeklyStaffEmail(
+        staffSample,
+        { weekStartIst, weekEndIst, generatedAtIst },
+        aiSummary
+      );
+      const delivery = await sendViaSmtpOrWebhook({
+        to: cleanTarget,
+        subject: `[PREVIEW: ${staffSample.performanceTier}] ${rendered.subject}`,
+        text: rendered.text,
+        html: rendered.html,
+      });
+      if (delivery.ok) {
+        sent += 1;
+      } else {
+        errors.push(delivery.reason);
+      }
+    }
+
+    return {
+      ok: sent === samples.length,
+      recipient: cleanTarget,
+      sent,
+      engines,
+      errors,
+    };
+  };
+
   return {
     verifyAuthenticatedJwt,
     verifyAdminJwt,
@@ -1896,6 +2063,7 @@ export function createSupabaseAdminClient(
     sendNightlyHqDigest,
     sendTestEmails,
     sendWeeklyReports,
+    sendThreeSampleAiPreviews,
     fetchMonthlyAdminReport,
     getFirebaseStatus: firebaseClient.getStatus,
     archiveToFirebase,

@@ -20,6 +20,9 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     name: Sync Version & Build Android APK
@@ -82,11 +85,38 @@ jobs:
         working-directory: frontend/android
         run: ./gradlew assembleDebug --no-daemon
 
+      - name: Package Cumulative Direct-Update APK
+        run: |
+          mkdir -p release-dist
+          cp frontend/android/app/build/outputs/apk/debug/app-debug.apk "release-dist/hsg-telangana-v${{ steps.version.outputs.version_name }}.apk"
+          cp frontend/android/app/build/outputs/apk/debug/app-debug.apk "release-dist/hsg-telangana-latest.apk"
+
+      - name: Publish Single-Step GitHub Release APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="v${{ steps.version.outputs.version_name }}"
+          TITLE="HSG Telangana App ${TAG_NAME} (Build ${{ steps.version.outputs.version_code }})"
+          NOTES="Single-step cumulative update (Build ${{ steps.version.outputs.version_code }}). Installs cleanly over any earlier version without intermediate updates."
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              "release-dist/hsg-telangana-v${{ steps.version.outputs.version_name }}.apk" \
+              "release-dist/hsg-telangana-latest.apk" \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "release-dist/hsg-telangana-v${{ steps.version.outputs.version_name }}.apk" \
+              "release-dist/hsg-telangana-latest.apk" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
       - name: Upload APK & Generated Version Manifest
         uses: actions/upload-artifact@v4
         with:
           name: hsg-telangana-v${{ steps.version.outputs.version_name }}-vc${{ steps.version.outputs.version_code }}
           path: |
-            frontend/android/app/build/outputs/apk/debug/app-debug.apk
+            release-dist/hsg-telangana-latest.apk
             frontend/public/app-version.json
             version.json

@@ -90,6 +90,11 @@ export interface WeeklyStaffMetric {
   currentStreak: number;
   attendingProperly: boolean;
   performanceTier: 'Exemplary' | 'Steady' | 'Action Needed';
+  previousCompliancePct?: number | null;
+  previousCompletedDays?: number | null;
+  previousEffectiveWorkingDays?: number | null;
+  previousMissedCheckouts?: number | null;
+  complianceDeltaPct?: number | null;
 }
 
 export interface WeeklyAttendanceReport {
@@ -106,6 +111,12 @@ export interface WeeklyAttendanceReport {
   totalCompletedHalfDays: number;
   totalMissedCheckouts: number;
   averageCompliancePct: number;
+  previousWeekStartIst?: string;
+  previousWeekEndIst?: string;
+  previousAverageCompliancePct?: number;
+  averageComplianceDeltaPct?: number;
+  previousProperlyAttendingCount?: number;
+  previousTotalMissedCheckouts?: number;
   missedCheckoutEntries: MissedCheckoutEntry[];
   staffMetrics: WeeklyStaffMetric[];
 }
@@ -393,6 +404,48 @@ export function buildWeeklyAttendanceReport(input: {
   };
 }
 
+export function attachWeekOverWeekComparison(
+  current: WeeklyAttendanceReport,
+  previous: WeeklyAttendanceReport
+): WeeklyAttendanceReport {
+  const prevByEmp = new Map<string, WeeklyStaffMetric>();
+  for (const row of previous.staffMetrics) {
+    prevByEmp.set(row.employeeId, row);
+  }
+
+  const enrichedStaff = current.staffMetrics.map((curr) => {
+    const prev = prevByEmp.get(curr.employeeId);
+    const prevPct = prev ? prev.compliancePct : null;
+    const deltaPct =
+      prevPct === null
+        ? null
+        : Math.round((curr.compliancePct - prevPct) * 10) / 10;
+    return {
+      ...curr,
+      previousCompliancePct: prevPct,
+      previousCompletedDays: prev ? prev.completedDays : null,
+      previousEffectiveWorkingDays: prev ? prev.effectiveWorkingDays : null,
+      previousMissedCheckouts: prev ? prev.missedCheckoutDates.length : null,
+      complianceDeltaPct: deltaPct,
+    };
+  });
+
+  const avgDelta =
+    Math.round((current.averageCompliancePct - previous.averageCompliancePct) * 10) /
+    10;
+
+  return {
+    ...current,
+    previousWeekStartIst: previous.weekStartIst,
+    previousWeekEndIst: previous.weekEndIst,
+    previousAverageCompliancePct: previous.averageCompliancePct,
+    averageComplianceDeltaPct: avgDelta,
+    previousProperlyAttendingCount: previous.properlyAttendingCount,
+    previousTotalMissedCheckouts: previous.totalMissedCheckouts,
+    staffMetrics: enrichedStaff,
+  };
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -408,54 +461,57 @@ export function buildCoachingTemplateSummary(
   weekEndIst: string
 ): StaffWeeklyAiSummary {
   const firstName = staff.fullName.split(/\s+/)[0] || staff.fullName;
+  const hasPrev =
+    staff.previousCompliancePct !== undefined && staff.previousCompliancePct !== null;
+  const deltaStr =
+    staff.complianceDeltaPct !== undefined && staff.complianceDeltaPct !== null
+      ? staff.complianceDeltaPct > 0
+        ? ` (up +${staff.complianceDeltaPct}% from last week's ${staff.previousCompliancePct}%)`
+        : staff.complianceDeltaPct < 0
+          ? ` (compared to ${staff.previousCompliancePct}% last week)`
+          : ` (steady with last week's ${staff.previousCompliancePct}%)`
+      : '';
 
   if (staff.missedCheckoutDates.length > 0) {
     return {
       engine: 'coaching_template',
-      headline: `Close Your Pending Check-Out to Lock Weekly Credit`,
+      headline: `Thank You for Your Campus Efforts — Remember to Close Check-Out`,
       summaryText:
-        `Namaste ${firstName}, during ${weekStartIst} to ${weekEndIst} at ${staff.schoolName} you completed ${staff.completedDays} of ${staff.effectiveWorkingDays} working days (${staff.compliancePct}% compliance, ${staff.currentStreak}-day active streak). We noticed ${staff.missedCheckoutDates.length} day(s) with an open Check-In (${staff.missedCheckoutDates.join(', ')}) where Check-Out was missed.\n\n` +
-        `Remember: days without Check-Out remain flagged as Pending Check-Out in the HQ register and do not earn full attendance credit. Your on-campus presence matters — please submit a Check-Out selfie before leaving campus or tap "Request DOC" in the portal to regularize genuine field delays.`,
-      actionTip: `Action for next week: set a 16:30 IST reminder on your phone to capture your Check-Out selfie or raise a DOC closure request the same day.`,
+        `Namaste ${firstName}, we appreciate your service at ${staff.schoolName} during ${weekStartIst} to ${weekEndIst}. You showed up cleanly on ${staff.completedDays} completed day(s)${hasPrev ? deltaStr : ''} and also checked in on ${staff.missedCheckoutDates.length} day(s) (${staff.missedCheckoutDates.join(', ')}) where Check-Out wasn't closed yet.\n\n` +
+        `Closing Check-Out ensures your hard work earns full credit in State HQ reports. If field activities kept you busy after hours, you can always tap "Request DOC" in the portal so your dedication is counted fairly.`,
+      actionTip: `Set a quick evening reminder around 4:30 PM IST to submit your Check-Out selfie or Request DOC — one small tap locks in your full score next week.`,
     };
   }
 
-  if (staff.compliancePct >= 95 && staff.effectiveWorkingDays > 0) {
+  if (staff.compliancePct >= 90 && staff.effectiveWorkingDays > 0) {
     return {
       engine: 'coaching_template',
-      headline: `Outstanding Punctuality & Consistency — Exemplary Week`,
+      headline: `Exemplary Dedication & Consistency This Week`,
       summaryText:
-        `Warm congratulations ${firstName}! Across ${weekStartIst} to ${weekEndIst} at ${staff.schoolName}, you achieved ${staff.compliancePct}% attendance compliance (${staff.attendedFullDays} Full Day, ${staff.attendedHalfDays} Half Day out of ${staff.effectiveWorkingDays} working days) with zero missed Check-Outs and a ${staff.currentStreak}-day streak.\n\n` +
-        `Your disciplined check-in and check-out routine sets a benchmark for Hindustan Scouts & Guides Telangana across ${staff.designation} peers. Thank you for keeping your campus duties transparent and verifiable.`,
-      actionTip: `Keep guarding your ${staff.currentStreak}-day streak next week and mentor colleague Scout Masters on closing their Check-Out before departure.`,
+        `Warm congratulations ${firstName}! Across ${weekStartIst} to ${weekEndIst} at ${staff.schoolName}, you achieved ${staff.compliancePct}% compliance (${staff.attendedFullDays} Full Day, ${staff.attendedHalfDays} Half Day out of ${staff.effectiveWorkingDays} duty days)${hasPrev ? deltaStr : ''} with zero missed Check-Outs and a ${staff.currentStreak}-day streak.\n\n` +
+        `Your reliability brings pride to Hindustan Scouts & Guides Telangana and sets a warm, supportive example for fellow ${staff.designation} leaders across the district.`,
+      actionTip: `Keep enjoying this steady rhythm next week — your consistency makes a lasting difference for students at ${staff.schoolName}.`,
     };
   }
 
-  if (staff.compliancePct >= 75) {
+  if (staff.compliancePct >= 65) {
     return {
       engine: 'coaching_template',
-      headline: `Steady Progress This Week — Aim for 95%+ Next Week`,
+      headline: `Solid Momentum This Week — Keep Building Together`,
       summaryText:
-        `Namaste ${firstName}, you completed ${staff.completedDays} of ${staff.effectiveWorkingDays} working days (${staff.compliancePct}% compliance, ${staff.currentStreak}-day streak) during ${weekStartIst} to ${weekEndIst} at ${staff.schoolName}, with zero missed Check-Outs.` +
-        (staff.absentDates.length > 0
-          ? ` There were ${staff.absentDates.length} uncovered absence day(s) (${staff.absentDates.join(', ')}).\n\n`
-          : `\n\n`) +
-        `You are maintaining clean check-in and check-out hygiene. Raising pre-planned absences via the in-app Leave Request tab protects your monthly compliance percentage automatically.`,
-      actionTip: `Submit leave requests in advance whenever scheduled away from ${staff.schoolName}, and keep closing both Check-In and Check-Out cleanly every duty day.`,
+        `Namaste ${firstName}, thank you for your steady work at ${staff.schoolName} during ${weekStartIst} to ${weekEndIst}. You completed ${staff.completedDays} of ${staff.effectiveWorkingDays} duty days (${staff.compliancePct}% compliance)${hasPrev ? deltaStr : ''} with clean Check-In and Check-Out closures and a ${staff.currentStreak}-day active streak.\n\n` +
+        `You are right on track toward the Exemplary tier! Whenever official duties or planned absences come up, submitting an in-app Leave Request keeps your weekly record accurate and balanced.`,
+      actionTip: `Aim for one additional full completed day next week and pre-log any approved field leave in the portal to cross 90% effortlessly.`,
     };
   }
 
   return {
     engine: 'coaching_template',
-    headline: `Weekly Attendance Check-In — Let Us Rebuild Momentum`,
+    headline: `Warm Check-In — Every Duty Day Counts With HSG Telangana`,
     summaryText:
-      `Namaste ${firstName}, for ${weekStartIst} to ${weekEndIst} at ${staff.schoolName}, your verified attendance stood at ${staff.completedDays} of ${staff.effectiveWorkingDays} working days (${staff.compliancePct}% compliance` +
-      (staff.absentDates.length > 0
-        ? `, ${staff.absentDates.length} missed working day(s)`
-        : '') +
-      `).\n\n` +
-      `We value your service as ${staff.designation} with Hindustan Scouts & Guides Telangana. If field camps, network dead-zones, or planned duties prevented check-ins, please use the Offline Encrypted Vault inside the official Android app or apply for Leave directly in the portal so your HQ record stays fair and accurate.`,
-    actionTip: `Start Monday with an on-time geofenced Check-In at ${staff.schoolName} to spark a fresh multi-day streak.`,
+      `Namaste ${firstName}, thank you for being part of Hindustan Scouts & Guides Telangana at ${staff.schoolName}. During ${weekStartIst} to ${weekEndIst}, your verified attendance stood at ${staff.completedDays} of ${staff.effectiveWorkingDays} duty days (${staff.compliancePct}% compliance)${hasPrev ? deltaStr : ''}.\n\n` +
+      `We understand field assignments, rural network gaps, and campus schedules can make daily check-ins challenging. Your role as ${staff.designation} matters deeply to our youth programs — using the Offline Vault on Android or applying for Leave inside the portal helps State HQ support you smoothly.`,
+    actionTip: `Begin Monday fresh with one verified gate Check-In & Check-Out at ${staff.schoolName} to build a new multi-day streak step by step.`,
   };
 }
 
@@ -639,17 +695,19 @@ export async function generateStaffWeeklyAiMotivation(params: {
 
   const fetchFn = params.fetchImpl ?? fetch;
   const promptText = [
-    'You are an encouraging HR & Youth Leadership Coach writing a short personal weekly attendance summary email for a staff member of Hindustan Scouts & Guides (Telangana).',
+    'You are a warm, supportive HR & Youth Leadership Mentor writing a personal weekly attendance encouragement email for a staff member of Hindustan Scouts & Guides (Telangana).',
     'STRICT RULES:',
-    '- Only cite numbers present in the Verified Metrics JSON below. Never invent dates, ranks, or school names.',
-    '- Tone: respectful, clear, institutional, genuinely motivating (non-generic). Address them by first name.',
-    '- Write strictly plain JSON with keys: "headline" (max 10 words), "summaryText" (2 concise paragraphs totaling 75-125 words), "actionTip" (1 practical sentence for next week). Do not use markdown code fences.',
+    '- Only cite numbers present in the Verified Metrics JSON below. Never invent dates, ranks, colleagues, or school names.',
+    '- Tone: respectful, uplifting, constructive, and non-judgmental. NEVER shame, scold, threaten, or compare someone negatively against colleagues — even if compliance is low or Check-Outs were missed, gently appreciate their presence/role and motivate them forward.',
+    '- If previousCompliancePct & complianceDeltaPct exist in JSON, briefly celebrate growth or encourage steady progress gently.',
+    '- Write strictly plain JSON with keys: "headline" (max 10 words), "summaryText" (2 warm concise paragraphs totaling 75-125 words), "actionTip" (1 encouraging practical sentence for next week). Do not use markdown code fences.',
     'Verified Metrics JSON:',
     JSON.stringify({
       fullName: params.staff.fullName,
       hsgId: params.staff.hsgId,
       designation: params.staff.designation,
       schoolName: params.staff.schoolName,
+      performanceTier: params.staff.performanceTier,
       weekStartIst: params.weekStartIst,
       weekEndIst: params.weekEndIst,
       effectiveWorkingDays: params.staff.effectiveWorkingDays,
@@ -659,6 +717,8 @@ export async function generateStaffWeeklyAiMotivation(params: {
       missedCheckouts: params.staff.missedCheckoutDates,
       absentDates: params.staff.absentDates,
       compliancePct: params.staff.compliancePct,
+      previousWeekCompliancePct: params.staff.previousCompliancePct ?? null,
+      weekOverWeekDeltaPct: params.staff.complianceDeltaPct ?? null,
       currentStreakDays: params.staff.currentStreak,
     }),
   ].join('\n');
@@ -737,12 +797,28 @@ export async function generateStaffWeeklyAiMotivation(params: {
   return fallback;
 }
 
+function formatDeltaLabel(delta: number | null | undefined): string {
+  if (delta === null || delta === undefined || Number.isNaN(delta)) {
+    return 'First week baseline';
+  }
+  if (delta > 0) return `+${delta}% vs last wk`;
+  if (delta < 0) return `${delta}% vs last wk`;
+  return 'Same as last wk (0%)';
+}
+
 export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
   subject: string;
   text: string;
   html: string;
 } {
   const subject = `[HSG Telangana Weekly HQ Report] ${report.weekStartIst} to ${report.weekEndIst} — ${report.totalMissedCheckouts} Missed Check-Outs | ${report.properlyAttendingCount}/${report.totalApprovedStaff} Proper`;
+
+  const hasPrevReport = typeof report.previousAverageCompliancePct === 'number';
+  const teamDeltaText = hasPrevReport
+    ? ` (Last week: ${report.previousAverageCompliancePct}%, Change: ${
+        (report.averageComplianceDeltaPct ?? 0) > 0 ? '+' : ''
+      }${report.averageComplianceDeltaPct ?? 0}%)`
+    : '';
 
   const missedLines =
     report.missedCheckoutEntries.length === 0
@@ -752,138 +828,220 @@ export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
             `  • ${m.fullName} (${m.hsgId}, ${m.designation}) | ${m.schoolName} | ${m.dateIst} Check-In: ${m.checkinAtIst} | DOC: ${m.docClosureStatus}`
         );
 
-  const staffLines = report.staffMetrics.map(
-    (s) =>
-      `  • ${s.fullName} (${s.hsgId}) — ${s.compliancePct}% (${s.completedDays}/${s.effectiveWorkingDays} days; Full ${s.attendedFullDays}, Half ${s.attendedHalfDays}, Leave ${s.approvedLeaveDays}, Missed Out ${s.missedCheckoutDates.length}, Absent ${s.absentDates.length}, Streak ${s.currentStreak}d) [${s.performanceTier}]`
-  );
+  const staffLines = report.staffMetrics.map((s) => {
+    const prevPart =
+      typeof s.previousCompliancePct === 'number'
+        ? ` | Prev Wk: ${s.previousCompliancePct}% (${formatDeltaLabel(s.complianceDeltaPct)})`
+        : '';
+    return `  • ${s.fullName} (${s.hsgId}) — Now: ${s.compliancePct}% (${s.completedDays}/${s.effectiveWorkingDays} days; ${s.attendedFullDays}F/${s.attendedHalfDays}H, Missed Out ${s.missedCheckoutDates.length}, Leave ${s.approvedLeaveDays}, Streak ${s.currentStreak}d)${prevPart} [${s.performanceTier}]`;
+  });
 
   const text = [
     'HINDUSTAN SCOUTS & GUIDES — TELANGANA STATE HEADQUARTERS',
-    `Weekly Attendance & Performance Digest (${report.weekStartIst} to ${report.weekEndIst} IST)`,
+    `Weekly Attendance & Week-over-Week Comparison (${report.weekStartIst} to ${report.weekEndIst} IST)`,
+    ...(report.previousWeekStartIst && report.previousWeekEndIst
+      ? [`Compared Against Previous Week: ${report.previousWeekStartIst} to ${report.previousWeekEndIst} IST`]
+      : []),
     `Generated: ${report.generatedAtIst}`,
     '',
     'EXECUTIVE SUMMARY:',
     `  • Active Approved Staff: ${report.totalApprovedStaff}`,
-    `  • Attending Properly (>=80% compliance & 0 missed check-outs): ${report.properlyAttendingCount} / ${report.totalApprovedStaff}`,
-    `  • Needing HQ Attention (<80% compliance or missed check-out): ${report.needsAttentionCount}`,
-    `  • Average Weekly Compliance: ${report.averageCompliancePct}%`,
-    `  • Completed Check-In + Check-Out Days: ${report.totalCompletedFullDays} Full Day, ${report.totalCompletedHalfDays} Half Day`,
-    `  • Unclosed / Missed Check-Outs: ${report.totalMissedCheckouts}`,
+    `  • Attending Properly (>=80% & 0 missed check-outs): ${report.properlyAttendingCount} / ${report.totalApprovedStaff}${
+      typeof report.previousProperlyAttendingCount === 'number'
+        ? ` (Last week: ${report.previousProperlyAttendingCount}/${report.totalApprovedStaff})`
+        : ''
+    }`,
+    `  • Average Weekly Compliance: ${report.averageCompliancePct}%${teamDeltaText}`,
+    `  • Unclosed / Missed Check-Outs: ${report.totalMissedCheckouts}${
+      typeof report.previousTotalMissedCheckouts === 'number'
+        ? ` (Last week: ${report.previousTotalMissedCheckouts})`
+        : ''
+    }`,
+    `  • Completed Full / Half Days: ${report.totalCompletedFullDays} Full Day, ${report.totalCompletedHalfDays} Half Day`,
     '',
     'WHO MISSED CHECK-OUT THIS WEEK:',
     ...missedLines,
     '',
-    'INDIVIDUAL STAFF WEEKLY PERFORMANCE:',
+    'STAFF PERFORMANCE (PREVIOUS WEEK VS CURRENT WEEK):',
     ...(staffLines.length > 0 ? staffLines : ['  • No approved active staff found.']),
     '',
-    'Note: Review Pending Check-Out DOC closure requests in the State HQ Admin Portal -> Pending Alerts & DOC Requests.',
+    'Open the HSG Telangana State HQ Admin Portal to review pending DOC closures, leave requests, and telemetry rollups.',
   ].join('\n');
 
-  const missedRowsHtml =
+  const missedCardsHtml =
     report.missedCheckoutEntries.length === 0
-      ? `<tr><td colspan="5" style="padding:10px 12px;border-top:1px solid #e2e8f0;color:#15803d;font-weight:600;">Zero missed check-outs during this weekly window.</td></tr>`
+      ? `<tr><td style="padding:12px 14px;background-color:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;color:#065f46;font-size:13px;font-weight:600;">Zero missed check-outs during this weekly window.</td></tr>`
       : report.missedCheckoutEntries
-          .map(
-            (m) => `
-            <tr>
-              <td style="padding:9px 10px;border-top:1px solid #e2e8f0;"><strong>${escapeHtml(m.fullName)}</strong><br><span style="color:#64748b;font-size:12px;">${escapeHtml(m.hsgId)} · ${escapeHtml(m.designation)}</span></td>
-              <td style="padding:9px 10px;border-top:1px solid #e2e8f0;">${escapeHtml(m.schoolName)}</td>
-              <td style="padding:9px 10px;border-top:1px solid #e2e8f0;white-space:nowrap;">${escapeHtml(m.dateIst)}</td>
-              <td style="padding:9px 10px;border-top:1px solid #e2e8f0;">${escapeHtml(m.checkinAtIst)} (${escapeHtml(m.attendanceType)})</td>
-              <td style="padding:9px 10px;border-top:1px solid #e2e8f0;color:#b45309;font-weight:600;">${escapeHtml(m.docClosureStatus === 'pending' ? 'DOC Requested (Pending HQ)' : 'No Check-Out / No DOC')}</td>
-            </tr>`
-          )
-          .join('');
-
-  const staffRowsHtml =
-    report.staffMetrics.length === 0
-      ? `<tr><td colspan="6" style="padding:10px 12px;border-top:1px solid #e2e8f0;color:#64748b;">No approved staff records found.</td></tr>`
-      : report.staffMetrics
-          .map((s) => {
-            const badgeColor =
-              s.performanceTier === 'Exemplary'
-                ? '#15803d'
-                : s.performanceTier === 'Steady'
-                  ? '#0b2545'
-                  : '#b91c1c';
+          .map((m) => {
+            const docStatusText =
+              m.docClosureStatus === 'pending'
+                ? 'DOC Pending HQ'
+                : 'No Check-Out / No DOC';
+            const docBg = m.docClosureStatus === 'pending' ? '#fef3c7' : '#fee2e2';
+            const docColor = m.docClosureStatus === 'pending' ? '#92400e' : '#991b1b';
             return `
             <tr>
-              <td style="padding:8px 10px;border-top:1px solid #e2e8f0;"><strong>${escapeHtml(s.fullName)}</strong><br><span style="color:#64748b;font-size:12px;">${escapeHtml(s.hsgId)} · ${escapeHtml(s.schoolName)}</span></td>
-              <td style="padding:8px 10px;border-top:1px solid #e2e8f0;text-align:center;">${s.completedDays} / ${s.effectiveWorkingDays}</td>
-              <td style="padding:8px 10px;border-top:1px solid #e2e8f0;text-align:center;">${s.attendedFullDays}F / ${s.attendedHalfDays}H</td>
-              <td style="padding:8px 10px;border-top:1px solid #e2e8f0;text-align:center;color:${s.missedCheckoutDates.length > 0 ? '#b91c1c' : '#334155'};font-weight:${s.missedCheckoutDates.length > 0 ? '700' : '400'};">${s.missedCheckoutDates.length}</td>
-              <td style="padding:8px 10px;border-top:1px solid #e2e8f0;text-align:center;font-weight:700;">${s.compliancePct}%</td>
-              <td style="padding:8px 10px;border-top:1px solid #e2e8f0;color:${badgeColor};font-weight:700;">${escapeHtml(s.performanceTier)}</td>
+              <td style="padding:0 0 8px 0;">
+                <table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;background-color:#ffffff;border:1px solid #e2e8f0;border-left:4px solid #d97706;border-radius:8px;">
+                  <tr>
+                    <td style="padding:10px 12px;vertical-align:top;">
+                      <div style="font-size:13.5px;font-weight:700;color:#0f172a;word-break:break-word;">${escapeHtml(m.fullName)}</div>
+                      <div style="margin-top:2px;font-size:11.5px;color:#475569;word-break:break-word;">${escapeHtml(m.hsgId)} · ${escapeHtml(m.designation)}</div>
+                      <div style="margin-top:3px;font-size:11.5px;color:#0f766e;font-weight:600;word-break:break-word;">${escapeHtml(m.schoolName)}</div>
+                      <div style="margin-top:6px;font-size:11.5px;color:#334155;">
+                        <strong>${escapeHtml(m.dateIst)}</strong> · In: ${escapeHtml(m.checkinAtIst)} (${escapeHtml(m.attendanceType)})
+                      </div>
+                      <div style="margin-top:6px;">
+                        <span style="display:inline-block;padding:3px 8px;border-radius:999px;background-color:${docBg};color:${docColor};font-size:11px;font-weight:700;">${escapeHtml(docStatusText)}</span>
+                      </div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
             </tr>`;
           })
           .join('');
 
+  const staffCardsHtml =
+    report.staffMetrics.length === 0
+      ? `<tr><td style="padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;color:#64748b;font-size:13px;">No approved staff records found.</td></tr>`
+      : report.staffMetrics
+          .map((s) => {
+            const tierStyles =
+              s.performanceTier === 'Exemplary'
+                ? { border: '#0f766e', bg: '#ecfdf5', text: '#065f46' }
+                : s.performanceTier === 'Steady'
+                  ? { border: '#1d4ed8', bg: '#eff6ff', text: '#1e40af' }
+                  : { border: '#d97706', bg: '#fffbeb', text: '#92400e' };
+
+            const hasPrev = typeof s.previousCompliancePct === 'number';
+            const deltaVal = s.complianceDeltaPct ?? 0;
+            const deltaColor =
+              !hasPrev
+                ? '#64748b'
+                : deltaVal > 0
+                  ? '#047857'
+                  : deltaVal < 0
+                    ? '#b45309'
+                    : '#475569';
+            const comparisonHtml = hasPrev
+              ? `Last Wk: <strong>${s.previousCompliancePct}%</strong> &rarr; Now: <strong>${s.compliancePct}%</strong> <span style="color:${deltaColor};font-weight:700;">(${deltaVal > 0 ? `+${deltaVal}` : deltaVal}%)</span>`
+              : `This Wk: <strong>${s.compliancePct}%</strong> <span style="color:#64748b;">(No prior week logs)</span>`;
+
+            return `
+            <tr>
+              <td style="padding:0 0 8px 0;">
+                <table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;background-color:#ffffff;border:1px solid #e2e8f0;border-left:4px solid ${tierStyles.border};border-radius:8px;">
+                  <tr>
+                    <td width="64%" style="padding:10px 10px 10px 12px;vertical-align:top;">
+                      <div style="font-size:13.5px;font-weight:700;color:#0f172a;word-break:break-word;">${escapeHtml(s.fullName)}</div>
+                      <div style="margin-top:2px;font-size:11px;color:#475569;word-break:break-word;">${escapeHtml(s.hsgId)} · ${escapeHtml(s.schoolName)}</div>
+                      <div style="margin-top:5px;font-size:11.5px;color:#1e293b;">${comparisonHtml}</div>
+                    </td>
+                    <td width="36%" style="padding:10px 12px 10px 6px;vertical-align:top;text-align:right;">
+                      <div style="font-size:16px;font-weight:800;color:#0f172a;line-height:1.1;">${s.compliancePct}%</div>
+                      <div style="margin-top:3px;font-size:11px;color:#475569;">${s.completedDays}/${s.effectiveWorkingDays}d · ${s.attendedFullDays}F/${s.attendedHalfDays}H</div>
+                      ${
+                        s.missedCheckoutDates.length > 0
+                          ? `<div style="margin-top:2px;font-size:11px;color:#b91c1c;font-weight:700;">Missed Out: ${s.missedCheckoutDates.length}</div>`
+                          : ''
+                      }
+                      <div style="margin-top:5px;">
+                        <span style="display:inline-block;padding:2px 7px;border-radius:999px;background-color:${tierStyles.bg};color:${tierStyles.text};font-size:10.5px;font-weight:700;">${escapeHtml(s.performanceTier)}</span>
+                      </div>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>`;
+          })
+          .join('');
+
+  const avgDeltaVal = report.averageComplianceDeltaPct ?? 0;
+  const avgSubText = hasPrevReport
+    ? `Prev Wk: ${report.previousAverageCompliancePct}% (${avgDeltaVal > 0 ? `+${avgDeltaVal}` : avgDeltaVal}%)`
+    : 'Current 7-day average';
+  const properSubText =
+    typeof report.previousProperlyAttendingCount === 'number'
+      ? `Prev Wk: ${report.previousProperlyAttendingCount}/${report.totalApprovedStaff}`
+      : '>=80% & 0 missed out';
+  const missedSubText =
+    typeof report.previousTotalMissedCheckouts === 'number'
+      ? `Prev Wk: ${report.previousTotalMissedCheckouts}`
+      : 'Open Check-Ins';
+
   const html = `<!DOCTYPE html>
-<html>
-<body style="margin:0;padding:20px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
-  <div style="max-width:720px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-    <div style="background:#0b2545;color:#ffffff;padding:18px 22px;">
-      <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#cbd5e1;">Hindustan Scouts &amp; Guides — Telangana State HQ</div>
-      <h1 style="margin:4px 0 0;font-size:18px;font-weight:700;">Weekly Attendance &amp; Staff Performance Summary</h1>
-      <div style="margin-top:4px;font-size:12px;color:#e2e8f0;">Window: ${escapeHtml(report.weekStartIst)} to ${escapeHtml(report.weekEndIst)} · Generated ${escapeHtml(report.generatedAtIst)}</div>
-    </div>
-
-    <div style="padding:18px 22px;">
-      <table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 -8px 16px;">
-        <tr>
-          <td style="width:25%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Attending Properly</div>
-            <div style="font-size:20px;font-weight:700;color:#15803d;margin-top:2px;">${report.properlyAttendingCount}/${report.totalApprovedStaff}</div>
-          </td>
-          <td style="width:25%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Missed Check-Outs</div>
-            <div style="font-size:20px;font-weight:700;color:${report.totalMissedCheckouts > 0 ? '#b91c1c' : '#0b2545'};margin-top:2px;">${report.totalMissedCheckouts}</div>
-          </td>
-          <td style="width:25%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Avg Compliance</div>
-            <div style="font-size:20px;font-weight:700;color:#0b2545;margin-top:2px;">${report.averageCompliancePct}%</div>
-          </td>
-          <td style="width:25%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Need Attention</div>
-            <div style="font-size:20px;font-weight:700;color:#b45309;margin-top:2px;">${report.needsAttentionCount}</div>
-          </td>
-        </tr>
-      </table>
-
-      <h2 style="margin:18px 0 8px;font-size:14px;color:#0b2545;border-bottom:1px solid #e2e8f0;padding-bottom:6px;">Missed Check-Outs &amp; Pending DOC Closures</h2>
-      <table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #e2e8f0;">
-        <thead>
-          <tr style="background:#f8fafc;text-align:left;color:#475569;font-size:11px;text-transform:uppercase;">
-            <th style="padding:8px 10px;">Staff</th>
-            <th style="padding:8px 10px;">Campus</th>
-            <th style="padding:8px 10px;">Date</th>
-            <th style="padding:8px 10px;">Check-In</th>
-            <th style="padding:8px 10px;">Status</th>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:12px;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;-webkit-text-size-adjust:100%;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:620px;width:100%;margin:0 auto;background-color:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;">
+    <tr>
+      <td style="height:5px;background-color:#d97706;font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+    <tr>
+      <td style="background-color:#0f766e;color:#ffffff;padding:16px 18px;">
+        <div style="font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#ccfbf1;font-weight:700;">Hindustan Scouts &amp; Guides — Telangana State HQ</div>
+        <h1 style="margin:4px 0 0;font-size:18px;line-height:1.25;font-weight:800;color:#ffffff;">Weekly Attendance &amp; Comparison Report</h1>
+        <div style="margin-top:6px;font-size:12px;color:#ecfdf5;line-height:1.4;">
+          This Week: <strong>${escapeHtml(report.weekStartIst)}</strong> to <strong>${escapeHtml(report.weekEndIst)}</strong>
+          ${
+            report.previousWeekStartIst && report.previousWeekEndIst
+              ? `<br />Compared vs Last Week: ${escapeHtml(report.previousWeekStartIst)} to ${escapeHtml(report.previousWeekEndIst)}`
+              : ''
+          }
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 14px 18px;background-color:#f8fafc;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:separate;border-spacing:6px;margin:0 -6px 10px;">
+          <tr>
+            <td width="50%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;vertical-align:top;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Attending Properly</div>
+              <div style="font-size:20px;font-weight:800;color:#047857;margin-top:2px;">${report.properlyAttendingCount}/${report.totalApprovedStaff}</div>
+              <div style="font-size:11px;color:#475569;margin-top:2px;">${escapeHtml(properSubText)}</div>
+            </td>
+            <td width="50%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;vertical-align:top;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Missed Check-Outs</div>
+              <div style="font-size:20px;font-weight:800;color:${report.totalMissedCheckouts > 0 ? '#b91c1c' : '#0f766e'};margin-top:2px;">${report.totalMissedCheckouts}</div>
+              <div style="font-size:11px;color:#475569;margin-top:2px;">${escapeHtml(missedSubText)}</div>
+            </td>
           </tr>
-        </thead>
-        <tbody>${missedRowsHtml}</tbody>
-      </table>
-
-      <h2 style="margin:20px 0 8px;font-size:14px;color:#0b2545;border-bottom:1px solid #e2e8f0;padding-bottom:6px;">All Active Staff Weekly Performance</h2>
-      <table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #e2e8f0;">
-        <thead>
-          <tr style="background:#f8fafc;text-align:left;color:#475569;font-size:11px;text-transform:uppercase;">
-            <th style="padding:8px 10px;">Staff &amp; Campus</th>
-            <th style="padding:8px 10px;text-align:center;">Worked</th>
-            <th style="padding:8px 10px;text-align:center;">Full/Half</th>
-            <th style="padding:8px 10px;text-align:center;">Missed Out</th>
-            <th style="padding:8px 10px;text-align:center;">Score</th>
-            <th style="padding:8px 10px;">Standing</th>
+          <tr>
+            <td width="50%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;vertical-align:top;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Avg Compliance</div>
+              <div style="font-size:20px;font-weight:800;color:#0f172a;margin-top:2px;">${report.averageCompliancePct}%</div>
+              <div style="font-size:11px;color:#475569;margin-top:2px;">${escapeHtml(avgSubText)}</div>
+            </td>
+            <td width="50%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;vertical-align:top;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Need Attention</div>
+              <div style="font-size:20px;font-weight:800;color:#b45309;margin-top:2px;">${report.needsAttentionCount}</div>
+              <div style="font-size:11px;color:#475569;margin-top:2px;">Full ${report.totalCompletedFullDays} · Half ${report.totalCompletedHalfDays}</div>
+            </td>
           </tr>
-        </thead>
-        <tbody>${staffRowsHtml}</tbody>
-      </table>
+        </table>
 
-      <p style="margin:16px 0 0;font-size:12px;color:#64748b;">
-        Open the HSG Telangana State HQ Admin Portal to review pending DOC closures, leave requests, and telemetry rollups.
-      </p>
-    </div>
-  </div>
+        <div style="margin:12px 0 8px;font-size:13.5px;font-weight:800;color:#0f172a;">Missed Check-Outs &amp; Pending DOC Closures</div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
+          ${missedCardsHtml}
+        </table>
+
+        <div style="margin:16px 0 8px;font-size:13.5px;font-weight:800;color:#0f172a;">Staff Performance (Last Week vs Current Week)</div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
+          ${staffCardsHtml}
+        </table>
+
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;line-height:1.45;">
+          Generated ${escapeHtml(report.generatedAtIst)} · Review DOC requests and leave applications inside the HSG Telangana State HQ Portal.
+        </div>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 
@@ -902,12 +1060,53 @@ export function renderWeeklyStaffEmail(
   const subject = `[HSG Telangana] Your Weekly Attendance Summary (${window.weekStartIst} – ${window.weekEndIst}) · ${staff.compliancePct}%`;
   const engineLabel =
     aiSummary.engine === 'gemini-2.5-flash'
-      ? 'AI Performance Coach (Gemini)'
+      ? 'AI Mentor Note (Gemini)'
       : 'HSG Telangana Coaching Coach';
+
+  const palette =
+    staff.performanceTier === 'Exemplary'
+      ? {
+          topBar: '#d97706',
+          headerBg: '#0f766e',
+          headerSub: '#ccfbf1',
+          cardBg: '#ecfdf5',
+          cardBorder: '#0f766e',
+          badgeBg: '#d1fae5',
+          badgeText: '#065f46',
+          badgeLabel: 'Exemplary Consistency',
+        }
+      : staff.performanceTier === 'Steady'
+        ? {
+            topBar: '#d97706',
+            headerBg: '#1e40af',
+            headerSub: '#dbeafe',
+            cardBg: '#eff6ff',
+            cardBorder: '#1d4ed8',
+            badgeBg: '#dbeafe',
+            badgeText: '#1e3a8a',
+            badgeLabel: 'Steady Progress',
+          }
+        : {
+            topBar: '#0f766e',
+            headerBg: '#b45309',
+            headerSub: '#fef3c7',
+            cardBg: '#fffbeb',
+            cardBorder: '#d97706',
+            badgeBg: '#fef3c7',
+            badgeText: '#92400e',
+            badgeLabel: 'Weekly Encouragement',
+          };
+
+  const hasPrev = typeof staff.previousCompliancePct === 'number';
+  const prevSummaryLine = hasPrev
+    ? `  • Week-over-Week Change: ${staff.previousCompliancePct}% last week -> ${staff.compliancePct}% this week (${
+        (staff.complianceDeltaPct ?? 0) > 0 ? '+' : ''
+      }${staff.complianceDeltaPct ?? 0}%)`
+    : `  • Weekly Baseline: ${staff.compliancePct}%`;
 
   const text = [
     `HINDUSTAN SCOUTS & GUIDES — TELANGANA`,
-    `Weekly Attendance & Performance Summary for ${staff.fullName} (${staff.hsgId})`,
+    `Weekly Attendance & Encouragement Summary for ${staff.fullName} (${staff.hsgId})`,
     `Designation: ${staff.designation} | Campus: ${staff.schoolName}`,
     `Period: ${window.weekStartIst} to ${window.weekEndIst} IST`,
     '',
@@ -921,6 +1120,7 @@ export function renderWeeklyStaffEmail(
     `  • Missed Check-Outs: ${staff.missedCheckoutDates.length}${staff.missedCheckoutDates.length > 0 ? ` (${staff.missedCheckoutDates.join(', ')})` : ''}`,
     `  • Approved Leaves: ${staff.approvedLeaveDays}`,
     `  • Weekly Compliance Score: ${staff.compliancePct}%`,
+    prevSummaryLine,
     `  • Active Attendance Streak: ${staff.currentStreak} day(s)`,
     '',
     `NEXT WEEK FOCUS: ${aiSummary.actionTip}`,
@@ -928,48 +1128,79 @@ export function renderWeeklyStaffEmail(
     `Prepared by ${engineLabel} · Generated ${window.generatedAtIst}`,
   ].join('\n');
 
+  const deltaVal = staff.complianceDeltaPct ?? 0;
+  const wowBlockHtml = hasPrev
+    ? `<div style="margin-top:8px;padding:8px 12px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#334155;">
+         Last Week: <strong>${staff.previousCompliancePct}%</strong> &nbsp;&rarr;&nbsp; This Week: <strong>${staff.compliancePct}%</strong>
+         <span style="margin-left:6px;font-weight:700;color:${deltaVal >= 0 ? '#047857' : '#b45309'};">(${deltaVal > 0 ? `+${deltaVal}` : deltaVal}%)</span>
+       </div>`
+    : '';
+
   const html = `<!DOCTYPE html>
-<html>
-<body style="margin:0;padding:20px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
-  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-    <div style="background:#0b2545;color:#ffffff;padding:18px 22px;">
-      <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#cbd5e1;">Hindustan Scouts &amp; Guides — Telangana</div>
-      <h1 style="margin:4px 0 0;font-size:17px;font-weight:700;">Weekly Performance &amp; Encouragement Report</h1>
-      <div style="margin-top:4px;font-size:12px;color:#e2e8f0;">${escapeHtml(staff.fullName)} · ${escapeHtml(staff.hsgId)} · ${escapeHtml(staff.designation)}</div>
-    </div>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:12px;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;-webkit-text-size-adjust:100%;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;width:100%;margin:0 auto;background-color:#ffffff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;">
+    <tr>
+      <td style="height:5px;background-color:${palette.topBar};font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+    <tr>
+      <td style="background-color:${palette.headerBg};color:#ffffff;padding:16px 18px;">
+        <div style="font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:${palette.headerSub};font-weight:700;">Hindustan Scouts &amp; Guides — Telangana</div>
+        <h1 style="margin:4px 0 0;font-size:17px;line-height:1.25;font-weight:800;color:#ffffff;">Weekly Performance &amp; Encouragement</h1>
+        <div style="margin-top:5px;font-size:12px;color:#ffffff;opacity:0.95;">${escapeHtml(staff.fullName)} · ${escapeHtml(staff.hsgId)} · ${escapeHtml(staff.designation)}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 16px 18px;background-color:#ffffff;">
+        <div style="background-color:${palette.cardBg};border:1px solid #e2e8f0;border-left:4px solid ${palette.cardBorder};border-radius:8px;padding:13px 15px;">
+          <div style="margin-bottom:6px;">
+            <span style="display:inline-block;padding:2px 8px;border-radius:999px;background-color:${palette.badgeBg};color:${palette.badgeText};font-size:10.5px;font-weight:700;text-transform:uppercase;">${escapeHtml(palette.badgeLabel)}</span>
+            <span style="margin-left:6px;font-size:10.5px;color:#475569;font-weight:600;">${escapeHtml(engineLabel)}</span>
+          </div>
+          <h2 style="margin:4px 0 8px;font-size:15px;color:#0f172a;line-height:1.3;">${escapeHtml(aiSummary.headline)}</h2>
+          <p style="margin:0;font-size:13.5px;line-height:1.6;color:#1e293b;white-space:pre-line;">${escapeHtml(aiSummary.summaryText)}</p>
+        </div>
 
-    <div style="padding:18px 22px;">
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #0b2545;border-radius:6px;padding:14px 16px;">
-        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:#475569;font-weight:600;">${escapeHtml(engineLabel)}</div>
-        <h2 style="margin:4px 0 8px;font-size:15px;color:#0b2545;">${escapeHtml(aiSummary.headline)}</h2>
-        <p style="margin:0;font-size:13.5px;line-height:1.55;color:#1e293b;white-space:pre-line;">${escapeHtml(aiSummary.summaryText)}</p>
-      </div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:separate;border-spacing:6px;margin:12px -6px 0;">
+          <tr>
+            <td width="50%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Completed</div>
+              <div style="font-size:18px;font-weight:800;color:#0f172a;margin-top:2px;">${staff.completedDays}/${staff.effectiveWorkingDays}</div>
+            </td>
+            <td width="50%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Compliance</div>
+              <div style="font-size:18px;font-weight:800;color:${staff.compliancePct >= 80 ? '#047857' : '#b45309'};margin-top:2px;">${staff.compliancePct}%</div>
+            </td>
+          </tr>
+          <tr>
+            <td width="50%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Missed Check-Out</div>
+              <div style="font-size:18px;font-weight:800;color:${staff.missedCheckoutDates.length > 0 ? '#b91c1c' : '#047857'};margin-top:2px;">${staff.missedCheckoutDates.length}</div>
+            </td>
+            <td width="50%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Active Streak</div>
+              <div style="font-size:18px;font-weight:800;color:#0f766e;margin-top:2px;">${staff.currentStreak}d</div>
+            </td>
+          </tr>
+        </table>
 
-      <table style="width:100%;border-collapse:separate;border-spacing:6px;margin:16px -6px 12px;">
-        <tr>
-          <td style="width:33%;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Completed</div>
-            <div style="font-size:18px;font-weight:700;color:#0b2545;margin-top:2px;">${staff.completedDays}/${staff.effectiveWorkingDays}</div>
-          </td>
-          <td style="width:33%;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Compliance</div>
-            <div style="font-size:18px;font-weight:700;color:${staff.compliancePct >= 80 ? '#15803d' : '#b45309'};margin-top:2px;">${staff.compliancePct}%</div>
-          </td>
-          <td style="width:33%;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
-            <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Missed Check-Out</div>
-            <div style="font-size:18px;font-weight:700;color:${staff.missedCheckoutDates.length > 0 ? '#b91c1c' : '#15803d'};margin-top:2px;">${staff.missedCheckoutDates.length}</div>
-          </td>
-        </tr>
-      </table>
+        ${wowBlockHtml}
 
-      <div style="font-size:12.5px;color:#334155;border-top:1px solid #e2e8f0;padding-top:12px;">
-        <strong>Next Week Action Focus:</strong> ${escapeHtml(aiSummary.actionTip)}
-      </div>
-      <div style="margin-top:10px;font-size:11.5px;color:#64748b;">
-        Campus: ${escapeHtml(staff.schoolName)} · Period: ${escapeHtml(window.weekStartIst)} to ${escapeHtml(window.weekEndIst)} · Generated ${escapeHtml(window.generatedAtIst)}
-      </div>
-    </div>
-  </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:12.5px;color:#1e293b;line-height:1.5;">
+          <strong>Next Week Action Focus:</strong> ${escapeHtml(aiSummary.actionTip)}
+        </div>
+        <div style="margin-top:8px;font-size:11.5px;color:#64748b;line-height:1.4;">
+          Campus: ${escapeHtml(staff.schoolName)} · Window: ${escapeHtml(window.weekStartIst)} to ${escapeHtml(window.weekEndIst)} · Generated ${escapeHtml(window.generatedAtIst)}
+        </div>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 

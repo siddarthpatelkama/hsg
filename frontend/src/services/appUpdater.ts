@@ -166,8 +166,25 @@ export async function checkForNativeAppUpdate(
     return null;
   }
 
-  candidates.sort((a, b) => b.versionCode - a.versionCode);
+  candidates.sort((a, b) => {
+    if (b.versionCode !== a.versionCode) {
+      return b.versionCode - a.versionCode;
+    }
+    const aIsApk = /\.apk(\?|$)/i.test(a.apkUrl);
+    const bIsApk = /\.apk(\?|$)/i.test(b.apkUrl);
+    return Number(bIsApk) - Number(aIsApk);
+  });
   const newest = candidates[0];
+
+  // If highest version came from Voroa manifest with only a releases webpage URL while
+  // GitHub Releases has a direct .apk download asset for the same/newer version, prefer the direct .apk!
+  const directApkUrl =
+    !/\.apk(\?|$)/i.test(newest.apkUrl) &&
+    githubInfo &&
+    /\.apk(\?|$)/i.test(githubInfo.apkUrl) &&
+    githubInfo.versionCode >= newest.versionCode
+      ? githubInfo.apkUrl
+      : newest.apkUrl;
 
   if (
     !isUpdateNewer(
@@ -185,9 +202,9 @@ export async function checkForNativeAppUpdate(
     currentVersionCode: installedCode,
     latestVersionName: newest.versionName,
     latestVersionCode: newest.versionCode,
-    downloadUrl: newest.apkUrl,
+    downloadUrl: directApkUrl,
     releasePageUrl: newest.releasePageUrl || DEFAULT_RELEASE_PAGE_URL,
-    notes: newest.notes || 'A newer app update is ready to download.',
+    notes: newest.notes || 'Single-step cumulative update includes all latest improvements.',
     forceUpdate: Boolean(newest.forceUpdate),
   };
 }
