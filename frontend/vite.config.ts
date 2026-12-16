@@ -21,6 +21,7 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
           /\/app-version\.json/i,
+          /\/firebase-messaging-sw\.js$/i,
           /\/google[a-z0-9]+\.html$/i,
           /\/robots\.txt$/i,
           /\/sitemap\.xml$/i,

@@ -9,6 +9,9 @@ dist-ssr/
 **/.env
 **/.env.local
 **/.env.*.local
+**/google-services.json
+**/GoogleService-Info.plist
+**/*-firebase-adminsdk-*.json
 
 # Agent & Tooling State
 .agents/

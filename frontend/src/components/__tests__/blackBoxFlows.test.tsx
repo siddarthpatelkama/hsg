@@ -25,6 +25,11 @@ import { dataClient } from '../../services/dataClient';
 import * as antiCheat from '../../services/antiCheatService';
 import * as appUpdater from '../../services/appUpdater';
 import {
+  isFirebaseWebConfigured,
+  isFirebaseWebPushConfigured,
+  registerDevicePushNotifications,
+} from '../../services/firebaseClient';
+import {
   buildMonthlyReportXlsxBytes,
   exportAuditLogsCsv,
 } from '../../services/excelExport';
@@ -2741,5 +2746,37 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         })
       );
     });
+  });
+
+  it('Firebase Web & Push client reports unconfigured cleanly without throwing in browser/jsdom environments', async () => {
+    expect(
+      isFirebaseWebConfigured({
+        apiKey: '',
+        authDomain: '',
+        projectId: '',
+        storageBucket: '',
+        messagingSenderId: '',
+        appId: '',
+        measurementId: '',
+        vapidKey: '',
+      })
+    ).toBe(false);
+
+    expect(
+      isFirebaseWebPushConfigured({
+        apiKey: 'demo-key',
+        authDomain: 'hsgtg-a5c04.firebaseapp.com',
+        projectId: 'hsgtg-a5c04',
+        storageBucket: 'hsgtg-a5c04.firebasestorage.app',
+        messagingSenderId: '870806832976',
+        appId: '1:870806832976:web:demo',
+        measurementId: '',
+        vapidKey: 'demo-vapid',
+      })
+    ).toBe(true);
+
+    const outcome = await registerDevicePushNotifications();
+    expect(outcome.platform).toBe('web');
+    expect(outcome.status).toBe('unconfigured');
   });
 });

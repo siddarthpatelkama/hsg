@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   AlertTriangle,
   Bell,
+  BellRing,
   CalendarPlus,
   CheckCircle2,
   ClipboardList,
@@ -16,6 +18,10 @@ import type {
   Employee,
   LeaveRequest,
 } from '../../types/domain';
+import {
+  isFirebaseWebPushConfigured,
+  registerDevicePushNotifications,
+} from '../../services/firebaseClient';
 import { formatIstDateTime } from '../../services/monthlyReport';
 import { StatusBadge } from './StatusBadge';
 
@@ -70,8 +76,37 @@ export const NotificationCenterDrawer: React.FC<
 }) => {
   const [busyLeaveId, setBusyLeaveId] = useState<string | null>(null);
   const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [pushNotice, setPushNotice] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const canEnablePush =
+    Capacitor.isNativePlatform() || isFirebaseWebPushConfigured();
+  const webPushAlreadyGranted =
+    typeof Notification !== 'undefined' &&
+    !Capacitor.isNativePlatform() &&
+    Notification.permission === 'granted';
+
+  const handleEnableDevicePush = async () => {
+    if (enablingPush) return;
+    setEnablingPush(true);
+    setPushNotice(null);
+    try {
+      const outcome = await registerDevicePushNotifications({
+        requestPermission: true,
+      });
+      if (outcome.status === 'registered') {
+        setPushNotice('Device registered for HSG Telangana FCM push alerts.');
+      } else {
+        setPushNotice(
+          outcome.reason ?? `Push status: ${outcome.status.replace('_', ' ')}`
+        );
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
 
   const progressPct =
     adminCheckinProgress && adminCheckinProgress.expectedCount > 0
@@ -116,6 +151,29 @@ export const NotificationCenterDrawer: React.FC<
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+          {canEnablePush && !webPushAlreadyGranted && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-[#0B2545]">
+                  <BellRing className="h-3.5 w-3.5 shrink-0 text-[#0B2545]" />
+                  <span>Real-Time Push Notifications (FCM)</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-600">
+                  {pushNotice ??
+                    'Enable device push alerts for instant HQ attendance and leave notifications.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="enable-device-push-btn"
+                disabled={enablingPush}
+                onClick={() => void handleEnableDevicePush()}
+                className="shrink-0 rounded-lg border border-[#0B2545] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0B2545] hover:bg-slate-50 disabled:opacity-60"
+              >
+                {enablingPush ? 'Enabling...' : 'Enable Push'}
+              </button>
+            </div>
+          )}
           {mode === 'admin' ? (
             <>
               {/* Live Admin Check-In Fraction Counter (e.g. "3 / 5 Staff Checked In") */}

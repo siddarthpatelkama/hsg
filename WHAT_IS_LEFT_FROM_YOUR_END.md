@@ -80,31 +80,31 @@ Open **Voroa → `hindusthanscoutsandguidestg` → Environment → Add variable*
 | `VITE_SUPABASE_ANON_KEY` | Your Supabase `anon` / publishable key | **Yes (Tick Build-time)** |
 | `VITE_ADMIN_EMAIL` | `hindustanscoutsandguidestg@gmail.com,snehith.hindhustanscouts@gmail.com,www.hindustanscoutsandguidestg@gmail.com` | **Yes (Tick Build-time)** |
 | `VITE_BACKEND_URL` | `https://hsg-backend-snox.onrender.com` | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_API_KEY` | Firebase Web App `apiKey` *(from Firebase Console → Project Settings → Web app `hsgtg-a5c04`)* | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_AUTH_DOMAIN` | `hsgtg-a5c04.firebaseapp.com` | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_PROJECT_ID` | `hsgtg-a5c04` | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_STORAGE_BUCKET` | `hsgtg-a5c04.firebasestorage.app` | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | `870806832976` | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_APP_ID` | Your Firebase Web `appId` *(from `hsgtg-a5c04` Web app snippet)* | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_MEASUREMENT_ID` | Your Firebase `measurementId` *(Analytics)* | **Yes (Tick Build-time)** |
+| `VITE_FIREBASE_VAPID_KEY` | Web Push certificate public key *(Firebase Console → Project Settings → Cloud Messaging → Web Push certificates → Generate key pair)* | **Yes (Tick Build-time)** |
 
 Then click **Manual Deploy** on Voroa so Vite bakes `VITE_BACKEND_URL` into the compiled JavaScript bundle.
 
 ---
 
-## Step 4 — Fix Android `google-services.json` Package Name Before Building APK
+## Step 4 — Android Firebase (`google-services.json` + Gradle Wired)
 
-Important catch from inspecting your files:
-- Your downloaded `google-services.json` had `"package_name": "hindusthanscoutsandguidestg.onvoroa.com"`.
-- The Android Capacitor app in [`frontend/android/app/build.gradle`](frontend/android/app/build.gradle#L14) uses `applicationId "in.hsgtelangana.attendance"`.
+Your `frontend/android/app/google-services.json` is now aligned cleanly with `applicationId "in.hsgtelangana.attendance"` (and safely ignored in `.gitignore`), and `com.google.gms:google-services:4.6.0`, Firebase BoM `35.3.0` (`firebase-analytics` + `firebase-messaging`), and `@capacitor/push-notifications` are wired.
 
-If you drop a mismatched `google-services.json` into `frontend/android/app/`, Gradle will fail with `"No matching client found for package name 'in.hsgtelangana.attendance'"`.
-
-Before generating your next APK:
-1. Open **Firebase Console → Project `hsgtg-a5c04` → Project Settings → Your apps → Add app → Android**.
-2. Enter Android package name **`in.hsgtelangana.attendance`** *(and your signing certificate SHA-1 for In-App Google Sign-In)*.
-3. Download the matching `google-services.json` and save it to `P:\hsg\frontend\android\app\google-services.json` *(git-ignored locally)*.
-4. Rebuild the Android APK cleanly:
-   ```powershell
-   cd P:\hsg\frontend
-   npm run build
-   npx cap sync android
-   cd android
-   .\gradlew assembleRelease
-   ```
+To build an updated signed APK anytime:
+```powershell
+cd P:\hsg\frontend
+npm run build
+npx cap sync android
+cd android
+.\gradlew assembleRelease
+```
 
 ---
 

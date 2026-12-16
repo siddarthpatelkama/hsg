@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
 import { LegalPage } from './pages/LegalPages';
@@ -6,7 +7,11 @@ import { LoginPage } from './pages/LoginPage';
 import { AdminPortal } from './pages/admin/AdminPortal';
 import { EmployeePortal } from './pages/employee/EmployeePortal';
 import { AppUpdateBanner } from './components/common/AppUpdateBanner';
-import { ToastProvider } from './components/common/ToastProvider';
+import { ToastProvider, useToast } from './components/common/ToastProvider';
+import {
+  initFirebaseWebApp,
+  registerDevicePushNotifications,
+} from './services/firebaseClient';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
 type PublicRoute = 'privacy' | 'terms' | 'health' | null;
@@ -63,6 +68,10 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    void initFirebaseWebApp();
+  }, []);
+
+  useEffect(() => {
     const handlePopState = () => {
       setPublicRoute(resolvePublicRoute(window.location.pathname));
     };
@@ -114,6 +123,21 @@ const AuthenticatedApp: React.FC<{
     signInWithGoogle,
     signOut,
   } = useAuth();
+  const { showToast } = useToast();
+
+  useEffect(() => {
+    if (!session || !appConfig) return;
+    void registerDevicePushNotifications({
+      requestPermission: Capacitor.isNativePlatform(),
+      onForegroundMessage: (title, body) => {
+        showToast({
+          variant: 'info',
+          title,
+          description: body,
+        });
+      },
+    });
+  }, [session?.userId, Boolean(appConfig), showToast]);
 
   if (runtimeMode === 'misconfigured') {
     const diag = getEnvDiagnostics();

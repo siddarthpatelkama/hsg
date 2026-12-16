@@ -1,0 +1,267 @@
+import { Capacitor } from '@capacitor/core';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { dataClient } from './dataClient';
+
+export interface FirebaseWebEnvConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  measurementId: string;
+  vapidKey: string;
+}
+
+export interface PushRegistrationOutcome {
+  status:
+    | 'registered'
+    | 'permission_required'
+    | 'denied'
+    | 'unconfigured'
+    | 'unsupported'
+    | 'error';
+  platform: 'android' | 'web';
+  reason?: string;
+}
+
+let cachedApp: FirebaseApp | null = null;
+let analyticsInitialized = false;
+let androidListenersBound = false;
+let webMessageListenerBound = false;
+let foregroundHandler: ((title: string, body: string) => void) | null = null;
+
+export function getFirebaseWebEnvConfig(): FirebaseWebEnvConfig {
+  const env = import.meta.env ?? {};
+  return {
+    apiKey: String(env.VITE_FIREBASE_API_KEY ?? '').trim(),
+    authDomain: String(env.VITE_FIREBASE_AUTH_DOMAIN ?? '').trim(),
+    projectId: String(env.VITE_FIREBASE_PROJECT_ID ?? '').trim(),
+    storageBucket: String(env.VITE_FIREBASE_STORAGE_BUCKET ?? '').trim(),
+    messagingSenderId: String(env.VITE_FIREBASE_MESSAGING_SENDER_ID ?? '').trim(),
+    appId: String(env.VITE_FIREBASE_APP_ID ?? '').trim(),
+    measurementId: String(env.VITE_FIREBASE_MEASUREMENT_ID ?? '').trim(),
+    vapidKey: String(env.VITE_FIREBASE_VAPID_KEY ?? '').trim(),
+  };
+}
+
+export function isFirebaseWebConfigured(
+  cfg: FirebaseWebEnvConfig = getFirebaseWebEnvConfig()
+): boolean {
+  return Boolean(cfg.apiKey && cfg.projectId && cfg.appId);
+}
+
+export function isFirebaseWebPushConfigured(
+  cfg: FirebaseWebEnvConfig = getFirebaseWebEnvConfig()
+): boolean {
+  return Boolean(
+    isFirebaseWebConfigured(cfg) && cfg.messagingSenderId && cfg.vapidKey
+  );
+}
+
+export async function initFirebaseWebApp(): Promise<FirebaseApp | null> {
+  if (typeof window === 'undefined') return null;
+
+  const cfg = getFirebaseWebEnvConfig();
+  if (!isFirebaseWebConfigured(cfg)) {
+    return null;
+  }
+
+  try {
+    if (!cachedApp) {
+      cachedApp =
+        getApps().length > 0
+          ? getApp()
+          : initializeApp({
+              apiKey: cfg.apiKey,
+              authDomain: cfg.authDomain || `${cfg.projectId}.firebaseapp.com`,
+              projectId: cfg.projectId,
+              storageBucket:
+                cfg.storageBucket || `${cfg.projectId}.firebasestorage.app`,
+              messagingSenderId: cfg.messagingSenderId,
+              appId: cfg.appId,
+              ...(cfg.measurementId ? { measurementId: cfg.measurementId } : {}),
+            });
+    }
+
+    if (!analyticsInitialized && !Capacitor.isNativePlatform()) {
+      analyticsInitialized = true;
+      try {
+        const analyticsMod = await import('firebase/analytics');
+        if (await analyticsMod.isSupported()) {
+          analyticsMod.getAnalytics(cachedApp);
+        }
+      } catch {
+        // Ignore analytics restriction in private windows or strict CSP
+      }
+    }
+
+    return cachedApp;
+  } catch {
+    return null;
+  }
+}
+
+export async function registerDevicePushNotifications(options?: {
+  requestPermission?: boolean;
+  onForegroundMessage?: (title: string, body: string) => void;
+}): Promise<PushRegistrationOutcome> {
+  if (options?.onForegroundMessage) {
+    foregroundHandler = options.onForegroundMessage;
+  }
+
+  if (typeof window === 'undefined') {
+    return { status: 'unsupported', platform: 'web' };
+  }
+
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+    try {
+      const { PushNotifications } = await import('@capacitor/push-notifications');
+      let perm = await PushNotifications.checkPermissions();
+      if (
+        perm.receive === 'prompt' ||
+        perm.receive === 'prompt-with-rationale'
+      ) {
+        if (options?.requestPermission === false) {
+          return {
+            status: 'permission_required',
+            platform: 'android',
+            reason: 'Tap Enable Push Alerts to grant Android notification permission.',
+          };
+        }
+        perm = await PushNotifications.requestPermissions();
+      }
+      if (perm.receive !== 'granted') {
+        return {
+          status: 'denied',
+          platform: 'android',
+          reason: 'Android notification permission denied.',
+        };
+      }
+
+      if (!androidListenersBound) {
+        androidListenersBound = true;
+        await PushNotifications.addListener('registration', (token) => {
+          if (token?.value) {
+            void dataClient.upsertMyPushToken('android', token.value).catch(() => undefined);
+          }
+        });
+        await PushNotifications.addListener('registrationError', () => {
+          // Non-fatal: Android local alarms remain active via ReminderAlarmPlugin
+        });
+        await PushNotifications.addListener(
+          'pushNotificationReceived',
+          (notification) => {
+            const title = notification.title || 'HSG Telangana Portal';
+            const body = notification.body || '';
+            foregroundHandler?.(title, body);
+          }
+        );
+      }
+
+      await PushNotifications.register();
+      return { status: 'registered', platform: 'android' };
+    } catch (err) {
+      return {
+        status: 'error',
+        platform: 'android',
+        reason:
+          err instanceof Error
+            ? err.message
+            : 'Android FCM registration unavailable.',
+      };
+    }
+  }
+
+  // Web / PWA path
+  const cfg = getFirebaseWebEnvConfig();
+  if (!isFirebaseWebPushConfigured(cfg)) {
+    return {
+      status: 'unconfigured',
+      platform: 'web',
+      reason:
+        'Firebase Web Push env vars (VITE_FIREBASE_* & VITE_FIREBASE_VAPID_KEY) are not configured in this build.',
+    };
+  }
+
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    return { status: 'unsupported', platform: 'web' };
+  }
+
+  try {
+    const messagingMod = await import('firebase/messaging');
+    if (!(await messagingMod.isSupported())) {
+      return { status: 'unsupported', platform: 'web' };
+    }
+
+    let permission = Notification.permission;
+    if (permission === 'default') {
+      if (!options?.requestPermission) {
+        return {
+          status: 'permission_required',
+          platform: 'web',
+          reason: 'Click Enable Push Alerts to receive browser notifications.',
+        };
+      }
+      permission = await Notification.requestPermission();
+    }
+
+    if (permission !== 'granted') {
+      return {
+        status: 'denied',
+        platform: 'web',
+        reason: 'Browser notification permission was blocked.',
+      };
+    }
+
+    const app = await initFirebaseWebApp();
+    if (!app) {
+      return {
+        status: 'error',
+        platform: 'web',
+        reason: 'Failed to initialize Firebase Web App.',
+      };
+    }
+
+    const registration = await navigator.serviceWorker.register(
+      '/firebase-messaging-sw.js',
+      { scope: '/firebase-cloud-messaging-push-scope/' }
+    );
+
+    const messaging = messagingMod.getMessaging(app);
+    const token = await messagingMod.getToken(messaging, {
+      vapidKey: cfg.vapidKey,
+      serviceWorkerRegistration: registration,
+    });
+
+    if (!token) {
+      return {
+        status: 'error',
+        platform: 'web',
+        reason: 'Browser returned an empty FCM registration token.',
+      };
+    }
+
+    await dataClient.upsertMyPushToken('web', token);
+
+    if (!webMessageListenerBound) {
+      webMessageListenerBound = true;
+      messagingMod.onMessage(messaging, (payload) => {
+        const title = payload.notification?.title || 'HSG Telangana Portal';
+        const body = payload.notification?.body || '';
+        foregroundHandler?.(title, body);
+      });
+    }
+
+    return { status: 'registered', platform: 'web' };
+  } catch (err) {
+    return {
+      status: 'error',
+      platform: 'web',
+      reason:
+        err instanceof Error
+          ? err.message
+          : 'Web Push registration failed.',
+    };
+  }
+}
