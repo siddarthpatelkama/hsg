@@ -385,7 +385,8 @@ BEGIN
         )
       );
       IF coalesce((v_offline_reject ->> 'success')::boolean, true)
-         OR position('restricted to the official Android app' IN coalesce(v_offline_reject ->> 'error', '')) = 0 THEN
+         OR NOT coalesce((v_offline_reject ->> 'alert_triggered')::boolean, false)
+         OR position('Signed Android Hardware Keystore proof is required' IN coalesce(v_offline_reject ->> 'error', '')) = 0 THEN
         RAISE EXCEPTION 'TEST 9D FAILED (web offline claim was not rejected): got %', v_offline_reject;
       END IF;
     END;
