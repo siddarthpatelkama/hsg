@@ -1,8 +1,8 @@
 {
-  "versionCode": 8,
-  "versionName": "1.2.5",
+  "versionCode": 9,
+  "versionName": "1.2.6",
   "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
-  "notes": "Single-step cumulative update: bold red mobile Calendar close buttons, mobile grid polish, Node 24 CI & Capacitor CLI release build fix, and background >200m checkout guard.",
+  "notes": "Single-step cumulative update: executable gradlew in Linux CI, Node 24 Capacitor 9 APK release pipeline, red mobile Calendar Close buttons, and background >200m checkout alerts.",
   "forceUpdate": false
 }
