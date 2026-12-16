@@ -1,0 +1,129 @@
+# HSG Telangana Attendance Portal — What Is Left From Your End
+
+Everything in code (SQL fixes, Render crash/permission hardening, SMTP Test Mail UI/API, Weekly HQ Missed Check-Out Summary Emails, Individual Staff AI Motivational Emails, and Frontend `"Failed to fetch"` diagnostics) is built and verified in this repository.
+
+Follow the steps below once you are back at your desk to wire live keys and trigger your first test email. **No secrets or private keys are committed to Git.**
+
+---
+
+## What Was Fixed Automatically While You Were Away
+
+1. **Supabase `punch_rpc_test.sql` Error (`42703: column "v_valid_checkin_photo" does not exist`)**:
+   - Fixed line 378 of [punch_rpc_test.sql](backend/supabase/tests/punch_rpc_test.sql) from `v_valid_checkin_photo` to the declared `v_valid_photo`.
+2. **Render `42501: permission denied for table admin_emails` + `"Failed to fetch"` Crash**:
+   - Wrapped the entire HTTP server handler in a top-level `try/catch` in [server.ts](backend/src/server.ts) so failed Supabase calls return structured JSON errors instead of crashing Node and dropping sockets.
+   - Added `is_admin()` RPC fallback inside `verifyAdminJwt` ([supabaseAdminService.ts](backend/src/supabaseAdminService.ts)) plus explicit `42501` diagnostics telling you whenever `SUPABASE_SERVICE_ROLE_KEY` is still holding an `anon`/publishable key.
+   - Added [018_fix_grants_and_weekly_digest.sql](backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql) granting `service_role` full schema/table/function privileges, seeding all 3 HQ admin Gmail accounts, and adding weekly email switches on `app_config`.
+3. **Voroa `Backend URL (VITE_BACKEND_URL) is not configured` Error**:
+   - Updated [dataClient.ts](frontend/src/services/dataClient.ts) to clearly distinguish missing `VITE_BACKEND_URL` vs Render cold-start/CORS network errors instead of raw `"Failed to fetch"`.
+4. **Immediate Test Mail + Weekly HQ & Individual AI Staff Emails**:
+   - Added `POST /api/admin/send-test-email` + **Send Test Mail** control in **Admin → Settings → Telemetry & Storage** (pre-filled with `snehith.hindhustanscouts@gmail.com, www.hindustanscoutsandguidestg@gmail.com, siddarthpatelkama9@gmail.com`).
+   - Added `POST /api/jobs/weekly-reports` + [weeklyReportService.ts](backend/src/weeklyReportService.ts) (plus Monday `08:00 IST` auto-scheduler hook):
+     - **Weekly HQ Admin Mail** (`snehith.hindhustanscouts@gmail.com`, `www.hindustanscoutsandguidestg@gmail.com`, `hindustanscoutsandguidestg@gmail.com`): lists who missed Check-Out (`checkin_at` without Check-Out or approved DOC), how many staff attended properly (`>=80%` compliance & zero missed Check-Outs), average score, and per-staff summary table.
+     - **Individual Staff Weekly AI Motivational Mail**: sends each approved staff member a personalized summary powered by Gemini `gemini-2.5-flash` (when `GEMINI_API_KEY` is set on Render) or built-in HSG Coaching Templates (if `GEMINI_API_KEY` is left empty).
+
+---
+
+## Step 1 — Run Pending SQL Files in Supabase SQL Editor (2 mins)
+
+Open **Supabase Dashboard → SQL Editor** for project `rfpxrhubjfsgvxyylhjg` and run in order:
+
+1. [`backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql`](backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql) *(skip only if you already ran full `017` previously)*
+2. [`backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql`](backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql)
+3. [`backend/supabase/tests/punch_rpc_test.sql`](backend/supabase/tests/punch_rpc_test.sql) *(safe `ROLLBACK` self-test — confirms every RPC assertion passes cleanly)*
+
+Also copy your **real** Supabase **Service Role Secret Key**:
+- Go to **Supabase Dashboard → Project Settings → API → Project API keys**
+- Copy the **`service_role` (`secret`)** key *(starts with `eyJ...` or `sb_secret_...` — **NEVER** use the `anon` / `sb_publishable_...` key on Render!)*.
+
+---
+
+## Step 2 — Update Render Environment Variables (`hsg-backend`)
+
+Open **Render → `hsg-backend` → Environment** and set/verify every key below, then click **Save & Deploy**:
+
+| Key | Value / Where to Get It |
+| --- | --- |
+| `PORT` | `10000` *(or keep your existing Render port)* |
+| `SUPABASE_URL` | `https://rfpxrhubjfsgvxyylhjg.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Paste your **`service_role` Secret key** from Step 1 *(fixes `42501 permission denied`)* |
+| `CORS_ORIGIN` | `https://hindusthanscoutsandguidestg.onvoroa.com,http://localhost,capacitor://localhost` |
+| `WEBHOOK_SHARED_SECRET` | Any strong 32+ character random string *(required in production)* |
+| `CRON_SECRET` | Strong 32+ character random string *(shared with `cron-job.org` `x-cron-secret` header)* |
+| `ADMIN_ALERT_EMAIL` | `snehith.hindhustanscouts@gmail.com,www.hindustanscoutsandguidestg@gmail.com,hindustanscoutsandguidestg@gmail.com` |
+| `SMTP_HOST` | `smtp.gmail.com` |
+| `SMTP_PORT` | `465` |
+| `SMTP_SECURE` | `true` |
+| `SMTP_USER` | Your Gmail sender ID *(e.g. `hindustanscoutsandguidestg@gmail.com`)* |
+| `SMTP_PASS` | Your Gmail **16-character App Password** *(Google Account → Security → 2-Step Verification → App passwords)* |
+| `ALERT_FROM_EMAIL` | `HSG Telangana HQ <hindustanscoutsandguidestg@gmail.com>` |
+| `GEMINI_API_KEY` | *(Optional)* Google AI Studio key for Gemini 2.5 Flash staff coaching prose *(falls back cleanly to HSG templates if omitted)* |
+| `FIREBASE_PROJECT_ID` | `hsgtg-a5c04` |
+| `FIREBASE_CLIENT_EMAIL` | `firebase-adminsdk-fbsvc@hsgtg-a5c04.iam.gserviceaccount.com` |
+| `FIREBASE_PRIVATE_KEY` | Paste the `private_key` value from your downloaded `hsgtg-a5c04-firebase-adminsdk-*.json` file |
+| `FIREBASE_ARCHIVE_ENABLED` | `true` |
+
+---
+
+## Step 3 — Set `VITE_BACKEND_URL` in Voroa & Redeploy Frontend
+
+Your Voroa screenshot showed `VITE_ADMIN_EMAIL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_SUPABASE_URL` marked **BUILD**, but `VITE_BACKEND_URL` was missing.
+
+Open **Voroa → `hindusthanscoutsandguidestg` → Environment → Add variable**:
+
+| Key | Value | Build-time (`BUILD`)? |
+| --- | --- | --- |
+| `VITE_SUPABASE_URL` | `https://rfpxrhubjfsgvxyylhjg.supabase.co` | **Yes (Tick Build-time)** |
+| `VITE_SUPABASE_ANON_KEY` | Your Supabase `anon` / publishable key | **Yes (Tick Build-time)** |
+| `VITE_ADMIN_EMAIL` | `hindustanscoutsandguidestg@gmail.com,snehith.hindhustanscouts@gmail.com,www.hindustanscoutsandguidestg@gmail.com` | **Yes (Tick Build-time)** |
+| `VITE_BACKEND_URL` | `https://hsg-backend-snox.onrender.com` | **Yes (Tick Build-time)** |
+
+Then click **Manual Deploy** on Voroa so Vite bakes `VITE_BACKEND_URL` into the compiled JavaScript bundle.
+
+---
+
+## Step 4 — Fix Android `google-services.json` Package Name Before Building APK
+
+Important catch from inspecting your files:
+- Your downloaded `google-services.json` had `"package_name": "hindusthanscoutsandguidestg.onvoroa.com"`.
+- The Android Capacitor app in [`frontend/android/app/build.gradle`](frontend/android/app/build.gradle#L14) uses `applicationId "in.hsgtelangana.attendance"`.
+
+If you drop a mismatched `google-services.json` into `frontend/android/app/`, Gradle will fail with `"No matching client found for package name 'in.hsgtelangana.attendance'"`.
+
+Before generating your next APK:
+1. Open **Firebase Console → Project `hsgtg-a5c04` → Project Settings → Your apps → Add app → Android**.
+2. Enter Android package name **`in.hsgtelangana.attendance`** *(and your signing certificate SHA-1 for In-App Google Sign-In)*.
+3. Download the matching `google-services.json` and save it to `P:\hsg\frontend\android\app\google-services.json` *(git-ignored locally)*.
+4. Rebuild the Android APK cleanly:
+   ```powershell
+   cd P:\hsg\frontend
+   npm run build
+   npx cap sync android
+   cd android
+   .\gradlew assembleRelease
+   ```
+
+---
+
+## Step 5 — Schedule External Cron Jobs (`cron-job.org`)
+
+To prevent Render Free Tier from sleeping and guarantee exact IST email dispatch:
+
+| Schedule (IST / UTC) | Method | URL | Headers Required |
+| --- | --- | --- | --- |
+| Every **12 minutes** *(Keep-Alive)* | `GET` | `https://hsg-backend-snox.onrender.com/health` | None *(never saves telemetry)* |
+| Every **12 minutes** *(Frontend Optional)* | `GET` | `https://hindusthanscoutsandguidestg.onvoroa.com/health` | None *(never saves telemetry)* |
+| Daily **`20:05 IST`** (`14:35 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/telemetry-rollup` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`20:10 IST`** (`14:40 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/nightly-digest` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| **Mondays `08:00 IST`** (`02:30 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/weekly-reports` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| **Sundays `23:30 IST`** (`18:00 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/archive-to-firebase` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+
+---
+
+## Step 6 — Immediate Verification Test Once Deployed
+
+1. Open `https://hindusthanscoutsandguidestg.onvoroa.com/` and sign in as an Admin (`hindustanscoutsandguidestg@gmail.com` or `snehith.hindhustanscouts@gmail.com`).
+2. Open **Settings → Telemetry & Storage**.
+3. Under **SMTP Email Verification Recipients**, verify `snehith.hindhustanscouts@gmail.com, www.hindustanscoutsandguidestg@gmail.com, siddarthpatelkama9@gmail.com` is filled in and click **Send Test Mail**.
+4. Confirm you receive `[HSG Telangana Attendance] SMTP & Automated Email Verification Test` in all 3 inboxes!
+5. Click **Run Weekly AI Reports** to test both the HQ Admin Missed-Check-Out Digest and Individual Staff AI Motivational emails live against your Supabase records.

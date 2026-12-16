@@ -10,6 +10,25 @@ import {
   resolveSmtpConfig,
   type SmtpSender,
 } from './webhookHandlers.js';
+import {
+  buildWeeklyAttendanceReport,
+  computeWeeklyWindowIst,
+  DEFAULT_HQ_WEEKLY_ADMIN_EMAILS,
+  DEFAULT_TEST_EMAIL_RECIPIENTS,
+  formatTimestampIst,
+  generateStaffWeeklyAiMotivation,
+  getIsoDayOfWeek,
+  renderTestEmailPayload,
+  renderWeeklyAdminEmail,
+  renderWeeklyStaffEmail,
+  shiftIsoDate,
+  type WeeklyAttendanceRow,
+  type WeeklyEmployeeRow,
+  type WeeklyHolidayRow,
+  type WeeklyLeaveRow,
+  type WeeklyOverrideRow,
+  type WeeklySchoolRow,
+} from './weeklyReportService.js';
 
 export interface SupabaseAdminServiceConfig {
   supabaseUrl?: string;
@@ -17,6 +36,7 @@ export interface SupabaseAdminServiceConfig {
   fetchImpl?: typeof fetch;
   smtpSender?: SmtpSender;
   firebaseConfig?: FirebaseServiceConfig;
+  geminiApiKey?: string;
 }
 
 export type AdminAuthResult =
@@ -101,6 +121,44 @@ export interface PushDispatchSummary {
   fcm: FcmSendResult;
 }
 
+export interface TestEmailDispatchResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  channel: 'smtp' | 'gmail_webhook' | 'none';
+  recipients: string[];
+  sent_count: number;
+  failed_recipients: Array<{ email: string; error: string }>;
+  sent_at_ist: string;
+  subject: string;
+}
+
+export interface WeeklyReportsRunResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  dry_run: boolean;
+  week_start_ist: string;
+  week_end_ist: string;
+  approved_staff: number;
+  properly_attending_count: number;
+  needs_attention_count: number;
+  missed_checkouts_count: number;
+  average_compliance_pct: number;
+  admin_recipients: string[];
+  admin_email_sent: boolean;
+  staff_emails_sent: number;
+  staff_emails_failed: number;
+  ai_gemini_count: number;
+  ai_template_fallback_count: number;
+  missed_checkouts_preview: Array<{
+    full_name: string;
+    hsg_id: string;
+    date_ist: string;
+    school_name: string;
+  }>;
+}
+
 export interface SupabaseAdminClient {
   verifyAuthenticatedJwt: (
     authorizationHeader: string | undefined
@@ -116,6 +174,18 @@ export interface SupabaseAdminClient {
   sendNightlyHqDigest: (input?: {
     force?: boolean;
   }) => Promise<NightlyDigestResult>;
+  sendTestEmails: (input?: {
+    recipients?: string[];
+    triggeredBy?: string;
+    backendUrl?: string;
+  }) => Promise<TestEmailDispatchResult>;
+  sendWeeklyReports: (input?: {
+    weekEndIst?: string;
+    dryRun?: boolean;
+    sendAdmin?: boolean;
+    sendStaffAi?: boolean;
+    force?: boolean;
+  }) => Promise<WeeklyReportsRunResult>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
   getFirebaseStatus?: () => FirebaseStatusResult;
   archiveToFirebase?: (input?: {
@@ -315,6 +385,13 @@ export function createSupabaseAdminClient(
     ...config.firebaseConfig,
   });
 
+  const translatePermissionError = (rawMessage: string): string => {
+    if (/42501|permission denied/i.test(rawMessage)) {
+      return 'Database permission denied (42501): verify Render SUPABASE_SERVICE_ROLE_KEY uses your Supabase service_role Secret key (not anon/publishable) and run migration 018_fix_grants_and_weekly_digest.sql.';
+    }
+    return rawMessage;
+  };
+
   const restGet = async <T>(pathAndQuery: string): Promise<T> => {
     const { url, key } = getCreds();
     const resp = await fetchImpl(`${url}/rest/v1/${pathAndQuery}`, {
@@ -327,7 +404,9 @@ export function createSupabaseAdminClient(
     });
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
-      throw new Error(txt || `Supabase REST GET failed (${resp.status}).`);
+      throw new Error(
+        translatePermissionError(txt || `Supabase REST GET failed (${resp.status}).`)
+      );
     }
     return (await resp.json()) as T;
   };
@@ -356,13 +435,24 @@ export function createSupabaseAdminClient(
     }
 
     const token = match[1].trim();
-    const userResp = await fetchImpl(`${url}/auth/v1/user`, {
-      method: 'GET',
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    let userResp: Response;
+    try {
+      userResp = await fetchImpl(`${url}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: `Failed to verify session against Supabase Auth: ${
+          err instanceof Error ? err.message : 'Network error'
+        }`,
+      };
+    }
 
     if (!userResp.ok) {
       return {
@@ -400,19 +490,64 @@ export function createSupabaseAdminClient(
       return authUser;
     }
 
-    const adminRows = await restGet<Array<{ email: string }>>(
-      `admin_emails?select=email&email=ilike.${encodeURIComponent(authUser.email)}&limit=1`
-    );
+    try {
+      const adminRows = await restGet<Array<{ email: string }>>(
+        `admin_emails?select=email&email=ilike.${encodeURIComponent(authUser.email)}&limit=1`
+      );
 
-    if (!Array.isArray(adminRows) || adminRows.length === 0) {
+      if (!Array.isArray(adminRows) || adminRows.length === 0) {
+        return {
+          ok: false,
+          statusCode: 403,
+          error: `Account ${authUser.email} is not authorized as State HQ Admin.`,
+        };
+      }
+
+      return authUser;
+    } catch (err) {
+      // Fallback: if Render's SUPABASE_SERVICE_ROLE_KEY is misconfigured as an anon/publishable key
+      // (raising 42501 on admin_emails), verify via authenticated caller's RPC public.is_admin()
+      // so the Node server never crashes and still cleanly validates real HQ admins.
+      const errMessage =
+        err instanceof Error ? err.message : 'Failed to inspect admin allowlist.';
+      const header = String(authorizationHeader ?? '').trim();
+      const match = header.match(/^Bearer\s+(.+)$/i);
+      const token = match?.[1]?.trim() ?? '';
+      const { url, key } = getCreds();
+
+      if (token && url && key) {
+        try {
+          const rpcResp = await fetchImpl(`${url}/rest/v1/rpc/is_admin`, {
+            method: 'POST',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: '{}',
+          });
+          if (rpcResp.ok) {
+            const isAdminFlag = (await rpcResp.json()) as boolean;
+            if (isAdminFlag === true) {
+              return authUser;
+            }
+            return {
+              ok: false,
+              statusCode: 403,
+              error: `Account ${authUser.email} is not authorized as State HQ Admin.`,
+            };
+          }
+        } catch {
+          // Ignore fallback transport error and return explicit diagnostic below.
+        }
+      }
+
       return {
         ok: false,
-        statusCode: 403,
-        error: `Account ${authUser.email} is not authorized as State HQ Admin.`,
+        statusCode: 500,
+        error: translatePermissionError(errMessage),
       };
     }
-
-    return authUser;
   };
 
   const runTelemetryRollup = async (input?: {
@@ -445,7 +580,9 @@ export function createSupabaseAdminClient(
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
       throw new Error(
-        txt || `Failed to run rollup_and_prune_telemetry (${resp.status}).`
+        translatePermissionError(
+          txt || `Failed to run rollup_and_prune_telemetry (${resp.status}).`
+        )
       );
     }
 
@@ -1069,12 +1206,445 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const sendViaSmtpOrWebhook = async (mail: {
+    to: string;
+    subject: string;
+    text: string;
+    html?: string;
+  }): Promise<
+    | { ok: true; channel: 'smtp' | 'gmail_webhook' }
+    | { ok: false; reason: string; channel: 'smtp' | 'gmail_webhook' | 'none' }
+  > => {
+    const smtp = resolveSmtpConfig();
+    const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
+
+    if (smtp.configured) {
+      await smtpSender({
+        host: smtp.smtpHost,
+        port: smtp.smtpPort,
+        secure: smtp.smtpSecure,
+        user: smtp.smtpUser,
+        pass: smtp.smtpPass,
+        from: smtp.alertFromEmail,
+        to: mail.to,
+        subject: mail.subject,
+        text: mail.text,
+        ...(mail.html ? { html: mail.html } : {}),
+      });
+      return { ok: true, channel: 'smtp' };
+    }
+
+    if (gmailWebhookUrl) {
+      const resp = await fetchImpl(gmailWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: mail.to,
+          subject: mail.subject,
+          text: mail.text,
+          ...(mail.html ? { html: mail.html } : {}),
+        }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        return {
+          ok: false,
+          channel: 'gmail_webhook',
+          reason: errText || `Gmail webhook returned HTTP ${resp.status}.`,
+        };
+      }
+      return { ok: true, channel: 'gmail_webhook' };
+    }
+
+    return {
+      ok: false,
+      channel: 'none',
+      reason:
+        'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured in the backend environment.',
+    };
+  };
+
+  const sendTestEmails = async (input?: {
+    recipients?: string[];
+    triggeredBy?: string;
+    backendUrl?: string;
+  }): Promise<TestEmailDispatchResult> => {
+    const requested = (input?.recipients ?? [...DEFAULT_TEST_EMAIL_RECIPIENTS])
+      .flatMap((entry) => String(entry).split(/[\s,;]+/))
+      .map((entry) => entry.trim().toLowerCase())
+      .filter((entry) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(entry));
+
+    const recipients = Array.from(new Set(requested));
+    const finalRecipients =
+      recipients.length > 0 ? recipients : [...DEFAULT_TEST_EMAIL_RECIPIENTS];
+    const sentAtIst = `${formatTimestampIst(new Date())} IST`;
+    const triggeredBy = input?.triggeredBy?.trim() || 'State HQ Admin Portal';
+
+    const smtp = resolveSmtpConfig();
+    const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
+    const samplePayload = renderTestEmailPayload({
+      recipientEmail: finalRecipients[0],
+      triggeredBy,
+      sentAtIst,
+      backendUrl: input?.backendUrl,
+    });
+
+    if (!smtp.configured && !gmailWebhookUrl) {
+      return {
+        ok: true,
+        skipped: true,
+        reason:
+          'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured on the backend server. Add your Gmail App Password in Render Environment Variables to send live emails.',
+        channel: 'none',
+        recipients: finalRecipients,
+        sent_count: 0,
+        failed_recipients: [],
+        sent_at_ist: sentAtIst,
+        subject: samplePayload.subject,
+      };
+    }
+
+    let sentCount = 0;
+    let usedChannel: 'smtp' | 'gmail_webhook' | 'none' = smtp.configured
+      ? 'smtp'
+      : 'gmail_webhook';
+    const failedRecipients: Array<{ email: string; error: string }> = [];
+
+    for (const email of finalRecipients) {
+      const payload = renderTestEmailPayload({
+        recipientEmail: email,
+        triggeredBy,
+        sentAtIst,
+        backendUrl: input?.backendUrl,
+      });
+      try {
+        const res = await sendViaSmtpOrWebhook({
+          to: email,
+          subject: payload.subject,
+          text: payload.text,
+          html: payload.html,
+        });
+        if (res.ok) {
+          sentCount += 1;
+          usedChannel = res.channel;
+        } else {
+          failedRecipients.push({ email, error: res.reason });
+        }
+      } catch (err) {
+        failedRecipients.push({
+          email,
+          error: err instanceof Error ? err.message : 'Mail delivery error.',
+        });
+      }
+    }
+
+    return {
+      ok: sentCount > 0 || failedRecipients.length === 0,
+      channel: usedChannel,
+      recipients: finalRecipients,
+      sent_count: sentCount,
+      failed_recipients: failedRecipients,
+      sent_at_ist: sentAtIst,
+      subject: samplePayload.subject,
+      ...(failedRecipients.length > 0 && sentCount === 0
+        ? {
+            reason: `All test emails failed: ${failedRecipients
+              .map((f) => `${f.email} (${f.error})`)
+              .join('; ')}`,
+          }
+        : {}),
+    };
+  };
+
+  const computeEmployeeStreaksForReport = (
+    employees: WeeklyEmployeeRow[],
+    attendance: WeeklyAttendanceRow[],
+    holidays: WeeklyHolidayRow[],
+    overrides: WeeklyOverrideRow[],
+    workingDaysMode: string,
+    endIst: string
+  ): Record<string, number> => {
+    const holidaySet = new Set(holidays.map((h) => h.holiday_date));
+    const overrideSet = new Set(overrides.map((o) => o.override_date));
+    const mode = workingDaysMode === 'mon_fri' ? 'mon_fri' : 'mon_sat';
+
+    const byEmp = new Map<string, Set<string>>();
+    for (const row of attendance) {
+      if (
+        row.checkin_at &&
+        (Boolean(row.checkout_at) || row.doc_closure_status === 'approved')
+      ) {
+        const set = byEmp.get(row.employee_id) ?? new Set<string>();
+        set.add(row.attendance_date);
+        byEmp.set(row.employee_id, set);
+      }
+    }
+
+    const out: Record<string, number> = {};
+    for (const emp of employees) {
+      const attendedSet = byEmp.get(emp.id) ?? new Set<string>();
+      let streak = 0;
+      for (let i = 0; i < 45; i += 1) {
+        const d = shiftIsoDate(endIst, -i);
+        if (attendedSet.has(d)) {
+          streak += 1;
+          continue;
+        }
+        const dow = getIsoDayOfWeek(d);
+        const isWorking =
+          overrideSet.has(d) ||
+          (!(dow === 0 || (mode === 'mon_fri' && dow === 6)) && !holidaySet.has(d));
+        if (!isWorking) {
+          continue;
+        }
+        if (i === 0) {
+          // Today still open does not break yesterday's active streak
+          continue;
+        }
+        break;
+      }
+      out[emp.id] = streak;
+    }
+    return out;
+  };
+
+  const sendWeeklyReports = async (input?: {
+    weekEndIst?: string;
+    dryRun?: boolean;
+    sendAdmin?: boolean;
+    sendStaffAi?: boolean;
+    force?: boolean;
+  }): Promise<WeeklyReportsRunResult> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const { weekStartIst, weekEndIst } = computeWeeklyWindowIst(input?.weekEndIst);
+    const lookbackStartIst = shiftIsoDate(weekEndIst, -45);
+    const dryRun = Boolean(input?.dryRun);
+
+    const [
+      cfgRows,
+      adminRows,
+      employees,
+      schools,
+      attendanceRows,
+      holidays,
+      overrides,
+      leaves,
+    ] = await Promise.all([
+      restGet<
+        Array<{
+          working_days_mode?: string;
+          weekly_admin_email_enabled?: boolean;
+          weekly_staff_ai_email_enabled?: boolean;
+        }>
+      >('app_config?select=working_days_mode,weekly_admin_email_enabled,weekly_staff_ai_email_enabled&order=updated_at.desc&limit=1').catch(
+        () => []
+      ),
+      restGet<Array<{ email: string }>>('admin_emails?select=email').catch(() => []),
+      restGet<WeeklyEmployeeRow[]>(
+        'employees?select=id,email,full_name,hsg_id,designation,assigned_school_id,approval_status&approval_status=eq.approved&order=full_name.asc'
+      ),
+      restGet<WeeklySchoolRow[]>('schools?select=id,name,district').catch(() => []),
+      restGet<WeeklyAttendanceRow[]>(
+        `attendance_records?select=employee_id,attendance_date,attendance_type,checkin_at,checkout_at,doc_closure_status,school_id&attendance_date=gte.${lookbackStartIst}&attendance_date=lte.${weekEndIst}`
+      ),
+      restGet<WeeklyHolidayRow[]>(
+        `holidays?select=holiday_date,name&holiday_date=gte.${lookbackStartIst}&holiday_date=lte.${weekEndIst}`
+      ).catch(() => []),
+      restGet<WeeklyOverrideRow[]>(
+        `working_day_overrides?select=override_date,reason&override_date=gte.${lookbackStartIst}&override_date=lte.${weekEndIst}`
+      ).catch(() => []),
+      restGet<WeeklyLeaveRow[]>(
+        `leave_requests?select=employee_id,start_date,end_date,status&status=eq.approved&end_date=gte.${weekStartIst}&start_date=lte.${weekEndIst}`
+      ).catch(() => []),
+    ]);
+
+    const cfg = cfgRows[0] ?? {};
+    const workingDaysMode = cfg.working_days_mode ?? 'mon_sat';
+    const allowAdminConfig = cfg.weekly_admin_email_enabled ?? true;
+    const allowStaffConfig = cfg.weekly_staff_ai_email_enabled ?? true;
+
+    const shouldSendAdmin =
+      input?.sendAdmin !== undefined
+        ? input.sendAdmin
+        : Boolean(input?.force || allowAdminConfig);
+    const shouldSendStaffAi =
+      input?.sendStaffAi !== undefined
+        ? input.sendStaffAi
+        : Boolean(input?.force || allowStaffConfig);
+
+    const streakByEmployeeId = computeEmployeeStreaksForReport(
+      employees,
+      attendanceRows,
+      holidays,
+      overrides,
+      workingDaysMode,
+      weekEndIst
+    );
+
+    const report = buildWeeklyAttendanceReport({
+      employees,
+      schools,
+      attendance: attendanceRows,
+      holidays,
+      overrides,
+      leaves,
+      weekStartIst,
+      weekEndIst,
+      workingDaysMode,
+      streakByEmployeeId,
+    });
+
+    const envAlertEmails = (process.env.ADMIN_ALERT_EMAIL ?? '')
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    const adminRecipients = Array.from(
+      new Set([
+        ...DEFAULT_HQ_WEEKLY_ADMIN_EMAILS,
+        ...adminRows.map((a) => a.email.trim().toLowerCase()).filter(Boolean),
+        ...envAlertEmails,
+      ])
+    );
+
+    const smtp = resolveSmtpConfig();
+    const gmailWebhookUrl = (process.env.GMAIL_ALERT_WEBHOOK_URL ?? '').trim();
+    const geminiApiKey = (
+      config.geminiApiKey ??
+      process.env.GEMINI_API_KEY ??
+      ''
+    ).trim();
+
+    const missedPreview = report.missedCheckoutEntries.slice(0, 20).map((m) => ({
+      full_name: m.fullName,
+      hsg_id: m.hsgId,
+      date_ist: m.dateIst,
+      school_name: m.schoolName,
+    }));
+
+    if (!dryRun && !smtp.configured && !gmailWebhookUrl) {
+      return {
+        ok: true,
+        skipped: true,
+        reason:
+          'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured on the backend server.',
+        dry_run: false,
+        week_start_ist: weekStartIst,
+        week_end_ist: weekEndIst,
+        approved_staff: report.totalApprovedStaff,
+        properly_attending_count: report.properlyAttendingCount,
+        needs_attention_count: report.needsAttentionCount,
+        missed_checkouts_count: report.totalMissedCheckouts,
+        average_compliance_pct: report.averageCompliancePct,
+        admin_recipients: adminRecipients,
+        admin_email_sent: false,
+        staff_emails_sent: 0,
+        staff_emails_failed: 0,
+        ai_gemini_count: 0,
+        ai_template_fallback_count: 0,
+        missed_checkouts_preview: missedPreview,
+      };
+    }
+
+    let adminEmailSent = false;
+    if (!dryRun && shouldSendAdmin && adminRecipients.length > 0) {
+      const adminPayload = renderWeeklyAdminEmail(report);
+      for (const adminEmail of adminRecipients) {
+        const res = await sendViaSmtpOrWebhook({
+          to: adminEmail,
+          subject: adminPayload.subject,
+          text: adminPayload.text,
+          html: adminPayload.html,
+        });
+        if (res.ok) {
+          adminEmailSent = true;
+        }
+      }
+    }
+
+    let staffEmailsSent = 0;
+    let staffEmailsFailed = 0;
+    let aiGeminiCount = 0;
+    let aiTemplateFallbackCount = 0;
+
+    if (shouldSendStaffAi) {
+      for (const staff of report.staffMetrics) {
+        const aiSummary = await generateStaffWeeklyAiMotivation({
+          staff,
+          weekStartIst,
+          weekEndIst,
+          geminiApiKey,
+          fetchImpl,
+        });
+        if (aiSummary.engine === 'gemini-2.5-flash') {
+          aiGeminiCount += 1;
+        } else {
+          aiTemplateFallbackCount += 1;
+        }
+
+        if (!dryRun && staff.email) {
+          const staffMail = renderWeeklyStaffEmail(
+            staff,
+            {
+              weekStartIst: report.weekStartIst,
+              weekEndIst: report.weekEndIst,
+              generatedAtIst: report.generatedAtIst,
+            },
+            aiSummary
+          );
+          try {
+            const res = await sendViaSmtpOrWebhook({
+              to: staff.email,
+              subject: staffMail.subject,
+              text: staffMail.text,
+              html: staffMail.html,
+            });
+            if (res.ok) {
+              staffEmailsSent += 1;
+            } else {
+              staffEmailsFailed += 1;
+            }
+          } catch {
+            staffEmailsFailed += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      dry_run: dryRun,
+      week_start_ist: weekStartIst,
+      week_end_ist: weekEndIst,
+      approved_staff: report.totalApprovedStaff,
+      properly_attending_count: report.properlyAttendingCount,
+      needs_attention_count: report.needsAttentionCount,
+      missed_checkouts_count: report.totalMissedCheckouts,
+      average_compliance_pct: report.averageCompliancePct,
+      admin_recipients: adminRecipients,
+      admin_email_sent: adminEmailSent,
+      staff_emails_sent: staffEmailsSent,
+      staff_emails_failed: staffEmailsFailed,
+      ai_gemini_count: aiGeminiCount,
+      ai_template_fallback_count: aiTemplateFallbackCount,
+      missed_checkouts_preview: missedPreview,
+    };
+  };
+
   return {
     verifyAuthenticatedJwt,
     verifyAdminJwt,
     runTelemetryRollup,
     cleanupExpiredSelfies,
     sendNightlyHqDigest,
+    sendTestEmails,
+    sendWeeklyReports,
     fetchMonthlyAdminReport,
     getFirebaseStatus: firebaseClient.getStatus,
     archiveToFirebase,

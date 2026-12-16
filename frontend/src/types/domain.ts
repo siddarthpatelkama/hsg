@@ -267,6 +267,8 @@ export interface AppConfig {
   telemetry_retention_days?: 15 | 30;
   selfie_retention_days?: 30 | 60 | 90 | 180 | 365;
   nightly_digest_enabled?: boolean;
+  weekly_admin_email_enabled?: boolean;
+  weekly_staff_ai_email_enabled?: boolean;
   updated_at: string;
 }
 
@@ -422,6 +424,44 @@ export interface NightlyDigestResult {
   present_half: number;
   absent_count: number;
   unresolved_alerts: number;
+}
+
+export interface TestEmailResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  channel: 'smtp' | 'gmail_webhook' | 'none';
+  recipients: string[];
+  sent_count: number;
+  failed_recipients: Array<{ email: string; error: string }>;
+  sent_at_ist: string;
+  subject: string;
+}
+
+export interface WeeklyReportsRunResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  dry_run: boolean;
+  week_start_ist: string;
+  week_end_ist: string;
+  approved_staff: number;
+  properly_attending_count: number;
+  needs_attention_count: number;
+  missed_checkouts_count: number;
+  average_compliance_pct: number;
+  admin_recipients: string[];
+  admin_email_sent: boolean;
+  staff_emails_sent: number;
+  staff_emails_failed: number;
+  ai_gemini_count: number;
+  ai_template_fallback_count: number;
+  missed_checkouts_preview: Array<{
+    full_name: string;
+    hsg_id: string;
+    date_ist: string;
+    school_name: string;
+  }>;
 }
 
 export type CalendarInspectMode = 'single' | 'all' | 'none';

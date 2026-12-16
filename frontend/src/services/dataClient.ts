@@ -31,6 +31,8 @@ import type {
   TelemetryEvent,
   TelemetryEventType,
   TelemetryRollupResult,
+  TestEmailResult,
+  WeeklyReportsRunResult,
   WorkingDayOverride,
 } from '../types/domain';
 import {
@@ -226,8 +228,31 @@ function normalizeAppConfig(raw: Record<string, unknown>): AppConfig {
         ? selfieRetentionRaw
         : 90,
     nightly_digest_enabled: Boolean(raw.nightly_digest_enabled),
+    weekly_admin_email_enabled:
+      raw.weekly_admin_email_enabled === undefined
+        ? true
+        : Boolean(raw.weekly_admin_email_enabled),
+    weekly_staff_ai_email_enabled:
+      raw.weekly_staff_ai_email_enabled === undefined
+        ? true
+        : Boolean(raw.weekly_staff_ai_email_enabled),
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
+}
+
+function formatBackendNetworkError(
+  backendUrl: string,
+  path: string,
+  err: unknown
+): Error {
+  const raw = err instanceof Error ? err.message : 'Network error';
+  const clientOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'your frontend domain';
+  return new Error(
+    `Unable to reach backend (${backendUrl}${path}): ${raw}. Check that VITE_BACKEND_URL is live on Render (wait ~20s if waking from sleep) and CORS_ORIGIN on Render includes ${clientOrigin}.`
+  );
 }
 
 async function postBackendAdminJob<T>(
@@ -238,7 +263,7 @@ async function postBackendAdminJob<T>(
   const backendUrl = getBackendUrl();
   if (!backendUrl) {
     throw new Error(
-      'Backend URL (VITE_BACKEND_URL) is not configured for this server job.'
+      'Backend URL (VITE_BACKEND_URL) is not configured for this server job. Add VITE_BACKEND_URL in Voroa Build-time Environment Variables and redeploy.'
     );
   }
   const { data: sessionData } = await client.auth.getSession();
@@ -246,14 +271,19 @@ async function postBackendAdminJob<T>(
   if (!token) {
     throw new Error('Admin session token is required.');
   }
-  const resp = await fetch(`${backendUrl}${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${backendUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw formatBackendNetworkError(backendUrl, path, err);
+  }
   const payload = (await resp.json().catch(() => ({}))) as T & {
     error?: string;
     ok?: boolean;
@@ -271,7 +301,7 @@ async function getBackendAdminJson<T>(path: string): Promise<T> {
   const backendUrl = getBackendUrl();
   if (!backendUrl) {
     throw new Error(
-      'Backend URL (VITE_BACKEND_URL) is not configured for this server endpoint.'
+      'Backend URL (VITE_BACKEND_URL) is not configured for this server endpoint. Add VITE_BACKEND_URL in Voroa Build-time Environment Variables and redeploy.'
     );
   }
   const { data: sessionData } = await client.auth.getSession();
@@ -279,12 +309,17 @@ async function getBackendAdminJson<T>(path: string): Promise<T> {
   if (!token) {
     throw new Error('Admin session token is required.');
   }
-  const resp = await fetch(`${backendUrl}${path}`, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${backendUrl}${path}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch (err) {
+    throw formatBackendNetworkError(backendUrl, path, err);
+  }
   const payload = (await resp.json().catch(() => ({}))) as T & {
     error?: string;
   };
@@ -496,6 +531,8 @@ export const dataClient = {
         | 'telemetry_retention_days'
         | 'selfie_retention_days'
         | 'nightly_digest_enabled'
+        | 'weekly_admin_email_enabled'
+        | 'weekly_staff_ai_email_enabled'
       >
     >
   ): Promise<AppConfig> {
@@ -527,6 +564,11 @@ export const dataClient = {
 
     if (error) {
       const msg = `${error.code ?? ''} ${error.message ?? ''} ${error.details ?? ''}`;
+      if (/weekly_admin_email_enabled|weekly_staff_ai_email_enabled/i.test(msg)) {
+        throw new Error(
+          'Weekly email digest settings columns are not yet in Supabase. Run backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql first.'
+        );
+      }
       if (/selfie_retention_days|nightly_digest_enabled/i.test(msg)) {
         throw new Error(
           'Selfie retention / nightly digest settings are not yet in Supabase. Run backend/supabase/migrations/014_settings_digest_selfie_retention_and_peer_rows.sql first.'
@@ -1885,5 +1927,28 @@ export const dataClient = {
       title: options.title,
       body: options.body,
     });
+  },
+
+  async sendTestEmail(options?: {
+    recipients?: string[];
+  }): Promise<TestEmailResult> {
+    return postBackendAdminJob<TestEmailResult>('/api/admin/send-test-email', {
+      recipients: options?.recipients,
+    });
+  },
+
+  async triggerWeeklyReports(options?: {
+    weekEndIst?: string;
+    dryRun?: boolean;
+    force?: boolean;
+  }): Promise<WeeklyReportsRunResult> {
+    return postBackendAdminJob<WeeklyReportsRunResult>(
+      '/api/jobs/weekly-reports',
+      {
+        weekEndIst: options?.weekEndIst,
+        dryRun: options?.dryRun,
+        force: options?.force ?? true,
+      }
+    );
   },
 };

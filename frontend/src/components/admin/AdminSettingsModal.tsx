@@ -22,6 +22,8 @@ import type {
   OnboardingMode,
   SelfieCleanupResult,
   TelemetryRollupResult,
+  TestEmailResult,
+  WeeklyReportsRunResult,
   WorkingDaysMode,
 } from '../../types/domain';
 import { formatIstDateTime } from '../../services/monthlyReport';
@@ -50,12 +52,16 @@ export interface AdminSettingsModalProps {
         | 'enforce_assigned_school'
         | 'selfie_retention_days'
         | 'nightly_digest_enabled'
+        | 'weekly_admin_email_enabled'
+        | 'weekly_staff_ai_email_enabled'
       >
     >
   ) => Promise<void>;
   onRunTelemetryRollup?: (retentionDays?: 15 | 30) => Promise<TelemetryRollupResult | void>;
   onRunSelfieCleanup?: (retentionDays?: number) => Promise<SelfieCleanupResult | void>;
   onSendNightlyDigest?: () => Promise<NightlyDigestResult | void>;
+  onSendTestEmail?: (recipients?: string[]) => Promise<TestEmailResult | void>;
+  onRunWeeklyReports?: () => Promise<WeeklyReportsRunResult | void>;
   firebaseStatus?: FirebaseStatus | null;
   onArchiveToFirebase?: () => Promise<FirebaseArchiveResult | void>;
   onAddAdminEmail: (email: string) => Promise<void>;
@@ -74,6 +80,8 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   onRunTelemetryRollup,
   onRunSelfieCleanup,
   onSendNightlyDigest,
+  onSendTestEmail,
+  onRunWeeklyReports,
   firebaseStatus = null,
   onArchiveToFirebase,
   onAddAdminEmail,
@@ -128,9 +136,18 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [nightlyDigestEnabled, setNightlyDigestEnabled] = useState<boolean>(
     appConfig.nightly_digest_enabled ?? false
   );
+  const [weeklyAdminEmailEnabled, setWeeklyAdminEmailEnabled] =
+    useState<boolean>(appConfig.weekly_admin_email_enabled ?? true);
+  const [weeklyStaffAiEmailEnabled, setWeeklyStaffAiEmailEnabled] =
+    useState<boolean>(appConfig.weekly_staff_ai_email_enabled ?? true);
+  const [testRecipientsInput, setTestRecipientsInput] = useState(
+    'snehith.hindhustanscouts@gmail.com, www.hindustanscoutsandguidestg@gmail.com, siddarthpatelkama9@gmail.com'
+  );
   const [pruningNow, setPruningNow] = useState(false);
   const [cleaningSelfies, setCleaningSelfies] = useState(false);
   const [sendingDigest, setSendingDigest] = useState(false);
+  const [sendingTestMail, setSendingTestMail] = useState(false);
+  const [runningWeeklyReports, setRunningWeeklyReports] = useState(false);
   const [archivingFirebase, setArchivingFirebase] = useState(false);
 
   // Section 4: Admin Access
@@ -167,6 +184,10 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
         : 90
     );
     setNightlyDigestEnabled(appConfig.nightly_digest_enabled ?? false);
+    setWeeklyAdminEmailEnabled(appConfig.weekly_admin_email_enabled ?? true);
+    setWeeklyStaffAiEmailEnabled(
+      appConfig.weekly_staff_ai_email_enabled ?? true
+    );
   }, [appConfig, isOpen]);
 
   useEffect(() => {
@@ -273,9 +294,11 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
         telemetry_retention_days: telemetryRetentionDays,
         selfie_retention_days: selfieRetentionDays,
         nightly_digest_enabled: nightlyDigestEnabled,
+        weekly_admin_email_enabled: weeklyAdminEmailEnabled,
+        weekly_staff_ai_email_enabled: weeklyStaffAiEmailEnabled,
       });
       setSuccessMsg(
-        `Retention & alert policy saved: ${telemetryRetentionDays}d telemetry, ${selfieRetentionDays}d selfie retention, nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}.`
+        `Retention & alert policy saved: ${telemetryRetentionDays}d telemetry, ${selfieRetentionDays}d selfie retention, nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}, weekly HQ/AI mails ${weeklyAdminEmailEnabled || weeklyStaffAiEmailEnabled ? 'enabled' : 'disabled'}.`
       );
     } catch (err) {
       setErrorMsg(
@@ -357,6 +380,78 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
       );
     } finally {
       setSendingDigest(false);
+    }
+  };
+
+  const handleSendTestEmailNow = async () => {
+    if (!onSendTestEmail || sendingTestMail) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSendingTestMail(true);
+    try {
+      const parsedRecipients = testRecipientsInput
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await onSendTestEmail(
+        parsedRecipients.length > 0 ? parsedRecipients : undefined
+      );
+      if (res && typeof res === 'object' && 'sent_count' in res) {
+        if (res.skipped) {
+          setSuccessMsg(
+            res.reason ??
+              'SMTP credentials are not configured yet on the backend server.'
+          );
+        } else if (res.sent_count > 0) {
+          setSuccessMsg(
+            `Test email delivered via ${res.channel} to ${res.sent_count} address(es) (${res.recipients.join(', ')}).`
+          );
+        } else {
+          setErrorMsg(
+            res.reason ?? 'No test emails were delivered. Check SMTP settings.'
+          );
+        }
+      } else {
+        setSuccessMsg('Test email verification completed.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to send test emails.'
+      );
+    } finally {
+      setSendingTestMail(false);
+    }
+  };
+
+  const handleRunWeeklyReportsNow = async () => {
+    if (!onRunWeeklyReports || runningWeeklyReports) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setRunningWeeklyReports(true);
+    try {
+      const res = await onRunWeeklyReports();
+      if (res && typeof res === 'object' && 'week_end_ist' in res) {
+        if (res.skipped) {
+          setSuccessMsg(
+            res.reason ??
+              'Weekly HQ & AI staff reports skipped (SMTP credentials not configured yet).'
+          );
+        } else {
+          setSuccessMsg(
+            `Weekly report (${res.week_start_ist} to ${res.week_end_ist}): ${res.properly_attending_count}/${res.approved_staff} proper, ${res.missed_checkouts_count} missed check-out(s), ${res.staff_emails_sent} AI staff mail(s) sent.`
+          );
+        }
+      } else {
+        setSuccessMsg('Weekly HQ & AI staff reports dispatched.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Failed to run weekly HQ & AI staff reports.'
+      );
+    } finally {
+      setRunningWeeklyReports(false);
     }
   };
 
@@ -1012,6 +1107,116 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     </button>
                   </div>
 
+                  {/* Row 3B: Weekly Admin Summary Toggle */}
+                  <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-5">
+                    <div className="space-y-0.5 pr-4">
+                      <span className="block text-sm font-semibold text-[#0F172A]">
+                        Weekly HQ Summary Email (Mondays 08:00 IST)
+                      </span>
+                      <p className="text-xs text-slate-500">
+                        Sends missed check-outs, proper-attendance counts, and team scores to designated HQ admins.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="setting-weekly-admin-email-switch"
+                      aria-checked={weeklyAdminEmailEnabled}
+                      aria-label="Weekly HQ Summary Email"
+                      onClick={() =>
+                        setWeeklyAdminEmailEnabled((prev) => !prev)
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition ${
+                        weeklyAdminEmailEnabled
+                          ? 'border-[#0B2545] bg-[#0B2545]'
+                          : 'border-slate-300 bg-slate-200'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                          weeklyAdminEmailEnabled
+                            ? 'translate-x-6'
+                            : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Row 3C: Individual Staff Weekly AI Motivational Mail Toggle */}
+                  <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-5">
+                    <div className="space-y-0.5 pr-4">
+                      <span className="block text-sm font-semibold text-[#0F172A]">
+                        Weekly Staff AI Performance &amp; Motivation Emails
+                      </span>
+                      <p className="text-xs text-slate-500">
+                        Sends personalized AI summaries with streaks, missed check-out reminders, and encouragement to each active staff member.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="setting-weekly-staff-ai-switch"
+                      aria-checked={weeklyStaffAiEmailEnabled}
+                      aria-label="Weekly Staff AI Performance Emails"
+                      onClick={() =>
+                        setWeeklyStaffAiEmailEnabled((prev) => !prev)
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition ${
+                        weeklyStaffAiEmailEnabled
+                          ? 'border-[#0B2545] bg-[#0B2545]'
+                          : 'border-slate-300 bg-slate-200'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                          weeklyStaffAiEmailEnabled
+                            ? 'translate-x-6'
+                            : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Row 3D: Direct SMTP Test Mail Recipients */}
+                  {onSendTestEmail && (
+                    <div className="px-4 py-4 sm:px-5">
+                      <label
+                        htmlFor="setting-test-mail-recipients"
+                        className="block text-sm font-semibold text-[#0F172A]"
+                      >
+                        SMTP Email Verification Recipients
+                      </label>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Trigger a direct verification mail to confirm Gmail SMTP before enabling weekly HQ &amp; AI digests.
+                      </p>
+                      <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                        <input
+                          id="setting-test-mail-recipients"
+                          data-testid="settings-test-mail-input"
+                          type="text"
+                          value={testRecipientsInput}
+                          onChange={(e) =>
+                            setTestRecipientsInput(e.target.value)
+                          }
+                          placeholder="email1@gmail.com, email2@gmail.com"
+                          className="flex-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#0B2545] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-testid="settings-send-test-email-btn"
+                          onClick={() => void handleSendTestEmailNow()}
+                          disabled={sendingTestMail || savingConfig}
+                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#0B2545] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+                        >
+                          <MailPlus
+                            className={`h-3.5 w-3.5 ${sendingTestMail ? 'animate-pulse' : ''}`}
+                          />
+                          {sendingTestMail ? 'Sending Test...' : 'Send Test Mail'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Row 4: Firebase Cold Archival & FCM Status */}
                   <div className="flex flex-col gap-2 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                     <div className="space-y-0.5 pr-4">
@@ -1104,6 +1309,23 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                         {sendingDigest
                           ? 'Sending...'
                           : 'Send Test Digest Now'}
+                      </button>
+                    )}
+
+                    {onRunWeeklyReports && (
+                      <button
+                        type="button"
+                        data-testid="settings-run-weekly-reports-btn"
+                        onClick={() => void handleRunWeeklyReportsNow()}
+                        disabled={runningWeeklyReports || savingConfig}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
+                      >
+                        <MailPlus
+                          className={`h-3.5 w-3.5 ${runningWeeklyReports ? 'animate-pulse' : ''}`}
+                        />
+                        {runningWeeklyReports
+                          ? 'Generating...'
+                          : 'Run Weekly AI Reports'}
                       </button>
                     )}
                   </div>

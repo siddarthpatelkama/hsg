@@ -9,6 +9,11 @@ import { executeTelemetryRollupJob } from '../jobs/telemetryRollupJob.js';
 import { createAppServer, startDailyTelemetryRollupScheduler } from '../server.js';
 import { createSupabaseAdminClient } from '../supabaseAdminService.js';
 import {
+  buildWeeklyAttendanceReport,
+  generateStaffWeeklyAiMotivation,
+  renderWeeklyAdminEmail,
+} from '../weeklyReportService.js';
+import {
   handleAlertNotifierWebhook,
   handleSheetsSyncWebhook,
 } from '../webhookHandlers.js';
@@ -1319,6 +1324,407 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
       } finally {
         await new Promise<void>((resolve, reject) => {
           confServer.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hardening', () => {
+  it('buildWeeklyAttendanceReport flags missed checkouts separately from properly attending staff', () => {
+    const report = buildWeeklyAttendanceReport({
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      workingDaysMode: 'mon_sat',
+      holidays: [{ holiday_date: '2026-12-09', name: 'State Holiday' }],
+      overrides: [],
+      leaves: [
+        {
+          employee_id: 'emp-leave',
+          start_date: '2026-12-07',
+          end_date: '2026-12-12',
+          status: 'approved',
+        },
+      ],
+      schools: [{ id: 'sch-1', name: 'Sage School Medipalli' }],
+      employees: [
+        {
+          id: 'emp-good',
+          email: 'good@example.com',
+          full_name: 'Arjun Rao',
+          hsg_id: 'HSG/TS/001',
+          designation: 'Scout Master',
+          assigned_school_id: 'sch-1',
+          approval_status: 'approved',
+        },
+        {
+          id: 'emp-missed',
+          email: 'missed@example.com',
+          full_name: 'Daud Sushmita',
+          hsg_id: 'HSG/TS/002',
+          designation: 'Guide Captain',
+          assigned_school_id: 'sch-1',
+          approval_status: 'approved',
+        },
+        {
+          id: 'emp-leave',
+          email: 'leave@example.com',
+          full_name: 'Kiran Verma',
+          hsg_id: 'HSG/TS/003',
+          designation: 'DOC',
+          assigned_school_id: 'sch-1',
+          approval_status: 'approved',
+        },
+      ],
+      attendance: [
+        // Arjun Rao completed all 5 working days (Mon, Tue, Thu, Fri, Sat; Wed 9th holiday)
+        ...['2026-12-07', '2026-12-08', '2026-12-10', '2026-12-11', '2026-12-12'].map((d) => ({
+          employee_id: 'emp-good',
+          attendance_date: d,
+          attendance_type: 'full_day' as const,
+          checkin_at: `${d}T03:30:00Z`,
+          checkout_at: `${d}T11:30:00Z`,
+          doc_closure_status: 'none',
+          school_id: 'sch-1',
+        })),
+        // Daud Sushmita completed 4 days and missed checkout on Dec 12
+        ...['2026-12-07', '2026-12-08', '2026-12-10', '2026-12-11'].map((d) => ({
+          employee_id: 'emp-missed',
+          attendance_date: d,
+          attendance_type: 'full_day' as const,
+          checkin_at: `${d}T03:30:00Z`,
+          checkout_at: `${d}T11:30:00Z`,
+          doc_closure_status: 'none',
+          school_id: 'sch-1',
+        })),
+        {
+          employee_id: 'emp-missed',
+          attendance_date: '2026-12-12',
+          attendance_type: 'full_day',
+          checkin_at: '2026-12-12T03:45:00Z',
+          checkout_at: null,
+          doc_closure_status: 'pending',
+          school_id: 'sch-1',
+        },
+      ],
+    });
+
+    expect(report.totalApprovedStaff).toBe(3);
+    expect(report.totalMissedCheckouts).toBe(1);
+    expect(report.missedCheckoutEntries[0].fullName).toBe('Daud Sushmita');
+    expect(report.missedCheckoutEntries[0].docClosureStatus).toBe('pending');
+    expect(report.properlyAttendingCount).toBe(2); // Arjun (100%) + Kiran (100% exempt via leave)
+    expect(report.needsAttentionCount).toBe(1); // Daud had missed check-out
+
+    const adminMail = renderWeeklyAdminEmail(report);
+    expect(adminMail.subject).toContain('1 Missed Check-Outs');
+    expect(adminMail.html).toContain('Daud Sushmita');
+    expect(adminMail.html).toContain('DOC Requested (Pending HQ)');
+    expect(adminMail.text).toContain('Arjun Rao');
+  });
+
+  it('generateStaffWeeklyAiMotivation uses Gemini API when configured and falls back cleanly offline', async () => {
+    const sampleMetric = buildWeeklyAttendanceReport({
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      holidays: [],
+      overrides: [],
+      leaves: [],
+      schools: [{ id: 's1', name: 'Uppal Campus' }],
+      employees: [
+        {
+          id: 'e1',
+          email: 'staff@hsgtg.in',
+          full_name: 'Arjun Rao',
+          hsg_id: 'HSG/TS/010',
+          designation: 'Scout Master',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+      ],
+      attendance: [],
+    }).staffMetrics[0];
+
+    const geminiFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      headline: 'Restart Your Streak Monday Morning',
+                      summaryText:
+                        'Namaste Arjun, let us bring back your regular campus rhythm next week at Uppal Campus so your verified Scout Master presence stays steady for every student and HQ review.\n\nUse the Offline Encrypted Vault or in-app Leave Request whenever signal drops or field duties keep you away.',
+                      actionTip: 'Log in before 09:00 IST on Monday at Uppal Campus.',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    ) as unknown as typeof fetch;
+
+    const aiRes = await generateStaffWeeklyAiMotivation({
+      staff: sampleMetric,
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      geminiApiKey: 'test-gemini-key',
+      fetchImpl: geminiFetch,
+    });
+    expect(aiRes.engine).toBe('gemini-2.5-flash');
+    expect(aiRes.headline).toContain('Streak');
+
+    const fallbackRes = await generateStaffWeeklyAiMotivation({
+      staff: sampleMetric,
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      geminiApiKey: '',
+    });
+    expect(fallbackRes.engine).toBe('coaching_template');
+    expect(fallbackRes.summaryText).toContain('Uppal Campus');
+  });
+
+  it('verifyAdminJwt handles 42501 permission denied without crashing and falls back to rpc/is_admin', async () => {
+    const client = createSupabaseAdminClient({
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseServiceRoleKey: 'mistaken-anon-key',
+      fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/auth/v1/user')) {
+          return new Response(
+            JSON.stringify({ id: 'u-admin', email: 'snehith.hindhustanscouts@gmail.com' }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/rest/v1/admin_emails')) {
+          return new Response(
+            JSON.stringify({
+              code: '42501',
+              message: 'permission denied for table admin_emails',
+            }),
+            { status: 403 }
+          );
+        }
+        if (url.endsWith('/rest/v1/rpc/is_admin')) {
+          return new Response('true', { status: 200 });
+        }
+        return new Response('[]', { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const verified = await client.verifyAdminJwt('Bearer valid-admin-jwt');
+    expect(verified).toEqual({
+      ok: true,
+      email: 'snehith.hindhustanscouts@gmail.com',
+      userId: 'u-admin',
+    });
+
+    const failingClient = createSupabaseAdminClient({
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseServiceRoleKey: 'mistaken-anon-key',
+      fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/auth/v1/user')) {
+          return new Response(
+            JSON.stringify({ id: 'u-admin', email: 'snehith.hindhustanscouts@gmail.com' }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: '42501',
+            message: 'permission denied for table admin_emails',
+          }),
+          { status: 403 }
+        );
+      }) as typeof fetch,
+    });
+
+    const failedResult = await failingClient.verifyAdminJwt('Bearer valid-admin-jwt');
+    expect(failedResult.ok).toBe(false);
+    if (!failedResult.ok) {
+      expect(failedResult.statusCode).toBe(500);
+      expect(failedResult.error).toContain('service_role Secret key');
+    }
+  });
+
+  it('POST /api/admin/send-test-email & POST /api/jobs/weekly-reports dispatch emails cleanly via mocked SMTP', async () => {
+    vi.stubEnv('CORS_ORIGIN', 'https://hindusthanscoutsandguidestg.onvoroa.com');
+    vi.stubEnv('CRON_SECRET', 'cron-weekly-secret');
+    vi.stubEnv('SMTP_HOST', 'smtp.gmail.com');
+    vi.stubEnv('SMTP_PORT', '465');
+    vi.stubEnv('SMTP_SECURE', 'true');
+    vi.stubEnv('SMTP_USER', 'hq@hsgtelangana.in');
+    vi.stubEnv('SMTP_PASS', 'app-pass-1234');
+    vi.stubEnv('ALERT_FROM_EMAIL', 'HSG Telangana <hq@hsgtelangana.in>');
+
+    const sentMails: Array<{ to: string; subject: string; text: string; html?: string }> = [];
+
+    try {
+      const adminClient = createSupabaseAdminClient({
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseServiceRoleKey: 'service-role-key',
+        geminiApiKey: '',
+        smtpSender: async (params) => {
+          sentMails.push({
+            to: params.to,
+            subject: params.subject,
+            text: params.text,
+            html: params.html,
+          });
+        },
+        fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.endsWith('/auth/v1/user')) {
+            return new Response(
+              JSON.stringify({ id: 'u1', email: 'snehith.hindhustanscouts@gmail.com' }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/rest/v1/admin_emails')) {
+            return new Response(
+              JSON.stringify([
+                { email: 'snehith.hindhustanscouts@gmail.com' },
+                { email: 'www.hindustanscoutsandguidestg@gmail.com' },
+                { email: 'hindustanscoutsandguidestg@gmail.com' },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/rest/v1/app_config')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  working_days_mode: 'mon_sat',
+                  weekly_admin_email_enabled: true,
+                  weekly_staff_ai_email_enabled: true,
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/rest/v1/employees')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  id: 'e1',
+                  email: 'scout1@example.com',
+                  full_name: 'Suresh Naik',
+                  hsg_id: 'HSG/TS/101',
+                  designation: 'Scout Master',
+                  assigned_school_id: 'sch-1',
+                  approval_status: 'approved',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/rest/v1/schools')) {
+            return new Response(
+              JSON.stringify([{ id: 'sch-1', name: 'Narepally Campus' }]),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/rest/v1/attendance_records')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  employee_id: 'e1',
+                  attendance_date: '2026-12-12',
+                  attendance_type: 'full_day',
+                  checkin_at: '2026-12-12T04:00:00Z',
+                  checkout_at: null,
+                  doc_closure_status: 'none',
+                  school_id: 'sch-1',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          return new Response('[]', { status: 200 });
+        }) as typeof fetch,
+      });
+
+      const server = createAppServer({ supabaseAdminClient: adminClient });
+      await new Promise<void>((resolve) => server.listen(0, resolve));
+      try {
+        const port = (server.address() as AddressInfo).port;
+        const base = `http://127.0.0.1:${port}`;
+
+        // 1. Unauthenticated request blocked cleanly
+        const unauthTest = await fetch(`${base}/api/admin/send-test-email`, {
+          method: 'POST',
+        });
+        expect(unauthTest.status).toBe(401);
+
+        // 2. Test Email dispatched to all target recipients
+        const testRes = await fetch(`${base}/api/admin/send-test-email`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-cron-secret': 'cron-weekly-secret',
+          },
+          body: JSON.stringify({
+            recipients: [
+              'snehith.hindhustanscouts@gmail.com',
+              'www.hindustanscoutsandguidestg@gmail.com',
+              'siddarthpatelkama9@gmail.com',
+            ],
+          }),
+        });
+        expect(testRes.status).toBe(200);
+        const testJson = (await testRes.json()) as {
+          ok: boolean;
+          sent_count: number;
+          channel: string;
+        };
+        expect(testJson.ok).toBe(true);
+        expect(testJson.sent_count).toBe(3);
+        expect(testJson.channel).toBe('smtp');
+
+        // 3. Weekly reports send both Admin summary & Individual AI staff summary
+        sentMails.length = 0;
+        const weeklyRes = await fetch(`${base}/api/jobs/weekly-reports`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-cron-secret': 'cron-weekly-secret',
+          },
+          body: JSON.stringify({ weekEndIst: '2026-12-13' }),
+        });
+        expect(weeklyRes.status).toBe(200);
+        const weeklyJson = (await weeklyRes.json()) as {
+          ok: boolean;
+          admin_email_sent: boolean;
+          staff_emails_sent: number;
+          missed_checkouts_count: number;
+          admin_recipients: string[];
+        };
+        expect(weeklyJson.ok).toBe(true);
+        expect(weeklyJson.admin_email_sent).toBe(true);
+        expect(weeklyJson.staff_emails_sent).toBe(1);
+        expect(weeklyJson.missed_checkouts_count).toBe(1);
+        expect(weeklyJson.admin_recipients).toContain(
+          'snehith.hindhustanscouts@gmail.com'
+        );
+        expect(weeklyJson.admin_recipients).toContain(
+          'www.hindustanscoutsandguidestg@gmail.com'
+        );
+        expect(
+          sentMails.some(
+            (m) => m.to === 'scout1@example.com' && (m.html ?? '').includes('Suresh Naik')
+          )
+        ).toBe(true);
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          server.close((err) => (err ? reject(err) : resolve()));
         });
       }
     } finally {

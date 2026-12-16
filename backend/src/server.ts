@@ -182,10 +182,11 @@ export function createAppServer(options: AppServerOptions = {}): Server {
   };
 
   return createServer(async (req, res) => {
-    const method = (req.method ?? 'GET').toUpperCase();
-    const rawUrl = req.url ?? '/';
-    const parsedUrl = new URL(rawUrl, 'http://localhost');
-    const urlPath = parsedUrl.pathname;
+    try {
+      const method = (req.method ?? 'GET').toUpperCase();
+      const rawUrl = req.url ?? '/';
+      const parsedUrl = new URL(rawUrl, 'http://localhost');
+      const urlPath = parsedUrl.pathname;
 
     if (method === 'OPTIONS') {
       res.writeHead(204, buildSecurityHeaders(req, allowedOrigins));
@@ -701,7 +702,158 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       return;
     }
 
+    if (method === 'POST' && urlPath === '/api/admin/send-test-email') {
+      const providedCron = String(
+        req.headers['x-cron-secret'] ?? req.headers['x-webhook-secret'] ?? ''
+      ).trim();
+      const hasValidCron = Boolean(
+        cronSecret && providedCron && providedCron === cronSecret
+      );
+      let triggeredBy = 'State HQ Automation';
+      if (!hasValidCron) {
+        const authResult = await adminClient.verifyAdminJwt(
+          req.headers.authorization
+        );
+        if (!authResult.ok) {
+          writeJson(
+            req,
+            res,
+            authResult.statusCode,
+            { ok: false, error: authResult.error },
+            allowedOrigins
+          );
+          return;
+        }
+        triggeredBy = authResult.email;
+      }
+
+      let body: { recipients?: unknown; triggeredBy?: unknown } = {};
+      try {
+        body = await readJsonBody<{ recipients?: unknown; triggeredBy?: unknown }>(
+          req
+        );
+      } catch {
+        // Optional body
+      }
+
+      const recipients = Array.isArray(body.recipients)
+        ? body.recipients.filter((v): v is string => typeof v === 'string')
+        : typeof body.recipients === 'string'
+          ? [body.recipients]
+          : undefined;
+
+      try {
+        if (!adminClient.sendTestEmails) {
+          throw new Error('Test email dispatcher is not initialized.');
+        }
+        const summary = await adminClient.sendTestEmails({
+          recipients,
+          triggeredBy:
+            typeof body.triggeredBy === 'string' && body.triggeredBy.trim()
+              ? body.triggeredBy.trim()
+              : triggeredBy,
+          backendUrl:
+            typeof req.headers.host === 'string'
+              ? req.headers.host
+              : undefined,
+        });
+        writeJson(req, res, 200, summary, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Failed to dispatch test emails.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/jobs/weekly-reports') {
+      if (!(await verifyCronOrAdminAccess(req, res))) {
+        return;
+      }
+
+      let body: {
+        weekEndIst?: unknown;
+        dryRun?: unknown;
+        sendAdmin?: unknown;
+        sendStaffAi?: unknown;
+        force?: unknown;
+      } = {};
+      try {
+        body = await readJsonBody<{
+          weekEndIst?: unknown;
+          dryRun?: unknown;
+          sendAdmin?: unknown;
+          sendStaffAi?: unknown;
+          force?: unknown;
+        }>(req);
+      } catch {
+        // Optional body
+      }
+
+      try {
+        if (!adminClient.sendWeeklyReports) {
+          throw new Error('Weekly report dispatcher is not initialized.');
+        }
+        const summary = await adminClient.sendWeeklyReports({
+          weekEndIst:
+            typeof body.weekEndIst === 'string' ? body.weekEndIst : undefined,
+          dryRun: typeof body.dryRun === 'boolean' ? body.dryRun : undefined,
+          sendAdmin:
+            typeof body.sendAdmin === 'boolean' ? body.sendAdmin : undefined,
+          sendStaffAi:
+            typeof body.sendStaffAi === 'boolean' ? body.sendStaffAi : undefined,
+          force: typeof body.force === 'boolean' ? body.force : undefined,
+        });
+        writeJson(req, res, 200, summary, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Weekly HQ & AI staff report job failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
     writeJson(req, res, 404, { error: 'Not found' }, allowedOrigins);
+    } catch (err) {
+      console.error('[hsg-telangana-backend] Unhandled request error:', err);
+      if (!res.headersSent) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Unexpected backend error occurred.',
+          },
+          allowedOrigins
+        );
+      } else {
+        res.end();
+      }
+    }
   });
 }
 
@@ -715,29 +867,40 @@ export function startDailyTelemetryRollupScheduler(
     Partial<
       Pick<
         SupabaseAdminClient,
-        'cleanupExpiredSelfies' | 'sendNightlyHqDigest'
+        'cleanupExpiredSelfies' | 'sendNightlyHqDigest' | 'sendWeeklyReports'
       >
     > = createSupabaseAdminClient(),
   options: { intervalMs?: number; initialDelayMs?: number } = {}
 ): AutoRollupSchedulerHandle {
   let lastRunIstDate = '';
   let lastDigestIstDate = '';
+  let lastWeeklyIstDate = '';
   let inFlight = false;
 
   const tick = async (): Promise<boolean> => {
     const timePayload = getServerTimePayload();
     const todayIst = timePayload.istDate;
     const isAfterDigestHour = timePayload.istTime >= '20:00:00';
+    const [istY, istM, istD] = todayIst.split('-').map(Number);
+    const isMondayMorningIst =
+      new Date(Date.UTC(istY, istM - 1, istD)).getUTCDay() === 1 &&
+      timePayload.istTime >= '08:00:00';
+
     if (inFlight) {
       return false;
     }
 
-    if (
-      lastRunIstDate === todayIst &&
-      (!adminClient.sendNightlyHqDigest ||
-        !isAfterDigestHour ||
-        lastDigestIstDate === todayIst)
-    ) {
+    const needRollup = lastRunIstDate !== todayIst;
+    const needDigest =
+      Boolean(adminClient.sendNightlyHqDigest) &&
+      isAfterDigestHour &&
+      lastDigestIstDate !== todayIst;
+    const needWeekly =
+      Boolean(adminClient.sendWeeklyReports) &&
+      isMondayMorningIst &&
+      lastWeeklyIstDate !== todayIst;
+
+    if (!needRollup && !needDigest && !needWeekly) {
       return false;
     }
 
@@ -761,6 +924,16 @@ export function startDailyTelemetryRollupScheduler(
       ) {
         await adminClient.sendNightlyHqDigest({}).catch(() => undefined);
         lastDigestIstDate = todayIst;
+        didWork = true;
+      }
+
+      if (
+        isMondayMorningIst &&
+        lastWeeklyIstDate !== todayIst &&
+        adminClient.sendWeeklyReports
+      ) {
+        await adminClient.sendWeeklyReports({}).catch(() => undefined);
+        lastWeeklyIstDate = todayIst;
         didWork = true;
       }
       return didWork;

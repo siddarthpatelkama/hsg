@@ -34,6 +34,7 @@ export interface SmtpSendParams {
   to: string;
   subject: string;
   text: string;
+  html?: string;
 }
 
 export type SmtpSender = (params: SmtpSendParams) => Promise<void>;
@@ -54,6 +55,7 @@ export async function defaultSmtpSender(params: SmtpSendParams): Promise<void> {
     to: params.to,
     subject: params.subject,
     text: params.text,
+    ...(params.html ? { html: params.html } : {}),
   });
 }
 

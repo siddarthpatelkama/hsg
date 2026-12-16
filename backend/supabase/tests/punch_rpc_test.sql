@@ -375,7 +375,7 @@ BEGIN
         p_lng => 78.604200,
         p_accuracy => 12,
         p_is_mock_gps => false,
-        p_photo_path => v_valid_checkin_photo,
+        p_photo_path => v_valid_photo,
         p_flags => jsonb_build_object(
           'offline', jsonb_build_object(
             'is_offline_queued', true,

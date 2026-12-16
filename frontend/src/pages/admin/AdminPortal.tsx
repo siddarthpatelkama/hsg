@@ -32,6 +32,8 @@ import type {
   SelfieCleanupResult,
   TelemetryEvent,
   TelemetryRollupResult,
+  TestEmailResult,
+  WeeklyReportsRunResult,
   WorkingDayOverride,
 } from '../../types/domain';
 import { dataClient } from '../../services/dataClient';
@@ -466,6 +468,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         | 'enforce_assigned_school'
         | 'selfie_retention_days'
         | 'nightly_digest_enabled'
+        | 'weekly_admin_email_enabled'
+        | 'weekly_staff_ai_email_enabled'
       >
     >
   ) => {
@@ -512,6 +516,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       description: !res.skipped
         ? `Sent ${res.ist_date} digest to ${res.recipients.length} admin(s).`
         : res.reason ?? 'Digest not dispatched.',
+    });
+    return res;
+  };
+
+  const handleSendTestEmail = async (
+    recipients?: string[]
+  ): Promise<TestEmailResult> => {
+    const res = await dataClient.sendTestEmail({ recipients });
+    showToast({
+      variant: res.skipped ? 'info' : res.ok ? 'success' : 'error',
+      title: res.skipped
+        ? 'SMTP Not Configured Yet'
+        : res.ok
+          ? 'Test Emails Dispatched'
+          : 'Test Email Issue',
+      description: res.skipped
+        ? res.reason ?? 'Configure SMTP env vars on Render.'
+        : `Delivered ${res.sent_count}/${res.recipients.length} test email(s) via ${res.channel}.`,
+    });
+    return res;
+  };
+
+  const handleRunWeeklyReports = async (): Promise<WeeklyReportsRunResult> => {
+    const res = await dataClient.triggerWeeklyReports({ force: true });
+    showToast({
+      variant: res.skipped ? 'info' : 'success',
+      title: res.skipped
+        ? 'Weekly Report Notice'
+        : 'Weekly HQ & AI Staff Mails Sent',
+      description: res.skipped
+        ? res.reason ?? 'SMTP not configured on Render.'
+        : `Admin summary sent (${res.missed_checkouts_count} missed check-outs); ${res.staff_emails_sent} AI staff motivation mail(s) delivered.`,
     });
     return res;
   };
@@ -821,6 +857,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onRunTelemetryRollup={handleRunTelemetryRollup}
         onRunSelfieCleanup={handleRunSelfieCleanup}
         onSendNightlyDigest={handleSendNightlyDigest}
+        onSendTestEmail={handleSendTestEmail}
+        onRunWeeklyReports={handleRunWeeklyReports}
         firebaseStatus={firebaseStatus}
         onArchiveToFirebase={handleArchiveToFirebase}
         onAddAdminEmail={handleAddAdminEmail}

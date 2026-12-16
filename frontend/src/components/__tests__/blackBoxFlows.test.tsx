@@ -35,6 +35,7 @@ import { ProfileSetupCard } from '../employee/ProfileSetupCard';
 import { LegalPage } from '../../pages/LegalPages';
 import { LoginPage } from '../../pages/LoginPage';
 import { AdminPortal } from '../../pages/admin/AdminPortal';
+import { AdminSettingsModal } from '../admin/AdminSettingsModal';
 import { AttendanceRegisterTab } from '../admin/AttendanceRegisterTab';
 import { SchoolsManagerTab } from '../admin/SchoolsManagerTab';
 import { AppUpdateBanner } from '../common/AppUpdateBanner';
@@ -822,11 +823,13 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       within(dialog).getByRole('button', { name: /Save Retention Policy/i })
     );
     await waitFor(() => {
-      expect(updateCfgSpy).toHaveBeenCalledWith({
-        telemetry_retention_days: 15,
-        selfie_retention_days: 90,
-        nightly_digest_enabled: true,
-      });
+      expect(updateCfgSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          telemetry_retention_days: 15,
+          selfie_retention_days: 90,
+          nightly_digest_enabled: true,
+        })
+      );
     });
 
     fireEvent.click(within(dialog).getByTestId('settings-cleanup-selfies-btn'));
@@ -2626,5 +2629,117 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       g.__hsgOfflineVaultPlugin = prevVaultPlugin;
       g.__hsgReminderAlarmPlugin = prevAlarmPlugin;
     }
+  });
+
+  it('AdminSettingsModal supports Weekly HQ & AI Staff toggles, Test Mail dispatch & Run Weekly Reports', async () => {
+    const updateSpy = vi.fn(async (_patch: Partial<AppConfig>) => {});
+
+    const sendTestEmailSpy = vi.fn(async (recipients?: string[]) => ({
+      ok: true,
+      channel: 'smtp' as const,
+      recipients: recipients ?? [],
+      sent_count: (recipients ?? []).length,
+      failed_recipients: [],
+      sent_at_ist: '16 Dec 2026, 10:30 am IST',
+      subject: '[HSG Telangana Attendance] SMTP & Automated Email Verification Test',
+    }));
+
+    const runWeeklyReportsSpy = vi.fn(async () => ({
+      ok: true,
+      dry_run: false,
+      week_start_ist: '2026-12-09',
+      week_end_ist: '2026-12-15',
+      approved_staff: 6,
+      properly_attending_count: 5,
+      needs_attention_count: 1,
+      missed_checkouts_count: 1,
+      average_compliance_pct: 91.2,
+      admin_recipients: [
+        'snehith.hindhustanscouts@gmail.com',
+        'www.hindustanscoutsandguidestg@gmail.com',
+      ],
+      admin_email_sent: true,
+      staff_emails_sent: 6,
+      staff_emails_failed: 0,
+      ai_gemini_count: 6,
+      ai_template_fallback_count: 0,
+      missed_checkouts_preview: [],
+    }));
+
+    render(
+      React.createElement(AdminSettingsModal, {
+        isOpen: true,
+        onClose: () => {},
+        currentUserEmail: 'hindustanscoutsandguidestg@gmail.com',
+        appConfig: {
+          id: 'cfg-1',
+          admin_email: 'hindustanscoutsandguidestg@gmail.com',
+          onboarding_mode: 'auto_lock',
+          allow_field_profile_edit: false,
+          default_geofence_radius_m: 200,
+          telemetry_retention_days: 30,
+          selfie_retention_days: 90,
+          nightly_digest_enabled: false,
+          weekly_admin_email_enabled: true,
+          weekly_staff_ai_email_enabled: true,
+          updated_at: '2026-12-15T00:00:00Z',
+        },
+        adminEmails: [
+          {
+            id: 'a1',
+            email: 'hindustanscoutsandguidestg@gmail.com',
+            created_at: '2026-12-01T00:00:00Z',
+          },
+        ],
+        onUpdateAppConfig: updateSpy,
+        onSendTestEmail: sendTestEmailSpy,
+        onRunWeeklyReports: runWeeklyReportsSpy,
+        onAddAdminEmail: async () => {},
+        onDeleteAdminEmail: async () => {},
+        onRefresh: async () => {},
+      })
+    );
+
+    fireEvent.click(screen.getByTestId('settings-nav-storage'));
+
+    expect(
+      screen.getByTestId('setting-weekly-admin-email-switch')
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId('setting-weekly-staff-ai-switch')
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('settings-send-test-email-btn'));
+    await waitFor(() => {
+      expect(sendTestEmailSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(sendTestEmailSpy.mock.calls[0][0]).toEqual([
+      'snehith.hindhustanscouts@gmail.com',
+      'www.hindustanscoutsandguidestg@gmail.com',
+      'siddarthpatelkama9@gmail.com',
+    ]);
+    expect(
+      await screen.findByText(/Test email delivered via smtp to 3 address/i)
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('settings-run-weekly-reports-btn'));
+    await waitFor(() => {
+      expect(runWeeklyReportsSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText(/5\/6 proper, 1 missed check-out\(s\), 6 AI staff mail/i)
+    ).toBeTruthy();
+
+    // Save toggled weekly config
+    fireEvent.click(screen.getByTestId('setting-weekly-staff-ai-switch'));
+    fireEvent.click(screen.getByRole('button', { name: /Save Retention Policy/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          weekly_admin_email_enabled: true,
+          weekly_staff_ai_email_enabled: false,
+        })
+      );
+    });
   });
 });
