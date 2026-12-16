@@ -47,10 +47,13 @@ import {
   computeEmployeeMonthlyProgress,
   formatIstDateTime,
   getIstDateString,
+  getIstTimeHHMM,
   getTodayHolidayLockStatus,
 } from '../../services/monthlyReport';
+import { computeHaversineMeters } from '../../services/geofence';
 import {
   anchorAndroidServerTime,
+  configureAndroidCheckoutMonitor,
   getAndroidQueuedPhotoDataUrl,
   isAndroidOfflineVaultSupported,
   listAndroidQueuedPunches,
@@ -591,6 +594,120 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
     workingDayOverrides
   );
   const isHolidayLocked = todayHolidayStatus.isHolidayClosed;
+  const lastProximityAlertMsRef = useRef(0);
+  const activeMonitorSchool =
+    schools.find(
+      (s) =>
+        s.id ===
+        (todayRecord?.school_id ??
+          todayOfflineCheckin?.schoolId ??
+          employee?.assigned_school_id)
+    ) ??
+    assignedSchool ??
+    null;
+
+  useEffect(() => {
+    if (!androidVaultSupported || !employee || employee.approval_status !== 'approved') {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const token = await dataClient.getSessionAccessToken().catch(() => null);
+      if (cancelled) return;
+      await configureAndroidCheckoutMonitor({
+        dateIst: todayIso,
+        isWorkingDay: !isHolidayLocked && !todayApprovedLeave,
+        checkedIn: hasCheckedInToday,
+        checkedOut: hasCompletedToday,
+        schoolLat: activeMonitorSchool?.latitude ?? 0,
+        schoolLng: activeMonitorSchool?.longitude ?? 0,
+        schoolName: activeMonitorSchool?.name ?? 'Assigned Campus',
+        backendUrl: getBackendUrl(),
+        authToken: token ?? '',
+        thresholdMeters: 155,
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeMonitorSchool?.id,
+    activeMonitorSchool?.latitude,
+    activeMonitorSchool?.longitude,
+    activeMonitorSchool?.name,
+    androidVaultSupported,
+    employee,
+    hasCheckedInToday,
+    hasCompletedToday,
+    isHolidayLocked,
+    todayApprovedLeave,
+    todayIso,
+  ]);
+
+  useEffect(() => {
+    if (
+      androidVaultSupported ||
+      !employee ||
+      employee.approval_status !== 'approved' ||
+      isHolidayLocked ||
+      todayApprovedLeave ||
+      !hasCheckedInToday ||
+      hasCompletedToday ||
+      !activeMonitorSchool ||
+      typeof navigator === 'undefined' ||
+      !('geolocation' in navigator)
+    ) {
+      return;
+    }
+
+    const checkProximityOnce = () => {
+      const nowIstHHMM = getIstTimeHHMM(new Date().toISOString()) ?? '';
+      if (nowIstHHMM < '15:30' || nowIstHHMM > '16:40') {
+        return;
+      }
+      if (Date.now() - lastProximityAlertMsRef.current < 10 * 60_000) {
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (pos.coords.accuracy > 120) return;
+          const distMeters = computeHaversineMeters(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            activeMonitorSchool.latitude,
+            activeMonitorSchool.longitude
+          );
+          if (distMeters >= 155 && distMeters <= 50_000) {
+            lastProximityAlertMsRef.current = Date.now();
+            void dataClient
+              .triggerCheckoutProximityAlert({
+                distanceMeters: distMeters,
+                schoolName: activeMonitorSchool.name,
+              })
+              .catch(() => {});
+          }
+        },
+        () => {},
+        {
+          enableHighAccuracy: true,
+          maximumAge: 20_000,
+          timeout: 10_000,
+        }
+      );
+    };
+
+    checkProximityOnce();
+    const timer = window.setInterval(checkProximityOnce, 30_000);
+    return () => window.clearInterval(timer);
+  }, [
+    activeMonitorSchool,
+    androidVaultSupported,
+    employee,
+    hasCheckedInToday,
+    hasCompletedToday,
+    isHolidayLocked,
+    todayApprovedLeave,
+  ]);
 
   const [curYearNum, curMonthNum] = todayIso.split('-').map(Number);
   const monthlyProgress = employee

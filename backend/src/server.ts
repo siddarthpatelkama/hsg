@@ -13,6 +13,7 @@ import { SlidingWindowRateLimiter } from './rateLimiter.js';
 import {
   createSupabaseAdminClient,
   formatMonthlyAdminReportCsv,
+  type PushReminderSlot,
   type SupabaseAdminClient,
 } from './supabaseAdminService.js';
 import type { GeofenceVerifyRequest } from './types.js';
@@ -35,6 +36,28 @@ export interface AppServerOptions {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const VALID_PUSH_SLOTS = new Set<PushReminderSlot>([
+  'auto',
+  'checkin_830',
+  'checkin_900',
+  'checkin_915',
+  'checkin_928',
+  'checkout_1530',
+  'checkout_1630',
+  'admin_progress',
+]);
+const PUSH_CRON_WINDOWS: Array<{
+  slot: PushReminderSlot;
+  startIst: string;
+  endIst: string;
+}> = [
+  { slot: 'checkin_830', startIst: '08:30:00', endIst: '09:00:00' },
+  { slot: 'checkin_900', startIst: '09:00:00', endIst: '09:15:00' },
+  { slot: 'checkin_915', startIst: '09:15:00', endIst: '09:28:00' },
+  { slot: 'checkin_928', startIst: '09:28:00', endIst: '10:00:00' },
+  { slot: 'checkout_1530', startIst: '15:35:00', endIst: '16:30:00' },
+  { slot: 'checkout_1630', startIst: '16:30:00', endIst: '18:00:00' },
+];
 const DEFAULT_PRODUCTION_ORIGINS = [
   'https://hindusthanscoutsandguidestg.onvoroa.com',
   'https://localhost',
@@ -796,6 +819,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
 
       let body: {
         targetRole?: unknown;
+        slot?: unknown;
         title?: unknown;
         body?: unknown;
         route?: unknown;
@@ -803,6 +827,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       try {
         body = await readJsonBody<{
           targetRole?: unknown;
+          slot?: unknown;
           title?: unknown;
           body?: unknown;
           route?: unknown;
@@ -811,17 +836,89 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         // Optional body
       }
 
-      const targetRole = body.targetRole === 'admin' ? 'admin' : 'staff';
+      const querySlot = parsedUrl.searchParams.get('slot')?.trim();
+      const bodySlot =
+        typeof body.slot === 'string' ? body.slot.trim() : '';
+      const rawSlot = querySlot || bodySlot || 'auto';
+      if (!VALID_PUSH_SLOTS.has(rawSlot as PushReminderSlot)) {
+        writeJson(
+          req,
+          res,
+          400,
+          { ok: false, error: `Invalid push reminder slot "${rawSlot}".` },
+          allowedOrigins
+        );
+        return;
+      }
+      const slot = rawSlot as PushReminderSlot;
+      const queryRole = parsedUrl.searchParams.get('targetRole')?.trim();
+      const targetRole =
+        body.targetRole === 'admin' ||
+        queryRole === 'admin' ||
+        slot === 'admin_progress'
+          ? 'admin'
+          : 'staff';
+      const runAsync = parsedUrl.searchParams.get('async') === 'true';
+
+      if (!adminClient.dispatchPushReminder) {
+        writeJson(
+          req,
+          res,
+          500,
+          { ok: false, error: 'Firebase FCM dispatcher is not initialized.' },
+          allowedOrigins
+        );
+        return;
+      }
+
+      const dispatchInput = {
+        targetRole: targetRole as 'admin' | 'staff',
+        slot,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        body: typeof body.body === 'string' ? body.body : undefined,
+        route: typeof body.route === 'string' ? body.route : undefined,
+      };
+
+      if (runAsync) {
+        void adminClient
+          .dispatchPushReminder(dispatchInput)
+          .then((summary) => {
+            console.log(
+              '[hsg-push-reminder-async]',
+              JSON.stringify({
+                slot,
+                targetRole,
+                target_tokens: summary.target_tokens,
+                sent: summary.fcm?.sentCount ?? 0,
+                skipped: summary.skipped ?? false,
+                reason: summary.reason ?? null,
+              })
+            );
+          })
+          .catch((err) => {
+            console.error(
+              '[hsg-push-reminder-async]',
+              err instanceof Error ? err.message : err
+            );
+          });
+        writeJson(
+          req,
+          res,
+          202,
+          {
+            ok: true,
+            accepted: true,
+            slot,
+            target_role: targetRole,
+            message: 'Firebase push reminder queued.',
+          },
+          allowedOrigins
+        );
+        return;
+      }
+
       try {
-        if (!adminClient.dispatchPushReminder) {
-          throw new Error('Firebase FCM dispatcher is not initialized.');
-        }
-        const summary = await adminClient.dispatchPushReminder({
-          targetRole,
-          title: typeof body.title === 'string' ? body.title : undefined,
-          body: typeof body.body === 'string' ? body.body : undefined,
-          route: typeof body.route === 'string' ? body.route : undefined,
-        });
+        const summary = await adminClient.dispatchPushReminder(dispatchInput);
         writeJson(req, res, 200, summary, allowedOrigins);
       } catch (err) {
         writeJson(
@@ -832,6 +929,96 @@ export function createAppServer(options: AppServerOptions = {}): Server {
             ok: false,
             error:
               err instanceof Error ? err.message : 'Push dispatch failed.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
+    if (
+      method === 'POST' &&
+      urlPath === '/api/staff/checkout-proximity-alert'
+    ) {
+      const authUser = await adminClient.verifyAuthenticatedJwt(
+        req.headers.authorization
+      );
+      if (!authUser.ok) {
+        writeJson(
+          req,
+          res,
+          authUser.statusCode,
+          { ok: false, error: authUser.error },
+          allowedOrigins
+        );
+        return;
+      }
+
+      let body: {
+        distanceMeters?: unknown;
+        schoolName?: unknown;
+      } = {};
+      try {
+        body = await readJsonBody<{
+          distanceMeters?: unknown;
+          schoolName?: unknown;
+        }>(req);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          400,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Invalid JSON request body.',
+          },
+          allowedOrigins
+        );
+        return;
+      }
+
+      if (!isValidNumber(body.distanceMeters) || body.distanceMeters < 0) {
+        writeJson(
+          req,
+          res,
+          400,
+          {
+            ok: false,
+            error: 'Non-negative numeric distanceMeters field is required.',
+          },
+          allowedOrigins
+        );
+        return;
+      }
+
+      try {
+        if (!adminClient.dispatchCheckoutProximityAlert) {
+          throw new Error(
+            'Firebase checkout proximity dispatcher is not initialized.'
+          );
+        }
+        const result = await adminClient.dispatchCheckoutProximityAlert({
+          email: authUser.email,
+          userId: authUser.userId,
+          distanceMeters: body.distanceMeters,
+          schoolName:
+            typeof body.schoolName === 'string' ? body.schoolName : undefined,
+        });
+        writeJson(req, res, 200, result, allowedOrigins);
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Checkout proximity push alert failed.',
           },
           allowedOrigins
         );
@@ -1029,18 +1216,24 @@ export function startDailyTelemetryRollupScheduler(
     Partial<
       Pick<
         SupabaseAdminClient,
-        'sendNightlyHqDigest' | 'sendWeeklyReports'
+        'sendNightlyHqDigest' | 'sendWeeklyReports' | 'dispatchPushReminder'
       >
     > = createSupabaseAdminClient(),
-  options: { intervalMs?: number; initialDelayMs?: number } = {}
+  options: {
+    intervalMs?: number;
+    initialDelayMs?: number;
+    nowProvider?: () => Date;
+  } = {}
 ): AutoRollupSchedulerHandle {
   let lastRunIstDate = '';
   let lastDigestIstDate = '';
   let lastWeeklyIstDate = '';
+  const firedPushSlots = new Set<string>();
   let inFlight = false;
 
   const tick = async (): Promise<boolean> => {
-    const timePayload = getServerTimePayload();
+    const now = options.nowProvider ? options.nowProvider() : new Date();
+    const timePayload = getServerTimePayload(now);
     const todayIst = timePayload.istDate;
     const isAfterDigestHour = timePayload.istTime >= '20:00:00';
     const [istY, istM, istD] = todayIst.split('-').map(Number);
@@ -1053,6 +1246,7 @@ export function startDailyTelemetryRollupScheduler(
     }
 
     const allowAutoEmailCron = process.env.ENABLE_AUTO_EMAIL_CRON !== 'false';
+    const allowAutoPushCron = process.env.ENABLE_AUTO_PUSH_CRON !== 'false';
     const needRollup = lastRunIstDate !== todayIst;
     const needDigest =
       allowAutoEmailCron &&
@@ -1065,7 +1259,23 @@ export function startDailyTelemetryRollupScheduler(
       isMondayMorningIst &&
       lastWeeklyIstDate !== todayIst;
 
-    if (!needRollup && !needDigest && !needWeekly) {
+    for (const existingKey of Array.from(firedPushSlots)) {
+      if (!existingKey.endsWith(`:${todayIst}`)) {
+        firedPushSlots.delete(existingKey);
+      }
+    }
+
+    const duePushWindows =
+      allowAutoPushCron && Boolean(adminClient.dispatchPushReminder)
+        ? PUSH_CRON_WINDOWS.filter(
+            (w) =>
+              timePayload.istTime >= w.startIst &&
+              timePayload.istTime < w.endIst &&
+              !firedPushSlots.has(`${w.slot}:${todayIst}`)
+          )
+        : [];
+
+    if (!needRollup && !needDigest && !needWeekly && duePushWindows.length === 0) {
       return false;
     }
 
@@ -1073,10 +1283,17 @@ export function startDailyTelemetryRollupScheduler(
     try {
       let didWork = false;
       if (lastRunIstDate !== todayIst) {
-        const summary = await adminClient.runTelemetryRollup({});
-        lastRunIstDate = todayIst;
-        console.log('[hsg-auto-rollup]', JSON.stringify(summary));
-        didWork = true;
+        try {
+          const summary = await adminClient.runTelemetryRollup({});
+          lastRunIstDate = todayIst;
+          console.log('[hsg-auto-rollup]', JSON.stringify(summary));
+          didWork = true;
+        } catch (rollupErr) {
+          console.warn(
+            '[hsg-auto-rollup] skipped:',
+            rollupErr instanceof Error ? rollupErr.message : rollupErr
+          );
+        }
       }
 
       if (
@@ -1098,6 +1315,34 @@ export function startDailyTelemetryRollupScheduler(
         lastWeeklyIstDate = todayIst;
         didWork = true;
       }
+
+      if (adminClient.dispatchPushReminder && duePushWindows.length > 0) {
+        for (const win of duePushWindows) {
+          const slotKey = `${win.slot}:${todayIst}`;
+          const pushResult = await adminClient
+            .dispatchPushReminder({
+              targetRole: 'staff',
+              slot: win.slot,
+              nowOverride: now,
+            })
+            .catch(() => null);
+          if (pushResult) {
+            firedPushSlots.add(slotKey);
+            console.log(
+              '[hsg-auto-push]',
+              JSON.stringify({
+                slot: win.slot,
+                istDate: todayIst,
+                target_tokens: pushResult.target_tokens,
+                sent: pushResult.fcm?.sentCount ?? 0,
+                skipped: pushResult.skipped ?? false,
+                reason: pushResult.reason ?? null,
+              })
+            );
+            didWork = true;
+          }
+        }
+      }
       return didWork;
     } catch (err) {
       console.warn(
@@ -1110,7 +1355,7 @@ export function startDailyTelemetryRollupScheduler(
     }
   };
 
-  const intervalMs = Math.max(60_000, options.intervalMs ?? 15 * 60_000);
+  const intervalMs = Math.max(60_000, options.intervalMs ?? 60_000);
   const initialDelayMs = Math.max(0, options.initialDelayMs ?? 15_000);
 
   const bootTimer = setTimeout(() => {

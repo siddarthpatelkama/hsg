@@ -2332,3 +2332,449 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
     expect(rameshMail.html).not.toMatch(/Exemplary|Mentor Note|Gemini/i);
   });
 });
+
+describe('Firebase timed push reminders, working-day/leave filters, checkout proximity alerts & 60s scheduler', () => {
+  it('filters checkin (8:30/9:00/9:15/9:28) & checkout (3:35/4:30) slots by working day, leave, and punch state via Firebase FCM', async () => {
+    const fcmPayloads: Array<{
+      tokens: string[];
+      title: string;
+      body: string;
+      slot?: string;
+    }> = [];
+    let isHolidayToday = false;
+
+    const client = createSupabaseAdminClient({
+      supabaseUrl: 'https://demo.supabase.co',
+      supabaseServiceRoleKey: 'service-role',
+      firebaseConfig: {
+        projectId: 'hsg-tg-archive',
+        clientEmail: 'firebase-admin@hsg-tg-archive.iam.gserviceaccount.com',
+        privateKey: 'mock-unused-because-override',
+        accessTokenOverride: 'mock-google-oauth-token',
+      },
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('fcm.googleapis.com')) {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+            message?: {
+              token?: string;
+              notification?: { title?: string; body?: string };
+              data?: { slot?: string };
+            };
+          };
+          fcmPayloads.push({
+            tokens: parsed.message?.token ? [parsed.message.token] : [],
+            title: parsed.message?.notification?.title ?? '',
+            body: parsed.message?.notification?.body ?? '',
+            slot: parsed.message?.data?.slot,
+          });
+          return new Response(JSON.stringify({ name: 'msg-fcm-1' }), { status: 200 });
+        }
+        if (target.includes('/rest/v1/app_config')) {
+          return new Response(
+            JSON.stringify([{ working_days_mode: 'mon_sat' }]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/holidays')) {
+          return new Response(
+            JSON.stringify(
+              isHolidayToday
+                ? [{ holiday_date: '2026-12-14', name: 'State Day' }]
+                : []
+            ),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/working_day_overrides')) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (target.includes('/rest/v1/admin_emails')) {
+          return new Response(
+            JSON.stringify([{ email: 'hq@hsgtelangana.in' }]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/device_push_tokens')) {
+          return new Response(
+            JSON.stringify([
+              {
+                email: 'scout1@hsg.in',
+                platform: 'android',
+                fcm_token: 'fcm-tok-unchecked-100001',
+              },
+              {
+                email: 'scout2@hsg.in',
+                platform: 'android',
+                fcm_token: 'fcm-tok-checkedin-200002',
+              },
+              {
+                email: 'scout3@hsg.in',
+                platform: 'android',
+                fcm_token: 'fcm-tok-onleave-300003',
+              },
+              {
+                email: 'hq@hsgtelangana.in',
+                platform: 'web',
+                fcm_token: 'fcm-tok-admin-400004',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/employees')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'e1',
+                full_name: 'Unchecked Staff',
+                hsg_id: 'HSG-1',
+                email: 'scout1@hsg.in',
+                designation: 'Scout Master',
+                approval_status: 'approved',
+              },
+              {
+                id: 'e2',
+                full_name: 'CheckedIn Staff',
+                hsg_id: 'HSG-2',
+                email: 'scout2@hsg.in',
+                designation: 'Scout Master',
+                approval_status: 'approved',
+              },
+              {
+                id: 'e3',
+                full_name: 'Leave Staff',
+                hsg_id: 'HSG-3',
+                email: 'scout3@hsg.in',
+                designation: 'Guide Captain',
+                approval_status: 'approved',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/attendance_records')) {
+          return new Response(
+            JSON.stringify([
+              {
+                employee_id: 'e2',
+                attendance_type: 'full_day',
+                checkin_at: '2026-12-14T03:20:00Z',
+                checkout_at: null,
+                doc_closure_status: 'none',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/leave_requests')) {
+          return new Response(JSON.stringify([{ employee_id: 'e3' }]), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    // 1. 09:00 IST (03:30 UTC on Monday 2026-12-14): ONLY unchecked working staff e1 receives exact copy
+    const res900 = await client.dispatchPushReminder!({
+      targetRole: 'staff',
+      slot: 'auto',
+      nowOverride: new Date('2026-12-14T03:30:00.000Z'),
+    });
+    expect(res900.slot).toBe('checkin_900');
+    expect(res900.target_tokens).toBe(1);
+    expect(fcmPayloads[0]).toMatchObject({
+      tokens: ['fcm-tok-unchecked-100001'],
+      body: 'This is a reminder to check in.',
+    });
+
+    // 2. 09:28 IST (03:58 UTC): exact final reminder ONLY to unchecked e1
+    const res928 = await client.dispatchPushReminder!({
+      targetRole: 'staff',
+      slot: 'checkin_928',
+      nowOverride: new Date('2026-12-14T03:58:00.000Z'),
+    });
+    expect(res928.target_tokens).toBe(1);
+    expect(fcmPayloads[1].tokens).toEqual(['fcm-tok-unchecked-100001']);
+    expect(fcmPayloads[1].body).toContain(
+      'You have 2 minutes left for checking in.'
+    );
+    expect(fcmPayloads[1].body).toContain(
+      'This is the last minute for you to check in.'
+    );
+
+    // 3. 15:35 IST (10:05 UTC): ONLY checked-in open shift e2 receives 'Please check out.'
+    const res1530 = await client.dispatchPushReminder!({
+      targetRole: 'staff',
+      slot: 'checkout_1530',
+      nowOverride: new Date('2026-12-14T10:05:00.000Z'),
+    });
+    expect(res1530.target_tokens).toBe(1);
+    expect(fcmPayloads[2]).toMatchObject({
+      tokens: ['fcm-tok-checkedin-200002'],
+      body: 'Please check out.',
+    });
+
+    // 4. 16:30 IST (11:00 UTC): ONLY checked-in open shift e2 receives 'Don't forget to check out and leave.'
+    const res1630 = await client.dispatchPushReminder!({
+      targetRole: 'staff',
+      slot: 'checkout_1630',
+      nowOverride: new Date('2026-12-14T11:00:00.000Z'),
+    });
+    expect(res1630.target_tokens).toBe(1);
+    expect(fcmPayloads[3]).toMatchObject({
+      tokens: ['fcm-tok-checkedin-200002'],
+      body: "Don't forget to check out and leave.",
+    });
+
+    // 5. Holiday skips completely without sending FCM
+    isHolidayToday = true;
+    const resHoliday = await client.dispatchPushReminder!({
+      targetRole: 'staff',
+      slot: 'checkin_900',
+      nowOverride: new Date('2026-12-14T03:30:00.000Z'),
+    });
+    expect(resHoliday.skipped).toBe(true);
+    expect(fcmPayloads.length).toBe(4);
+  });
+
+  it('dispatches background >200m checkout proximity Firebase alert with window, open-shift & 10-min dedupe checks, and supports HTTP + 60s scheduler', async () => {
+    const sentFcm: Array<{ token: string; title: string; body: string }> = [];
+
+    const client = createSupabaseAdminClient({
+      supabaseUrl: 'https://demo.supabase.co',
+      supabaseServiceRoleKey: 'service-role',
+      firebaseConfig: {
+        projectId: 'hsg-tg-archive',
+        clientEmail: 'firebase-admin@hsg-tg-archive.iam.gserviceaccount.com',
+        privateKey: 'mock-unused-because-override',
+        accessTokenOverride: 'mock-google-oauth-token',
+      },
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('fcm.googleapis.com')) {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+            message?: {
+              token?: string;
+              notification?: { title?: string; body?: string };
+            };
+          };
+          sentFcm.push({
+            token: parsed.message?.token ?? '',
+            title: parsed.message?.notification?.title ?? '',
+            body: parsed.message?.notification?.body ?? '',
+          });
+          return new Response(JSON.stringify({ name: 'prox-1' }), { status: 200 });
+        }
+        if (target.includes('/rest/v1/employees')) {
+          if (target.includes('scout2%40hsg.in')) {
+            return new Response(
+              JSON.stringify([{ id: 'e2', email: 'scout2@hsg.in' }]),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify([{ id: 'e1', email: 'scout1@hsg.in' }]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/device_push_tokens')) {
+          return new Response(
+            JSON.stringify([
+              { email: 'scout2@hsg.in', fcm_token: 'fcm-tok-e2-500005' },
+            ]),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/attendance_records')) {
+          if (target.includes('e2')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  employee_id: 'e2',
+                  checkin_at: '2026-12-14T03:30:00Z',
+                  checkout_at: null,
+                  doc_closure_status: 'none',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    // Outside afternoon window (12:00 IST = 06:30 UTC) skips
+    const noonSkip = await client.dispatchCheckoutProximityAlert!({
+      email: 'scout2@hsg.in',
+      distanceMeters: 170,
+      schoolName: 'Sage School Medipalli',
+      nowOverride: new Date('2026-12-14T06:30:00.000Z'),
+    });
+    expect(noonSkip.skipped).toBe(true);
+
+    // No open check-in (e1) at 15:45 IST skips
+    const noShiftSkip = await client.dispatchCheckoutProximityAlert!({
+      email: 'scout1@hsg.in',
+      distanceMeters: 170,
+      schoolName: 'Sage School Medipalli',
+      nowOverride: new Date('2026-12-14T10:15:00.000Z'),
+    });
+    expect(noShiftSkip.skipped).toBe(true);
+    expect(noShiftSkip.reason).toMatch(/No open shift/i);
+
+    // Open shift inside 15:30–16:40 IST (15:45 IST) dispatches Firebase FCM before 200m
+    const proxSent = await client.dispatchCheckoutProximityAlert!({
+      email: 'scout2@hsg.in',
+      distanceMeters: 165,
+      schoolName: 'Sage School Medipalli',
+      nowOverride: new Date('2026-12-14T10:15:00.000Z'),
+    });
+    expect(proxSent.ok).toBe(true);
+    expect(proxSent.target_tokens).toBe(1);
+    expect(sentFcm[0]).toMatchObject({
+      token: 'fcm-tok-e2-500005',
+      title: 'Please Check Out Before Leaving',
+    });
+    expect(sentFcm[0].body).toContain('~165 m');
+    expect(sentFcm[0].body).toContain('200 m');
+
+    // Second trigger 2 minutes later deduplicates within 10-minute cooldown
+    const proxDedupe = await client.dispatchCheckoutProximityAlert!({
+      email: 'scout2@hsg.in',
+      distanceMeters: 185,
+      schoolName: 'Sage School Medipalli',
+      nowOverride: new Date('2026-12-14T10:17:00.000Z'),
+    });
+    expect(proxDedupe.skipped).toBe(true);
+    expect(sentFcm.length).toBe(1);
+
+    // HTTP endpoints: /api/staff/checkout-proximity-alert + ?slot=checkin_928&async=true
+    const asyncSlots: string[] = [];
+    const proxCalls: number[] = [];
+    const httpServer = createAppServer({
+      cronSecret: 'cron-push-secret',
+      supabaseAdminClient: {
+        ...client,
+        verifyAuthenticatedJwt: async (authHeader) =>
+          authHeader === 'Bearer staff-jwt'
+            ? { ok: true, email: 'scout2@hsg.in', userId: 'uid-e2' }
+            : { ok: false, statusCode: 401, error: 'Auth required' },
+        dispatchPushReminder: async (input) => {
+          asyncSlots.push(String(input.slot ?? ''));
+          return {
+            ok: true,
+            configured: true,
+            slot: input.slot,
+            target_role: input.targetRole,
+            target_tokens: 1,
+            fcm: { ok: true, configured: true, sentCount: 1, failedCount: 0 },
+          };
+        },
+        dispatchCheckoutProximityAlert: async (input) => {
+          proxCalls.push(input.distanceMeters);
+          return {
+            ok: true,
+            configured: true,
+            target_tokens: 1,
+            distance_meters: input.distanceMeters,
+          };
+        },
+      },
+    });
+    await new Promise<void>((resolve) =>
+      httpServer.listen(0, '127.0.0.1', () => resolve())
+    );
+    const addr = httpServer.address() as AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const unauthProx = await fetch(`${base}/api/staff/checkout-proximity-alert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ distanceMeters: 162 }),
+      });
+      expect(unauthProx.status).toBe(401);
+
+      const badDist = await fetch(`${base}/api/staff/checkout-proximity-alert`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer staff-jwt',
+        },
+        body: JSON.stringify({ distanceMeters: -5 }),
+      });
+      expect(badDist.status).toBe(400);
+
+      const okProx = await fetch(`${base}/api/staff/checkout-proximity-alert`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer staff-jwt',
+        },
+        body: JSON.stringify({
+          distanceMeters: 162,
+          schoolName: 'Sage School Medipalli',
+        }),
+      });
+      expect(okProx.status).toBe(200);
+      expect(proxCalls).toEqual([162]);
+
+      const asyncPushRes = await fetch(
+        `${base}/api/jobs/send-push-reminder?slot=checkin_928&async=true`,
+        {
+          method: 'POST',
+          headers: { 'x-cron-secret': 'cron-push-secret' },
+        }
+      );
+      expect(asyncPushRes.status).toBe(202);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(asyncSlots).toContain('checkin_928');
+
+      // Scheduler dispatches 09:28 IST push exactly once per IST day even when called twice
+      const scheduledSlots: string[] = [];
+      const sched = startDailyTelemetryRollupScheduler(
+        {
+          runTelemetryRollup: async () => ({
+            success: true,
+            retention_days: 30,
+            cutoff_date: '2026-11-14',
+            target_month: '2026-12',
+            daily_rows_upserted: 0,
+            monthly_rows_upserted: 0,
+            deleted_telemetry_rows: 0,
+            remaining_telemetry_rows: 0,
+          }),
+          dispatchPushReminder: async (inp) => {
+            scheduledSlots.push(String(inp.slot ?? ''));
+            return {
+              ok: true,
+              configured: true,
+              slot: inp.slot,
+              target_role: inp.targetRole,
+              target_tokens: 1,
+              fcm: { ok: true, configured: true, sentCount: 1, failedCount: 0 },
+            };
+          },
+        },
+        {
+          intervalMs: 600_000,
+          initialDelayMs: 600_000,
+          nowProvider: () => new Date('2026-12-14T03:58:15.000Z'),
+        }
+      );
+      try {
+        expect(await sched.tick()).toBe(true);
+        expect(await sched.tick()).toBe(false);
+        expect(scheduledSlots).toEqual(['checkin_928']);
+      } finally {
+        sched.stop();
+      }
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+});

@@ -23,6 +23,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ReminderAlarmPlugin.class);
         super.onCreate(savedInstanceState);
 
+        ReminderBroadcastReceiver.ensureNotificationChannel(this);
+
         EdgeToEdge.enable(
             this,
             SystemBarStyle.light(Color.WHITE, Color.WHITE),

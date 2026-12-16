@@ -1954,14 +1954,90 @@ export const dataClient = {
 
   async triggerPushReminderJob(options: {
     targetRole: 'admin' | 'staff';
+    slot?:
+      | 'auto'
+      | 'checkin_830'
+      | 'checkin_900'
+      | 'checkin_915'
+      | 'checkin_928'
+      | 'checkout_1530'
+      | 'checkout_1630'
+      | 'admin_progress';
     title?: string;
     body?: string;
   }): Promise<{ ok: boolean; configured: boolean; target_tokens: number }> {
     return postBackendAdminJob('/api/jobs/send-push-reminder', {
       targetRole: options.targetRole,
+      slot: options.slot,
       title: options.title,
       body: options.body,
     });
+  },
+
+  async getSessionAccessToken(): Promise<string | null> {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
+  },
+
+  async triggerCheckoutProximityAlert(options: {
+    distanceMeters: number;
+    schoolName?: string;
+  }): Promise<{
+    ok: boolean;
+    configured: boolean;
+    skipped?: boolean;
+    reason?: string;
+    target_tokens: number;
+    distance_meters: number;
+  }> {
+    const backendUrl = getBackendUrl();
+    const token = await this.getSessionAccessToken().catch(() => null);
+    if (!backendUrl || !token) {
+      return {
+        ok: false,
+        configured: false,
+        skipped: true,
+        reason: 'Missing backend URL or session token.',
+        target_tokens: 0,
+        distance_meters: options.distanceMeters,
+      };
+    }
+    const resp = await fetch(`${backendUrl}/api/staff/checkout-proximity-alert`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        distanceMeters: options.distanceMeters,
+        schoolName: options.schoolName,
+      }),
+    });
+    const payload = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      configured?: boolean;
+      skipped?: boolean;
+      reason?: string;
+      target_tokens?: number;
+      distance_meters?: number;
+      error?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(
+        payload.error ||
+          payload.reason ||
+          `Proximity push failed (HTTP ${resp.status}).`
+      );
+    }
+    return {
+      ok: Boolean(payload.ok),
+      configured: Boolean(payload.configured),
+      skipped: payload.skipped,
+      reason: payload.reason,
+      target_tokens: Number(payload.target_tokens ?? 0),
+      distance_meters: Number(payload.distance_meters ?? options.distanceMeters),
+    };
   },
 
   async sendTestEmail(options?: {

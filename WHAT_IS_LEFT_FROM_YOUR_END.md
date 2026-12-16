@@ -138,6 +138,12 @@ To prevent Render Free Tier from sleeping and guarantee exact IST email dispatch
 | --- | --- | --- | --- |
 | Every **12 minutes** *(Keep-Alive)* | `GET` | `https://hsg-backend-snox.onrender.com/health` | None *(never saves telemetry)* |
 | Every **12 minutes** *(Frontend Optional)* | `GET` | `https://hindusthanscoutsandguidestg.onvoroa.com/health.json` | None *(static 200 JSON, never saves telemetry)* |
+| Daily **`08:30 IST`** (`03:00 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/send-push-reminder?slot=checkin_830&async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`09:00 IST`** (`03:30 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/send-push-reminder?slot=checkin_900&async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`09:15 IST`** (`03:45 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/send-push-reminder?slot=checkin_915&async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`09:28 IST`** (`03:58 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/send-push-reminder?slot=checkin_928&async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`15:35 IST`** (`10:05 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/send-push-reminder?slot=checkout_1530&async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
+| Daily **`16:30 IST`** (`11:00 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/send-push-reminder?slot=checkout_1630&async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
 | Daily **`20:05 IST`** (`14:35 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/telemetry-rollup` | `x-cron-secret: <YOUR_CRON_SECRET>` |
 | Daily **`20:10 IST`** (`14:40 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/nightly-digest?async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |
 | **Mondays `08:00 IST`** (`02:30 UTC`) | `POST` | `https://hsg-backend-snox.onrender.com/api/jobs/weekly-reports?async=true` | `x-cron-secret: <YOUR_CRON_SECRET>` |

@@ -128,12 +128,36 @@ export interface FirebaseArchiveRunResult {
   };
 }
 
+export type PushReminderSlot =
+  | 'auto'
+  | 'checkin_830'
+  | 'checkin_900'
+  | 'checkin_915'
+  | 'checkin_928'
+  | 'checkout_1530'
+  | 'checkout_1630'
+  | 'admin_progress';
+
 export interface PushDispatchSummary {
   ok: boolean;
   configured: boolean;
+  skipped?: boolean;
+  reason?: string;
+  slot?: PushReminderSlot | string;
   target_role: 'admin' | 'staff';
   target_tokens: number;
+  eligible_staff_count?: number;
   fcm: FcmSendResult;
+}
+
+export interface CheckoutProximityAlertResult {
+  ok: boolean;
+  configured: boolean;
+  skipped?: boolean;
+  reason?: string;
+  target_tokens: number;
+  distance_meters: number;
+  fcm?: FcmSendResult;
 }
 
 export type EmailChannelUsed =
@@ -227,10 +251,20 @@ export interface SupabaseAdminClient {
   }) => Promise<FirebaseArchiveRunResult>;
   dispatchPushReminder?: (input: {
     targetRole: 'admin' | 'staff';
+    slot?: PushReminderSlot;
     title?: string;
     body?: string;
     route?: string;
+    nowOverride?: Date;
   }) => Promise<PushDispatchSummary>;
+  dispatchCheckoutProximityAlert?: (input: {
+    email: string;
+    userId?: string;
+    distanceMeters: number;
+    schoolName?: string;
+    bypassWindowForTest?: boolean;
+    nowOverride?: Date;
+  }) => Promise<CheckoutProximityAlertResult>;
 }
 
 interface RawEmployee {
@@ -1195,11 +1229,55 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const recentProximityAlertsMs = new Map<string, number>();
+
+  const checkWorkingDayIst = async (dateIst: string): Promise<{
+    isWorkingDay: boolean;
+    reason?: string;
+  }> => {
+    const [cfgRows, holidays, overrides] = await Promise.all([
+      restGet<Array<{ working_days_mode?: string }>>(
+        'app_config?select=working_days_mode&order=updated_at.desc&limit=1'
+      ).catch(() => []),
+      restGet<Array<{ holiday_date: string; name?: string }>>(
+        `holidays?select=holiday_date,name&holiday_date=eq.${dateIst}`
+      ).catch(() => []),
+      restGet<Array<{ override_date: string; reason?: string }>>(
+        `working_day_overrides?select=override_date,reason&override_date=eq.${dateIst}`
+      ).catch(() => []),
+    ]);
+
+    const workingDaysMode = cfgRows[0]?.working_days_mode === 'mon_fri' ? 'mon_fri' : 'mon_sat';
+    const isDeclaredWorkingOverride = overrides.some((o) => o.override_date === dateIst);
+    if (isDeclaredWorkingOverride) {
+      return { isWorkingDay: true };
+    }
+    const holidayRow = holidays.find((h) => h.holiday_date === dateIst);
+    if (holidayRow) {
+      return {
+        isWorkingDay: false,
+        reason: `Declared Holiday (${holidayRow.name || dateIst}).`,
+      };
+    }
+
+    const [y, m, d] = dateIst.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (dow === 0) {
+      return { isWorkingDay: false, reason: 'Sunday non-working day.' };
+    }
+    if (workingDaysMode === 'mon_fri' && dow === 6) {
+      return { isWorkingDay: false, reason: 'Saturday non-working day (Mon-Fri mode).' };
+    }
+    return { isWorkingDay: true };
+  };
+
   const dispatchPushReminder = async (input: {
     targetRole: 'admin' | 'staff';
+    slot?: PushReminderSlot;
     title?: string;
     body?: string;
     route?: string;
+    nowOverride?: Date;
   }): Promise<PushDispatchSummary> => {
     const { url, key } = getCreds();
     if (!url || !key) {
@@ -1208,8 +1286,32 @@ export function createSupabaseAdminClient(
       );
     }
 
-    const todayIst = getServerTimePayload().istDate;
-    const [tokenRows, adminRows, employees, todayRecords, leaveRows] =
+    const timePayload = getServerTimePayload(input.nowOverride);
+    const todayIst = timePayload.istDate;
+    const istTime = timePayload.istTime;
+
+    let resolvedSlot: PushReminderSlot | undefined = input.slot;
+    if (resolvedSlot === 'auto') {
+      if (input.targetRole === 'admin') {
+        resolvedSlot = 'admin_progress';
+      } else if (istTime >= '08:30:00' && istTime < '08:45:00') {
+        resolvedSlot = 'checkin_830';
+      } else if (istTime >= '09:00:00' && istTime < '09:15:00') {
+        resolvedSlot = 'checkin_900';
+      } else if (istTime >= '09:15:00' && istTime < '09:28:00') {
+        resolvedSlot = 'checkin_915';
+      } else if (istTime >= '09:28:00' && istTime < '09:31:00') {
+        resolvedSlot = 'checkin_928';
+      } else if (istTime >= '15:30:00' && istTime < '15:50:00') {
+        resolvedSlot = 'checkout_1530';
+      } else if (istTime >= '16:30:00' && istTime < '16:45:00') {
+        resolvedSlot = 'checkout_1630';
+      } else {
+        resolvedSlot = undefined;
+      }
+    }
+
+    const [tokenRows, adminRows, employees, todayRecords, leaveRows, dayStatus] =
       await Promise.all([
         restGet<Array<{ email: string; fcm_token: string; platform: string }>>(
           'device_push_tokens?select=email,fcm_token,platform'
@@ -1226,43 +1328,168 @@ export function createSupabaseAdminClient(
         restGet<Array<{ employee_id: string }>>(
           `leave_requests?select=employee_id&status=eq.approved&start_date=lte.${todayIst}&end_date=gte.${todayIst}`
         ).catch(() => []),
+        input.targetRole === 'staff' && resolvedSlot
+          ? checkWorkingDayIst(todayIst)
+          : Promise.resolve({ isWorkingDay: true } as {
+              isWorkingDay: boolean;
+              reason?: string;
+            }),
       ]);
+
+    const fbStatus = firebaseClient.getStatus();
+    if (
+      input.targetRole === 'staff' &&
+      resolvedSlot &&
+      !dayStatus.isWorkingDay
+    ) {
+      return {
+        ok: true,
+        configured: fbStatus.configured,
+        skipped: true,
+        reason: dayStatus.reason ?? 'Non-working day or declared holiday.',
+        slot: resolvedSlot,
+        target_role: 'staff',
+        target_tokens: 0,
+        eligible_staff_count: 0,
+        fcm: {
+          ok: true,
+          configured: fbStatus.configured,
+          sentCount: 0,
+          failedCount: 0,
+          skippedReason: dayStatus.reason,
+        },
+      };
+    }
 
     const adminSet = new Set(
       adminRows.map((a) => a.email.trim().toLowerCase()).filter(Boolean)
     );
-    const matchingTokens = tokenRows
-      .filter((t) =>
-        input.targetRole === 'admin'
-          ? adminSet.has(t.email.trim().toLowerCase())
-          : !adminSet.has(t.email.trim().toLowerCase())
-      )
-      .map((t) => t.fcm_token);
-
     const onLeaveIds = new Set(leaveRows.map((l) => l.employee_id));
-    const expectedCount = Math.max(
-      0,
-      employees.filter((e) => !onLeaveIds.has(e.id)).length
-    );
+    const expectedStaff = employees.filter((e) => !onLeaveIds.has(e.id));
+    const expectedCount = expectedStaff.length;
     const checkedInIds = new Set(
       todayRecords
         .filter((r) => Boolean(r.checkin_at))
+        .map((r) => r.employee_id)
+    );
+    const checkedOutOrDocIds = new Set(
+      todayRecords
+        .filter(
+          (r) =>
+            Boolean(r.checkin_at) &&
+            (Boolean(r.checkout_at) || r.doc_closure_status === 'approved')
+        )
         .map((r) => r.employee_id)
     );
     const checkedInCount = employees.filter((e) =>
       checkedInIds.has(e.id)
     ).length;
 
+    const isCheckinReminderSlot =
+      resolvedSlot === 'checkin_830' ||
+      resolvedSlot === 'checkin_900' ||
+      resolvedSlot === 'checkin_915' ||
+      resolvedSlot === 'checkin_928';
+    const isCheckoutReminderSlot =
+      resolvedSlot === 'checkout_1530' || resolvedSlot === 'checkout_1630';
+
+    let eligibleStaffList = expectedStaff;
+    if (isCheckinReminderSlot) {
+      // Already checked-in staff receive ZERO check-in reminders
+      eligibleStaffList = expectedStaff.filter((e) => !checkedInIds.has(e.id));
+    } else if (isCheckoutReminderSlot) {
+      // Only staff who checked in today and haven't checked out / DOC-closed receive checkout reminders
+      eligibleStaffList = expectedStaff.filter(
+        (e) => checkedInIds.has(e.id) && !checkedOutOrDocIds.has(e.id)
+      );
+    }
+
+    const eligibleEmailSet = new Set(
+      eligibleStaffList.map((e) => e.email.trim().toLowerCase()).filter(Boolean)
+    );
+
+    const matchingTokens = tokenRows
+      .filter((t) => {
+        const cleanEmail = t.email.trim().toLowerCase();
+        if (input.targetRole === 'admin') {
+          return adminSet.has(cleanEmail);
+        }
+        if (adminSet.has(cleanEmail)) {
+          return false;
+        }
+        if (isCheckinReminderSlot || isCheckoutReminderSlot) {
+          return eligibleEmailSet.has(cleanEmail);
+        }
+        return true;
+      })
+      .map((t) => t.fcm_token);
+
+    if (
+      input.targetRole === 'staff' &&
+      (isCheckinReminderSlot || isCheckoutReminderSlot) &&
+      eligibleStaffList.length === 0
+    ) {
+      return {
+        ok: true,
+        configured: fbStatus.configured,
+        skipped: true,
+        reason: isCheckinReminderSlot
+          ? 'All working staff have already checked in today.'
+          : 'No open check-ins pending check-out.',
+        slot: resolvedSlot,
+        target_role: 'staff',
+        target_tokens: 0,
+        eligible_staff_count: 0,
+        fcm: {
+          ok: true,
+          configured: fbStatus.configured,
+          sentCount: 0,
+          failedCount: 0,
+          skippedReason: 'No eligible pending staff.',
+        },
+      };
+    }
+
+    const slotCopy: Record<string, { title: string; body: string }> = {
+      checkin_830: {
+        title: 'Morning Check-In Reminder (8:30 AM)',
+        body: 'Good morning! Please remember to check in before 9:30 AM.',
+      },
+      checkin_900: {
+        title: 'Check-In Reminder (9:00 AM)',
+        body: 'This is a reminder to check in.',
+      },
+      checkin_915: {
+        title: 'Check-In Reminder (9:15 AM)',
+        body: '15 minutes left before 9:30 AM. Please check in.',
+      },
+      checkin_928: {
+        title: 'Final Check-In Reminder (9:28 AM)',
+        body: 'You have 2 minutes left for checking in. This is the last minute for you to check in.',
+      },
+      checkout_1530: {
+        title: 'Check-Out Reminder',
+        body: 'Please check out.',
+      },
+      checkout_1630: {
+        title: 'Check-Out Reminder (4:30 PM)',
+        body: "Don't forget to check out and leave.",
+      },
+    };
+
+    const resolvedSlotCopy = resolvedSlot ? slotCopy[resolvedSlot] : undefined;
     const title =
       input.title?.trim() ||
+      resolvedSlotCopy?.title ||
       (input.targetRole === 'admin'
         ? `HSG State HQ: ${checkedInCount}/${expectedCount} Staff Checked In`
         : 'HSG Telangana Attendance Reminder');
     const body =
       input.body?.trim() ||
+      resolvedSlotCopy?.body ||
       (input.targetRole === 'admin'
         ? `${checkedInCount} of ${expectedCount} expected staff checked in today (${onLeaveIds.size} on approved leave). Open Command Portal to review DOC & Leave items.`
-        : 'Please verify your GPS + AI liveness Check-In / Check-Out or submit a Leave / DOC request in the portal.');
+        : 'Please verify your Check-In / Check-Out or submit a Leave / DOC request in the portal.');
 
     const fcm = await firebaseClient.sendFcmNotifications({
       tokens: matchingTokens,
@@ -1271,6 +1498,7 @@ export function createSupabaseAdminClient(
       data: {
         route: input.route ?? '/',
         target_role: input.targetRole,
+        slot: String(resolvedSlot ?? 'custom'),
         checked_in: String(checkedInCount),
         expected_staff: String(expectedCount),
       },
@@ -1279,8 +1507,129 @@ export function createSupabaseAdminClient(
     return {
       ok: fcm.ok,
       configured: fcm.configured,
+      slot: resolvedSlot,
       target_role: input.targetRole,
       target_tokens: matchingTokens.length,
+      eligible_staff_count:
+        input.targetRole === 'staff' ? eligibleStaffList.length : expectedCount,
+      fcm,
+    };
+  };
+
+  const dispatchCheckoutProximityAlert = async (input: {
+    email: string;
+    userId?: string;
+    distanceMeters: number;
+    schoolName?: string;
+    bypassWindowForTest?: boolean;
+    nowOverride?: Date;
+  }): Promise<CheckoutProximityAlertResult> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const cleanEmail = input.email.trim().toLowerCase();
+    const dist = Math.max(0, Math.round(input.distanceMeters));
+    const timePayload = getServerTimePayload(input.nowOverride);
+    const todayIst = timePayload.istDate;
+    const istTime = timePayload.istTime;
+    const fbStatus = firebaseClient.getStatus();
+
+    // Active afternoon proximity alert window: 3:30 PM to ~4:40 PM IST
+    if (
+      !input.bypassWindowForTest &&
+      (istTime < '15:30:00' || istTime > '16:40:00')
+    ) {
+      return {
+        ok: true,
+        configured: fbStatus.configured,
+        skipped: true,
+        reason: 'Outside afternoon checkout departure window (15:30–16:40 IST).',
+        target_tokens: 0,
+        distance_meters: dist,
+      };
+    }
+
+    const dayStatus = await checkWorkingDayIst(todayIst);
+    if (!dayStatus.isWorkingDay) {
+      return {
+        ok: true,
+        configured: fbStatus.configured,
+        skipped: true,
+        reason: dayStatus.reason ?? 'Non-working day or declared holiday.',
+        target_tokens: 0,
+        distance_meters: dist,
+      };
+    }
+
+    const [empRows, tokenRows] = await Promise.all([
+      restGet<Array<{ id: string; email: string }>>(
+        `employees?select=id,email&email=eq.${encodeURIComponent(cleanEmail)}&limit=1`
+      ).catch(() => []),
+      restGet<Array<{ email: string; fcm_token: string }>>(
+        `device_push_tokens?select=email,fcm_token&email=eq.${encodeURIComponent(cleanEmail)}`
+      ).catch(() => []),
+    ]);
+
+    const empId = empRows[0]?.id;
+    if (empId) {
+      const todayAtt = await restGet<RawAttendanceRecord[]>(
+        `attendance_records?select=employee_id,checkin_at,checkout_at,doc_closure_status&employee_id=eq.${encodeURIComponent(empId)}&attendance_date=eq.${todayIst}&limit=1`
+      ).catch(() => []);
+      const rec = todayAtt[0];
+      const hasOpenShift = Boolean(
+        rec?.checkin_at && !rec.checkout_at && rec.doc_closure_status !== 'approved'
+      );
+      if (!hasOpenShift) {
+        return {
+          ok: true,
+          configured: fbStatus.configured,
+          skipped: true,
+          reason: 'No open shift awaiting Check-Out today.',
+          target_tokens: 0,
+          distance_meters: dist,
+        };
+      }
+    }
+
+    const dedupeKey = `${cleanEmail}:${todayIst}`;
+    const prevSentAt = recentProximityAlertsMs.get(dedupeKey) ?? 0;
+    const nowMs = (input.nowOverride ?? new Date()).getTime();
+    if (!input.bypassWindowForTest && nowMs - prevSentAt < 10 * 60_000) {
+      return {
+        ok: true,
+        configured: fbStatus.configured,
+        skipped: true,
+        reason: 'Checkout boundary alert already dispatched recently via Firebase.',
+        target_tokens: 0,
+        distance_meters: dist,
+      };
+    }
+
+    const schoolLabel = input.schoolName?.trim() || 'your assigned school';
+    const tokens = tokenRows.map((t) => t.fcm_token);
+    const fcm = await firebaseClient.sendFcmNotifications({
+      tokens,
+      title: 'Please Check Out Before Leaving',
+      body: `You are ~${dist} m from ${schoolLabel}. Please check out before moving more than 200 m away.`,
+      data: {
+        route: '/',
+        type: 'checkout_proximity_alert',
+        distance_meters: String(dist),
+      },
+    });
+    if (fcm.sentCount > 0) {
+      recentProximityAlertsMs.set(dedupeKey, nowMs);
+    }
+
+    return {
+      ok: fcm.ok,
+      configured: fcm.configured,
+      target_tokens: tokens.length,
+      distance_meters: dist,
       fcm,
     };
   };
@@ -1959,5 +2308,6 @@ export function createSupabaseAdminClient(
     listArchivedTelemetry: firebaseClient.queryArchivedTelemetryFromFirestore,
     archiveToFirebase,
     dispatchPushReminder,
+    dispatchCheckoutProximityAlert,
   };
 }

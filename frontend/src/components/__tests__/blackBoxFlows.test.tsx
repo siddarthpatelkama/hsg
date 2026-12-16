@@ -46,6 +46,7 @@ import { AttendanceRegisterTab } from '../admin/AttendanceRegisterTab';
 import { ProfileMetricsTab } from '../admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../admin/SchoolsManagerTab';
 import { AppUpdateBanner } from '../common/AppUpdateBanner';
+import { NotificationCenterDrawer } from '../common/NotificationCenterDrawer';
 import { ToastProvider } from '../common/ToastProvider';
 
 vi.mock('leaflet', () => {
@@ -2911,5 +2912,35 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         });
       }
     }
+  });
+
+  it('NotificationCenterDrawer renders as a large centered Firebase modal (like Admin Settings) and closes cleanly', () => {
+    const closeSpy = vi.fn();
+    render(
+      React.createElement(NotificationCenterDrawer, {
+        isOpen: true,
+        onClose: closeSpy,
+        mode: 'staff',
+        staffReminders: [
+          {
+            id: 'rem-1',
+            title: 'Check-In Reminder',
+            description: 'This is a reminder to check in.',
+            severity: 'warning',
+          },
+        ],
+      })
+    );
+
+    const backdrop = screen.getByTestId('notification-center-drawer');
+    expect(backdrop.className).toContain('justify-center');
+    expect(backdrop.className).toContain('items-center');
+    expect(backdrop.innerHTML).toContain('max-w-4xl');
+    expect(
+      screen.getByText(/Delivered via Firebase Cloud Messaging/i)
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('notification-center-close-btn'));
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });

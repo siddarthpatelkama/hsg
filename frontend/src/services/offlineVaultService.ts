@@ -79,6 +79,18 @@ interface ReminderAlarmNativePlugin {
     body: string;
     id?: number;
   }): Promise<{ dispatched: boolean }>;
+  configureCheckoutMonitor(options: {
+    dateIst: string;
+    isWorkingDay: boolean;
+    checkedIn: boolean;
+    checkedOut: boolean;
+    schoolLat: number;
+    schoolLng: number;
+    schoolName: string;
+    backendUrl: string;
+    authToken: string;
+    thresholdMeters?: number;
+  }): Promise<{ configured: boolean; eligible: boolean; startedNow: boolean }>;
 }
 
 let offlineVaultInstance: OfflineVaultNativePlugin | null = null;
@@ -274,6 +286,37 @@ export async function showAndroidInstantNotification(
   if (!isAndroidOfflineVaultSupported()) return;
   try {
     await getReminderAlarmPlugin().showInstantNotification({ title, body, id });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function configureAndroidCheckoutMonitor(input: {
+  dateIst: string;
+  isWorkingDay: boolean;
+  checkedIn: boolean;
+  checkedOut: boolean;
+  schoolLat: number;
+  schoolLng: number;
+  schoolName: string;
+  backendUrl: string;
+  authToken: string;
+  thresholdMeters?: number;
+}): Promise<void> {
+  if (!isAndroidOfflineVaultSupported()) return;
+  try {
+    await getReminderAlarmPlugin().configureCheckoutMonitor({
+      dateIst: input.dateIst,
+      isWorkingDay: input.isWorkingDay,
+      checkedIn: input.checkedIn,
+      checkedOut: input.checkedOut,
+      schoolLat: input.schoolLat,
+      schoolLng: input.schoolLng,
+      schoolName: input.schoolName,
+      backendUrl: input.backendUrl,
+      authToken: input.authToken,
+      thresholdMeters: input.thresholdMeters ?? 155,
+    });
   } catch {
     // Non-blocking
   }

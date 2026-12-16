@@ -1,8 +1,8 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
+  "versionCode": 4,
+  "versionName": "1.2.1",
   "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
-  "notes": "Single-step cumulative update: permanent selfies, Firebase telemetry transfer & retrieval, simple English Weekly Performance emails with rank & 70%/85% tiers, and startup notifications.",
+  "notes": "Single-step cumulative update: centered notification center modal, Firebase Cloud Messaging check-in/check-out timed reminders, and background >200m departure Check-Out alert (3:30-4:35 PM IST).",
   "forceUpdate": false
 }

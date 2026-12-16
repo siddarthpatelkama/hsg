@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Flame,
   Users,
   X,
   XCircle,
@@ -79,6 +80,17 @@ export const NotificationCenterDrawer: React.FC<
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushNotice, setPushNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const canEnablePush =
@@ -126,31 +138,42 @@ export const NotificationCenterDrawer: React.FC<
       aria-modal="true"
       aria-label="In-App Notification Center"
       data-testid="notification-center-drawer"
-      className="fixed inset-0 z-50 flex items-start justify-end bg-slate-900/40 p-0 sm:p-4"
+      className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-900/45 p-3 sm:p-5"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-b-2xl border border-[#E2E8F0] bg-white shadow-xl sm:max-w-md sm:rounded-2xl">
-        {/* Crisp White Header */}
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3.5 sm:px-5">
-          <div className="flex items-center gap-2">
-            <Bell className="h-4 w-4 text-[#0B2545]" />
-            <h3 className="text-sm font-bold text-[#0B2545]">
-              {mode === 'admin'
-                ? 'State HQ Live Notifications'
-                : 'Attendance Reminders & Updates'}
-            </h3>
+      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl">
+        {/* Centered Modal Header matching Admin Settings */}
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#0B2545]">
+              <Bell className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#0B2545] sm:text-base">
+                {mode === 'admin'
+                  ? 'State HQ Live Notifications'
+                  : 'Attendance Reminders & Alerts'}
+              </h3>
+              <p className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                <Flame className="h-3 w-3 text-amber-600" />
+                Delivered via Firebase Cloud Messaging
+              </p>
+            </div>
           </div>
           <button
             type="button"
             data-testid="notification-center-close-btn"
             aria-label="Close notifications"
             onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+            className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
           {canEnablePush && !webPushAlreadyGranted && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
               <div className="min-w-0 flex-1">
@@ -175,7 +198,8 @@ export const NotificationCenterDrawer: React.FC<
             </div>
           )}
           {mode === 'admin' ? (
-            <>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="space-y-4">
               {/* Live Admin Check-In Fraction Counter (e.g. "3 / 5 Staff Checked In") */}
               {adminCheckinProgress && (
                 <div
@@ -272,7 +296,9 @@ export const NotificationCenterDrawer: React.FC<
                   </div>
                 )}
               </div>
+              </div>
 
+              <div className="space-y-4">
               {/* Leave / Official Duty Exception Requests */}
               <div
                 data-testid="admin-leave-notifications-section"
@@ -414,7 +440,8 @@ export const NotificationCenterDrawer: React.FC<
                   </div>
                 </div>
               )}
-            </>
+              </div>
+            </div>
           ) : (
             <div className="space-y-3">
               {staffReminders.length === 0 ? (
