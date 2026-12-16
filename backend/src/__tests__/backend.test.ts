@@ -2848,4 +2848,89 @@ describe('Firebase timed push reminders, working-day/leave filters, checkout pro
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it('GET /api/public/analytics returns zero-PII aggregate metrics and validates month format', async () => {
+    const baseClient = createSupabaseAdminClient({
+      supabaseUrl: 'https://demo.supabase.co',
+      supabaseServiceRoleKey: 'service-role',
+      fetchImpl: (async (url: string | URL) => {
+        const u = String(url);
+        if (u.includes('/rest/v1/schools')) {
+          return new Response(
+            JSON.stringify([
+              { id: 'sch-1', district: 'Medchal-Malkajgiri', is_active: true },
+              { id: 'sch-2', district: 'Hyderabad', is_active: true },
+            ]),
+            { status: 200 }
+          );
+        }
+        if (u.includes('/rest/v1/employees')) {
+          return new Response(
+            JSON.stringify([{ id: 'emp-1' }, { id: 'emp-2' }]),
+            { status: 200 }
+          );
+        }
+        if (u.includes('/rest/v1/attendance_records')) {
+          return new Response(
+            JSON.stringify([
+              {
+                school_id: 'sch-1',
+                attendance_date: '2026-12-16',
+                attendance_type: 'full_day',
+                checkin_at: '2026-12-16T03:45:00.000Z',
+                checkout_at: '2026-12-16T10:30:00.000Z',
+                doc_closure_status: null,
+                checkin_geofence_status: 'inside',
+                checkout_geofence_status: 'inside',
+                checkin_accuracy: 12,
+                is_offline_queued: true,
+                ai_liveness_status: 'passed',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const httpServer = createAppServer({
+      supabaseAdminClient: baseClient,
+    });
+
+    await new Promise<void>((resolve) =>
+      httpServer.listen(0, '127.0.0.1', () => resolve())
+    );
+    const addr = httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const badRes = await fetch(`${base}/api/public/analytics?month=bad-month`);
+      expect(badRes.status).toBe(400);
+
+      const okRes = await fetch(`${base}/api/public/analytics?month=2026-12`);
+      expect(okRes.status).toBe(200);
+      const data = (await okRes.json()) as {
+        available: boolean;
+        privacy_mode: string;
+        kpis: {
+          active_schools: number;
+          districts_covered: number;
+          approved_staff: number;
+          completed_shifts: number;
+          offline_sealed_punches: number;
+        };
+      };
+      expect(data.available).toBe(true);
+      expect(data.privacy_mode).toBe('aggregated_zero_pii');
+      expect(data.kpis.active_schools).toBe(2);
+      expect(data.kpis.districts_covered).toBe(2);
+      expect(data.kpis.approved_staff).toBe(2);
+      expect(data.kpis.completed_shifts).toBe(1);
+      expect(data.kpis.offline_sealed_punches).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });

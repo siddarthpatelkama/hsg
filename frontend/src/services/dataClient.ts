@@ -2258,65 +2258,105 @@ export const dataClient = {
   async getPublicAnalyticsSummary(
     monthKey?: string
   ): Promise<PublicAnalyticsSummary> {
-    const client = requireSupabase();
-    const { data, error } = await client.rpc('get_public_analytics_summary', {
-      p_month: monthKey ?? null,
-    });
-    if (error) {
-      const msg = `${error.code ?? ''} ${error.message ?? ''}`;
-      if (/get_public_analytics_summary|PGRST202/i.test(msg)) {
-        return {
-          available: false,
-          privacy_mode: 'aggregated_zero_pii',
-          month: monthKey ?? getIstDateString().slice(0, 7),
-          generated_at_ist: '',
-          working_days_mode: 'mon_sat',
-          checkin_cutoff_ist: '09:30',
-          full_day_checkout_after_ist: '15:30',
-          telemetry_retention_days: 30,
-          error:
-            'Run backend/supabase/migrations/021_public_analytics_summary.sql in Supabase SQL Editor to enable live public analytics.',
-          kpis: {
-            approved_staff: 0,
-            active_schools: 0,
-            districts_covered: 0,
-            working_days_elapsed: 0,
-            total_checkins: 0,
-            completed_shifts: 0,
-            full_day_shifts: 0,
-            half_day_shifts: 0,
-            pending_checkout_count: 0,
-            approved_doc_count: 0,
-            on_time_checkins: 0,
-            on_time_rate_pct: 0,
-            shift_completion_rate_pct: 0,
-            inside_geofence_punches: 0,
-            outside_exception_punches: 0,
-            geofence_compliance_pct: 0,
-            offline_sealed_punches: 0,
-            ai_liveness_verified: 0,
-            median_gps_accuracy_m: null,
-            push_enabled_devices: 0,
-            telemetry_hot_events: 0,
-            daily_summary_rows: 0,
-            monthly_summary_rows: 0,
-            open_security_alerts: 0,
-            resolved_security_alerts: 0,
-            app_opens_month: 0,
-            app_resumes_month: 0,
-            app_closes_bg_month: 0,
-            exit_capture_rate_pct: 0,
-            camera_opens_month: 0,
-            camera_cancels_month: 0,
-            camera_completion_rate_pct: 0,
-          },
-          daily_pulse: [],
-          district_summary: [],
-          hourly_cadence: [],
-        };
+    const cleanMonth =
+      monthKey && /^\d{4}-\d{2}$/.test(monthKey)
+        ? monthKey
+        : getIstDateString().slice(0, 7);
+
+    const fetchFromBackendFallback =
+      async (): Promise<PublicAnalyticsSummary | null> => {
+        const backendUrl = getBackendUrl();
+        if (!backendUrl || typeof fetch !== 'function') return null;
+        try {
+          const resp = await fetch(
+            `${backendUrl}/api/public/analytics?month=${encodeURIComponent(cleanMonth)}`
+          );
+          if (!resp.ok) return null;
+          const payload = (await resp.json()) as PublicAnalyticsSummary;
+          if (payload && payload.available && payload.kpis) {
+            return payload;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+
+    if (isSupabaseConfigured() && supabase) {
+      const { data, error } = await supabase.rpc(
+        'get_public_analytics_summary',
+        {
+          p_month: cleanMonth,
+        }
+      );
+      if (!error && data && (data as PublicAnalyticsSummary).available) {
+        return data as PublicAnalyticsSummary;
       }
-      throw toError(error, 'Failed to load public analytics summary.');
+      const backendPayload = await fetchFromBackendFallback();
+      if (backendPayload) {
+        return backendPayload;
+      }
+      if (error) {
+        const msg = `${error.code ?? ''} ${error.message ?? ''}`;
+        if (!/get_public_analytics_summary|PGRST202/i.test(msg)) {
+          throw toError(error, 'Failed to load public analytics summary.');
+        }
+      }
+    } else {
+      const backendPayload = await fetchFromBackendFallback();
+      if (backendPayload) {
+        return backendPayload;
+      }
     }
-    return data as PublicAnalyticsSummary;
+
+    return {
+      available: false,
+      privacy_mode: 'aggregated_zero_pii',
+      month: cleanMonth,
+      generated_at_ist: '',
+      working_days_mode: 'mon_sat',
+      checkin_cutoff_ist: '09:30',
+      full_day_checkout_after_ist: '15:30',
+      telemetry_retention_days: 30,
+      error:
+        'Run backend/supabase/migrations/021_public_analytics_summary.sql in Supabase SQL Editor to enable live public analytics.',
+      kpis: {
+        approved_staff: 0,
+        active_schools: 0,
+        districts_covered: 0,
+        working_days_elapsed: 0,
+        total_checkins: 0,
+        completed_shifts: 0,
+        full_day_shifts: 0,
+        half_day_shifts: 0,
+        pending_checkout_count: 0,
+        approved_doc_count: 0,
+        on_time_checkins: 0,
+        on_time_rate_pct: 0,
+        shift_completion_rate_pct: 0,
+        inside_geofence_punches: 0,
+        outside_exception_punches: 0,
+        geofence_compliance_pct: 0,
+        offline_sealed_punches: 0,
+        ai_liveness_verified: 0,
+        median_gps_accuracy_m: null,
+        push_enabled_devices: 0,
+        telemetry_hot_events: 0,
+        daily_summary_rows: 0,
+        monthly_summary_rows: 0,
+        open_security_alerts: 0,
+        resolved_security_alerts: 0,
+        app_opens_month: 0,
+        app_resumes_month: 0,
+        app_closes_bg_month: 0,
+        exit_capture_rate_pct: 0,
+        camera_opens_month: 0,
+        camera_cancels_month: 0,
+        camera_completion_rate_pct: 0,
+      },
+      daily_pulse: [],
+      district_summary: [],
+      hourly_cadence: [],
+    };
   },
 };

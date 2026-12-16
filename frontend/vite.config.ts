@@ -28,6 +28,7 @@ export default defineConfig({
           /^\/health(\.json|\/|$)/i,
           /^\/privacy(\/|$)/i,
           /^\/terms(\/|$)/i,
+          /^\/analytics(\/|$)/i,
         ],
         runtimeCaching: [
           {

@@ -34,6 +34,71 @@ import {
   type WeeklySchoolRow,
 } from './weeklyReportService.js';
 
+export interface PublicAnalyticsPayload {
+  available: boolean;
+  privacy_mode: 'aggregated_zero_pii';
+  month: string;
+  generated_at_ist: string;
+  working_days_mode: 'mon_sat' | 'mon_fri';
+  checkin_cutoff_ist: string;
+  full_day_checkout_after_ist: string;
+  telemetry_retention_days: number;
+  kpis: {
+    approved_staff: number;
+    active_schools: number;
+    districts_covered: number;
+    working_days_elapsed: number;
+    total_checkins: number;
+    completed_shifts: number;
+    full_day_shifts: number;
+    half_day_shifts: number;
+    pending_checkout_count: number;
+    approved_doc_count: number;
+    on_time_checkins: number;
+    on_time_rate_pct: number;
+    shift_completion_rate_pct: number;
+    inside_geofence_punches: number;
+    outside_exception_punches: number;
+    geofence_compliance_pct: number;
+    offline_sealed_punches: number;
+    ai_liveness_verified: number;
+    median_gps_accuracy_m: number | null;
+    push_enabled_devices: number;
+    telemetry_hot_events: number;
+    daily_summary_rows: number;
+    monthly_summary_rows: number;
+    open_security_alerts: number;
+    resolved_security_alerts: number;
+    app_opens_month: number;
+    app_resumes_month: number;
+    app_closes_bg_month: number;
+    exit_capture_rate_pct: number;
+    camera_opens_month: number;
+    camera_cancels_month: number;
+    camera_completion_rate_pct: number;
+  };
+  daily_pulse: Array<{
+    date: string;
+    checkins: number;
+    completed_shifts: number;
+    on_time: number;
+    pending_checkout: number;
+  }>;
+  district_summary: Array<{
+    district: string;
+    campuses: number;
+    total_punches: number;
+    completed_shifts: number;
+    inside_punches: number;
+    compliance_pct: number | null;
+  }>;
+  hourly_cadence: Array<{
+    hour_ist: number;
+    checkins: number;
+    checkouts: number;
+  }>;
+}
+
 export interface SupabaseAdminServiceConfig {
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
@@ -235,6 +300,7 @@ export interface SupabaseAdminClient {
     force?: boolean;
   }) => Promise<WeeklyReportsRunResult>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
+  fetchPublicAnalyticsSummary?: (month?: string) => Promise<PublicAnalyticsPayload>;
   getFirebaseStatus?: () => FirebaseStatusResult;
   checkLiveFirebaseStatus?: () => Promise<FirebaseStatusResult>;
   listArchivedTelemetry?: (filters?: {
@@ -2321,6 +2387,473 @@ export function createSupabaseAdminClient(
     };
   };
 
+  const fetchPublicAnalyticsSummary = async (
+    rawMonth?: string
+  ): Promise<PublicAnalyticsPayload> => {
+    const { url, key } = getCreds();
+    if (!url || !key) {
+      throw new Error(
+        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
+      );
+    }
+
+    const todayIst = getServerTimePayload().istDate;
+    const targetMonth =
+      rawMonth && /^\d{4}-\d{2}$/.test(rawMonth.trim())
+        ? rawMonth.trim()
+        : todayIst.slice(0, 7);
+    const { year, month: month1To12, start, end } = getMonthDateRange(targetMonth);
+
+    const toIstHHMM = (iso: string | null | undefined): string | null => {
+      if (!iso) return null;
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return null;
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(dt);
+    };
+
+    const [
+      configRows,
+      employeesRows,
+      schoolsRows,
+      attRows,
+      holidaysRows,
+      overrideRows,
+      dailySumRows,
+      monthlySumRows,
+      telemetryRows,
+      allTelemetryMetaRows,
+      alertRows,
+      pushRows,
+    ] = await Promise.all([
+      restGet<
+        Array<{
+          working_days_mode?: string;
+          checkin_cutoff_ist?: string;
+          full_day_checkout_after_ist?: string;
+          telemetry_retention_days?: number;
+        }>
+      >(
+        'app_config?select=working_days_mode,checkin_cutoff_ist,full_day_checkout_after_ist,telemetry_retention_days&order=updated_at.desc&limit=1'
+      ).catch(() => []),
+      restGet<Array<{ id: string }>>(
+        'employees?select=id&approval_status=eq.approved'
+      ).catch(() => []),
+      restGet<Array<{ id: string; district: string | null; is_active: boolean }>>(
+        'schools?select=id,district,is_active&is_active=eq.true'
+      ).catch(() => []),
+      restGet<
+        Array<{
+          school_id: string;
+          attendance_date: string;
+          attendance_type: string;
+          checkin_at: string | null;
+          checkout_at: string | null;
+          doc_closure_status?: string | null;
+          checkin_geofence_status: string | null;
+          checkout_geofence_status: string | null;
+          checkin_accuracy?: number | null;
+          is_offline_queued?: boolean;
+          ai_liveness_status?: string | null;
+        }>
+      >(
+        `attendance_records?select=school_id,attendance_date,attendance_type,checkin_at,checkout_at,doc_closure_status,checkin_geofence_status,checkout_geofence_status,checkin_accuracy,is_offline_queued,ai_liveness_status&attendance_date=gte.${start}&attendance_date=lte.${end}`
+      ).catch(() => []),
+      restGet<RawHoliday[]>(
+        `holidays?select=holiday_date&holiday_date=gte.${start}&holiday_date=lte.${end}`
+      ).catch(() => []),
+      restGet<RawWorkingOverride[]>(
+        `working_day_overrides?select=override_date&override_date=gte.${start}&override_date=lte.${end}`
+      ).catch(() => []),
+      restGet<
+        Array<{
+          employee_id: string;
+          summary_date: string;
+          app_opens: number;
+          app_resumes?: number;
+          app_closes: number;
+          app_backgrounds?: number;
+          camera_opens: number;
+          camera_cancels: number;
+          photo_captures?: number;
+        }>
+      >(
+        `daily_telemetry_summaries?select=employee_id,summary_date,app_opens,app_resumes,app_closes,app_backgrounds,camera_opens,camera_cancels,photo_captures&summary_date=gte.${start}&summary_date=lte.${end}`
+      ).catch(() => []),
+      restGet<Array<{ employee_id: string }>>(
+        'monthly_employee_summaries?select=employee_id'
+      ).catch(() => []),
+      restGet<RawTelemetryEvent[]>(
+        `telemetry_events?select=employee_id,email,event_type,event_date&event_date=gte.${start}&event_date=lte.${end}&limit=5000`
+      ).catch(() => []),
+      restGet<Array<{ id: string }>>('telemetry_events?select=id&limit=5000').catch(
+        () => []
+      ),
+      restGet<Array<{ resolved: boolean; created_at: string }>>(
+        'cheat_alerts?select=resolved,created_at'
+      ).catch(() => []),
+      restGet<Array<{ employee_id: string | null; user_id: string | null }>>(
+        'device_push_tokens?select=employee_id,user_id'
+      ).catch(() => []),
+    ]);
+
+    const cfg = configRows[0];
+    const workingDaysMode: 'mon_sat' | 'mon_fri' =
+      cfg?.working_days_mode === 'mon_fri' ? 'mon_fri' : 'mon_sat';
+    const checkinCutoff = cfg?.checkin_cutoff_ist ?? '09:30';
+    const checkoutAfter = cfg?.full_day_checkout_after_ist ?? '15:30';
+    const retentionDays = Number(cfg?.telemetry_retention_days ?? 30);
+
+    const workingDaysElapsed = computeWorkingDays(
+      year,
+      month1To12,
+      holidaysRows,
+      todayIst,
+      workingDaysMode,
+      overrideRows
+    ).length;
+
+    const districtsSet = new Set(
+      schoolsRows.map((s) => (s.district ?? '').trim()).filter(Boolean)
+    );
+
+    let totalCheckins = 0;
+    let completedShifts = 0;
+    let fullDayShifts = 0;
+    let halfDayShifts = 0;
+    let pendingCheckoutCount = 0;
+    let approvedDocCount = 0;
+    let onTimeCheckins = 0;
+    let insidePunches = 0;
+    let outsideExceptionPunches = 0;
+    let offlineSealedPunches = 0;
+    let aiLivenessVerified = 0;
+    const accuracies: number[] = [];
+
+    const byDate = new Map<
+      string,
+      {
+        checkins: number;
+        completed_shifts: number;
+        on_time: number;
+        pending_checkout: number;
+      }
+    >();
+    const hourlyMap = new Map<
+      number,
+      { hour_ist: number; checkins: number; checkouts: number }
+    >();
+    for (let h = 7; h <= 19; h += 1) {
+      hourlyMap.set(h, { hour_ist: h, checkins: 0, checkouts: 0 });
+    }
+
+    const schoolDistrictMap = new Map(
+      schoolsRows.map((s) => [
+        s.id,
+        (s.district ?? '').trim() || 'Telangana State Region',
+      ])
+    );
+    const districtMap = new Map<
+      string,
+      {
+        district: string;
+        campuses: number;
+        total_punches: number;
+        completed_shifts: number;
+        inside_punches: number;
+      }
+    >();
+    schoolsRows.forEach((s) => {
+      const dist = (s.district ?? '').trim() || 'Telangana State Region';
+      const entry = districtMap.get(dist) ?? {
+        district: dist,
+        campuses: 0,
+        total_punches: 0,
+        completed_shifts: 0,
+        inside_punches: 0,
+      };
+      entry.campuses += 1;
+      districtMap.set(dist, entry);
+    });
+
+    attRows.forEach((r) => {
+      if (r.is_offline_queued) offlineSealedPunches += 1;
+      if (r.ai_liveness_status === 'passed') aiLivenessVerified += 1;
+      if (typeof r.checkin_accuracy === 'number' && r.checkin_accuracy > 0) {
+        accuracies.push(r.checkin_accuracy);
+      }
+      if (r.checkin_geofence_status === 'inside') insidePunches += 1;
+      else if (r.checkin_geofence_status === 'outside_exception') {
+        outsideExceptionPunches += 1;
+      }
+      if (r.checkout_geofence_status === 'inside') insidePunches += 1;
+      else if (r.checkout_geofence_status === 'outside_exception') {
+        outsideExceptionPunches += 1;
+      }
+
+      if (!r.checkin_at) return;
+      totalCheckins += 1;
+      const isComplete = Boolean(r.checkout_at) || r.doc_closure_status === 'approved';
+      if (isComplete) {
+        completedShifts += 1;
+        if (r.attendance_type === 'half_day') halfDayShifts += 1;
+        else fullDayShifts += 1;
+      } else {
+        pendingCheckoutCount += 1;
+      }
+      if (r.doc_closure_status === 'approved') approvedDocCount += 1;
+
+      const inHHMM = toIstHHMM(r.checkin_at);
+      const isOnTime = Boolean(inHHMM && inHHMM <= checkinCutoff);
+      if (isOnTime) onTimeCheckins += 1;
+
+      const dEntry = byDate.get(r.attendance_date) ?? {
+        checkins: 0,
+        completed_shifts: 0,
+        on_time: 0,
+        pending_checkout: 0,
+      };
+      dEntry.checkins += 1;
+      if (isComplete) dEntry.completed_shifts += 1;
+      else dEntry.pending_checkout += 1;
+      if (isOnTime) dEntry.on_time += 1;
+      byDate.set(r.attendance_date, dEntry);
+
+      if (inHHMM) {
+        const hr = Math.max(7, Math.min(19, Number(inHHMM.slice(0, 2))));
+        const hSlot = hourlyMap.get(hr);
+        if (hSlot) hSlot.checkins += 1;
+      }
+      const outHHMM = toIstHHMM(r.checkout_at);
+      if (outHHMM) {
+        const hr = Math.max(7, Math.min(19, Number(outHHMM.slice(0, 2))));
+        const hSlot = hourlyMap.get(hr);
+        if (hSlot) hSlot.checkouts += 1;
+      }
+
+      const dist = schoolDistrictMap.get(r.school_id) ?? 'Telangana State Region';
+      const distEntry = districtMap.get(dist) ?? {
+        district: dist,
+        campuses: 0,
+        total_punches: 0,
+        completed_shifts: 0,
+        inside_punches: 0,
+      };
+      distEntry.total_punches += 1;
+      if (isComplete) distEntry.completed_shifts += 1;
+      if (r.checkin_geofence_status === 'inside') distEntry.inside_punches += 1;
+      districtMap.set(dist, distEntry);
+    });
+
+    accuracies.sort((a, b) => a - b);
+    const medianGpsAccuracyM =
+      accuracies.length > 0
+        ? Math.round(accuracies[Math.floor(accuracies.length / 2)])
+        : null;
+
+    // Combine daily summaries and hot telemetry per (employee/email, date) via max without duplication
+    const rawDaily = new Map<
+      string,
+      {
+        opens: number;
+        resumes: number;
+        closesBg: number;
+        camOpens: number;
+        camCancels: number;
+        photoCaptures: number;
+      }
+    >();
+    telemetryRows.forEach((ev) => {
+      const k = `${ev.employee_id || ev.email.trim().toLowerCase()}:${ev.event_date}`;
+      const b = rawDaily.get(k) ?? {
+        opens: 0,
+        resumes: 0,
+        closesBg: 0,
+        camOpens: 0,
+        camCancels: 0,
+        photoCaptures: 0,
+      };
+      if (ev.event_type === 'app_open') b.opens += 1;
+      else if (ev.event_type === 'app_resume') b.resumes += 1;
+      else if (
+        ev.event_type === 'app_close' ||
+        ev.event_type === 'app_background'
+      ) {
+        b.closesBg += 1;
+      } else if (ev.event_type === 'camera_open') b.camOpens += 1;
+      else if (ev.event_type === 'camera_cancel') b.camCancels += 1;
+      else if (ev.event_type === 'photo_capture') b.photoCaptures += 1;
+      rawDaily.set(k, b);
+    });
+
+    const sumDaily = new Map<
+      string,
+      {
+        opens: number;
+        resumes: number;
+        closesBg: number;
+        camOpens: number;
+        camCancels: number;
+        photoCaptures: number;
+      }
+    >();
+    dailySumRows.forEach((ds) => {
+      const k = `${ds.employee_id}:${ds.summary_date}`;
+      sumDaily.set(k, {
+        opens: ds.app_opens ?? 0,
+        resumes: ds.app_resumes ?? 0,
+        closesBg: (ds.app_closes ?? 0) + (ds.app_backgrounds ?? 0),
+        camOpens: ds.camera_opens ?? 0,
+        camCancels: ds.camera_cancels ?? 0,
+        photoCaptures: ds.photo_captures ?? 0,
+      });
+    });
+
+    const allTelKeys = new Set([...rawDaily.keys(), ...sumDaily.keys()]);
+    let appOpensMonth = 0;
+    let appResumesMonth = 0;
+    let appClosesBgMonth = 0;
+    let camOpensMonth = 0;
+    let camCancelsMonth = 0;
+    let photoCapturesMonth = 0;
+
+    allTelKeys.forEach((k) => {
+      const r = rawDaily.get(k);
+      const s = sumDaily.get(k);
+      appOpensMonth += Math.max(r?.opens ?? 0, s?.opens ?? 0);
+      appResumesMonth += Math.max(r?.resumes ?? 0, s?.resumes ?? 0);
+      appClosesBgMonth += Math.max(r?.closesBg ?? 0, s?.closesBg ?? 0);
+      camOpensMonth += Math.max(r?.camOpens ?? 0, s?.camOpens ?? 0);
+      camCancelsMonth += Math.max(r?.camCancels ?? 0, s?.camCancels ?? 0);
+      photoCapturesMonth += Math.max(
+        r?.photoCaptures ?? 0,
+        s?.photoCaptures ?? 0
+      );
+    });
+
+    let openAlerts = 0;
+    let resolvedAlerts = 0;
+    alertRows.forEach((a) => {
+      const istDate = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(a.created_at));
+      if (istDate < start || istDate > end) return;
+      if (a.resolved) resolvedAlerts += 1;
+      else openAlerts += 1;
+    });
+
+    const pushIds = new Set(
+      pushRows
+        .map((p) => p.employee_id || p.user_id || '')
+        .filter(Boolean)
+    );
+
+    const round1 = (num: number) => Math.round(num * 10) / 10;
+    const onTimeRatePct =
+      totalCheckins > 0 ? round1((onTimeCheckins / totalCheckins) * 100) : 0;
+    const shiftCompletionRatePct =
+      totalCheckins > 0 ? round1((completedShifts / totalCheckins) * 100) : 0;
+    const geofenceCompliancePct =
+      insidePunches + outsideExceptionPunches > 0
+        ? round1(
+            (insidePunches / (insidePunches + outsideExceptionPunches)) * 100
+          )
+        : 0;
+    const exitCaptureRatePct =
+      appOpensMonth + appResumesMonth > 0
+        ? Math.min(
+            100,
+            round1(
+              (appClosesBgMonth / (appOpensMonth + appResumesMonth)) * 100
+            )
+          )
+        : 0;
+    const cameraCompletionRatePct =
+      camOpensMonth > 0
+        ? Math.min(
+            100,
+            round1(
+              (Math.max(photoCapturesMonth, camOpensMonth - camCancelsMonth) /
+                camOpensMonth) *
+                100
+            )
+          )
+        : 0;
+
+    const dailyPulse = Array.from(byDate.entries())
+      .sort(([dA], [dB]) => dA.localeCompare(dB))
+      .slice(-14)
+      .map(([date, stats]) => ({ date, ...stats }));
+
+    const districtSummary = Array.from(districtMap.values())
+      .sort(
+        (a, b) => b.total_punches - a.total_punches || b.campuses - a.campuses
+      )
+      .slice(0, 12)
+      .map((d) => ({
+        ...d,
+        compliance_pct:
+          d.total_punches > 0
+            ? round1((d.inside_punches / d.total_punches) * 100)
+            : null,
+      }));
+
+    return {
+      available: true,
+      privacy_mode: 'aggregated_zero_pii',
+      month: targetMonth,
+      generated_at_ist: formatTimestampIst(new Date()),
+      working_days_mode: workingDaysMode,
+      checkin_cutoff_ist: checkinCutoff,
+      full_day_checkout_after_ist: checkoutAfter,
+      telemetry_retention_days: retentionDays,
+      kpis: {
+        approved_staff: employeesRows.length,
+        active_schools: schoolsRows.length,
+        districts_covered: districtsSet.size,
+        working_days_elapsed: workingDaysElapsed,
+        total_checkins: totalCheckins,
+        completed_shifts: completedShifts,
+        full_day_shifts: fullDayShifts,
+        half_day_shifts: halfDayShifts,
+        pending_checkout_count: pendingCheckoutCount,
+        approved_doc_count: approvedDocCount,
+        on_time_checkins: onTimeCheckins,
+        on_time_rate_pct: onTimeRatePct,
+        shift_completion_rate_pct: shiftCompletionRatePct,
+        inside_geofence_punches: insidePunches,
+        outside_exception_punches: outsideExceptionPunches,
+        geofence_compliance_pct: geofenceCompliancePct,
+        offline_sealed_punches: offlineSealedPunches,
+        ai_liveness_verified: aiLivenessVerified,
+        median_gps_accuracy_m: medianGpsAccuracyM,
+        push_enabled_devices: pushIds.size,
+        telemetry_hot_events: allTelemetryMetaRows.length,
+        daily_summary_rows: dailySumRows.length,
+        monthly_summary_rows: monthlySumRows.length,
+        open_security_alerts: openAlerts,
+        resolved_security_alerts: resolvedAlerts,
+        app_opens_month: appOpensMonth,
+        app_resumes_month: appResumesMonth,
+        app_closes_bg_month: appClosesBgMonth,
+        exit_capture_rate_pct: exitCaptureRatePct,
+        camera_opens_month: camOpensMonth,
+        camera_cancels_month: camCancelsMonth,
+        camera_completion_rate_pct: cameraCompletionRatePct,
+      },
+      daily_pulse: dailyPulse,
+      district_summary: districtSummary,
+      hourly_cadence: Array.from(hourlyMap.values()),
+    };
+  };
+
   return {
     verifyAuthenticatedJwt,
     verifyAdminJwt,
@@ -2330,6 +2863,7 @@ export function createSupabaseAdminClient(
     sendTestEmails,
     sendWeeklyReports,
     fetchMonthlyAdminReport,
+    fetchPublicAnalyticsSummary,
     getFirebaseStatus: firebaseClient.getStatus,
     checkLiveFirebaseStatus: firebaseClient.checkLiveStatus,
     listArchivedTelemetry: firebaseClient.queryArchivedTelemetryFromFirestore,

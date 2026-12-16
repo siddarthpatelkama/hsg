@@ -886,6 +886,13 @@ test.describe('HSG Telangana E2E Flows', () => {
     await expect(page.getByTestId('public-kpi-geofence')).toHaveText('97.4%');
     await expect(page.getByText('Medchal-Malkajgiri')).toBeVisible();
 
+    await page.getByTestId('pipeline-gate-offline-vault').click();
+    await expect(page.getByTestId('pipeline-gate-detail')).toContainText(
+      '12 offline punches sealed & synced'
+    );
+    await page.getByTestId('copy-linkedin-post-btn').click();
+    await expect(page.getByTestId('linkedin-post-draft-panel')).toBeVisible();
+
     await page.getByTestId('toggle-screenshot-mode-btn').click();
     await expect(page.getByTestId('public-analytics-portal-btn')).toHaveCount(0);
     await page.getByTestId('exit-screenshot-mode-btn').click();

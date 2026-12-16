@@ -378,7 +378,7 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
     render(<PublicAnalyticsPage onNavigateHome={navHome} />);
 
     expect(
-      await screen.findByText(/Telangana Field Operations/i)
+      await screen.findByText(/Zero-Trust Field Verification Across Telangana/i)
     ).toBeTruthy();
     expect(rpcSpy).toHaveBeenCalled();
     expect(screen.getByTestId('public-kpi-campuses').textContent).toBe('11');
@@ -386,13 +386,29 @@ describe('Telemetry accuracy, Admin Analytics continuation & /analytics LinkedIn
       screen.getByTestId('public-kpi-shift-completion').textContent
     ).toBe('95%');
     expect(screen.getByTestId('public-kpi-geofence').textContent).toBe('97.4%');
+    expect(screen.getByTestId('public-kpi-signals').textContent).toBe('1073');
     expect(screen.getByText('Medchal-Malkajgiri')).toBeTruthy();
 
-    // Zero PII leaks on public showcase
+    // Interactive 5-layer verification pipeline switches threat/architecture details cleanly
+    expect(screen.getByTestId('interactive-verification-pipeline')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('pipeline-gate-offline-vault'));
+    expect(
+      screen.getByTestId('pipeline-gate-detail').textContent
+    ).toContain('12 offline punches sealed & synced');
+
+    // One-click Copy LinkedIn Post populates real live counts (zero PII)
+    fireEvent.click(screen.getByTestId('copy-linkedin-post-btn'));
+    const draftPanel = await screen.findByTestId('linkedin-post-draft-panel');
+    expect(draftPanel.textContent).toContain('11 campuses across 4 districts');
+    expect(draftPanel.textContent).toContain(
+      'https://hindusthanscoutsandguidestg.onvoroa.com/analytics'
+    );
+
+    // Zero PII leaks on public showcase or generated LinkedIn draft
     expect(document.body.textContent).not.toMatch(/staff\.analytics@example\.com/);
     expect(document.body.textContent).not.toMatch(/HSG\/TS\/701\/2026/);
 
-    // Clean View screenshot mode hides navigation controls cleanly
+    // Clean Frame screenshot mode hides navigation controls cleanly
     fireEvent.click(screen.getByTestId('toggle-screenshot-mode-btn'));
     expect(screen.queryByTestId('public-analytics-portal-btn')).toBeNull();
     fireEvent.click(screen.getByTestId('exit-screenshot-mode-btn'));

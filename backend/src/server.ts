@@ -259,6 +259,51 @@ export function createAppServer(options: AppServerOptions = {}): Server {
       return;
     }
 
+    if (method === 'GET' && urlPath === '/api/public/analytics') {
+      const monthParam = parsedUrl.searchParams.get('month')?.trim();
+      if (monthParam && !/^\d{4}-\d{2}$/.test(monthParam)) {
+        writeJson(
+          req,
+          res,
+          400,
+          { available: false, error: 'Invalid month parameter. Expected YYYY-MM.' },
+          allowedOrigins
+        );
+        return;
+      }
+      if (!adminClient.fetchPublicAnalyticsSummary) {
+        writeJson(
+          req,
+          res,
+          501,
+          { available: false, error: 'Public analytics service unavailable.' },
+          allowedOrigins
+        );
+        return;
+      }
+      try {
+        const summary = await adminClient.fetchPublicAnalyticsSummary(monthParam);
+        writeJson(req, res, 200, summary, allowedOrigins, {
+          'Cache-Control': 'public, max-age=30',
+        });
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            available: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Unable to aggregate public analytics.',
+          },
+          allowedOrigins
+        );
+      }
+      return;
+    }
+
     if (method === 'POST' && urlPath === '/api/verify-geofence') {
       if (requireAuthOnVerifyGeofence) {
         const authUser = await adminClient.verifyAuthenticatedJwt(
