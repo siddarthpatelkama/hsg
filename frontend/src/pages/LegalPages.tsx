@@ -124,17 +124,17 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                     school coordinates.
                   </li>
                   <li>
-                    <strong>Live Camera Selfies &amp; Shorter Retention:</strong>{' '}
+                    <strong>Live Camera Selfies &amp; Permanent Preservation:</strong>{' '}
                     Captured only on explicit user action for shift verification,
-                    viewed exclusively via short-lived (120-second) signed URLs,
-                    and automatically purged on the shorter State HQ Selfie
-                    Retention schedule (configurable at 30, 60, 90, 180, or 365
-                    days; default 90 days) separately from long-term attendance
-                    register dates/times.
+                    preserved permanently for State HQ audit compliance, and
+                    viewed exclusively via short-lived (120-second) signed URLs.
                   </li>
                   <li>
-                    <strong>Ephemeral Anti-Cheat Telemetry:</strong> App
-                    session diagnostics expire automatically after 15 or 30 days.
+                    <strong>Telemetry Summaries &amp; Firebase Transfer:</strong>{' '}
+                    Compact daily and monthly summaries stay in Supabase, while
+                    detailed session diagnostics older than 15 or 30 days are
+                    transferred to Firebase Firestore for long-term retrieval
+                    without loss.
                   </li>
                 </ul>
               </section>
@@ -220,8 +220,9 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   governed by State HQ policies strictly for employment and
                   volunteer duty verification. Administrative actions are logged
                   in an immutable governance audit trail, while verification
-                  selfie files expire automatically on a shorter retention window
-                  than official attendance register logs.
+                  selfie files are preserved securely under short-lived signed
+                  URLs and detailed telemetry traces older than the active window
+                  transfer safely to Firebase Firestore.
                 </p>
               </section>
 

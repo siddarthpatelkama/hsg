@@ -138,6 +138,11 @@ export interface FirebaseArchiveResult {
     telemetry_events: number;
     audit_logs: number;
   };
+  removed_from_supabase_hot?: number;
+  summaries_in_supabase?: {
+    daily_rows_upserted: number;
+    monthly_rows_upserted: number;
+  };
 }
 
 export interface Employee {
@@ -229,6 +234,7 @@ export interface TelemetryEvent {
   user_agent: string;
   platform: string;
   metadata: Record<string, unknown>;
+  source?: 'supabase' | 'firebase_archive';
 }
 
 export interface CheatAlert {
@@ -407,6 +413,8 @@ export interface EmployeeAttendanceStanding {
 
 export interface SelfieCleanupResult {
   ok: boolean;
+  disabled?: boolean;
+  message?: string;
   retention_days: number;
   cutoff_date: string;
   records_cleaned: number;
@@ -588,6 +596,8 @@ export interface TelemetryRollupResult {
   daily_rows_upserted: number;
   monthly_rows_upserted: number;
   deleted_telemetry_rows: number;
+  transferred_to_firebase_rows?: number;
+  transfer_skipped_reason?: string;
   remaining_telemetry_rows: number;
 }
 

@@ -29,7 +29,6 @@ import type {
   MonthlyEmployeeSummary,
   NightlyDigestResult,
   School,
-  SelfieCleanupResult,
   TelemetryEvent,
   TelemetryRollupResult,
   TestEmailResult,
@@ -295,14 +294,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       .getBackendFirebaseStatus()
       .catch(() => firebaseStatus);
     if (updatedFbStatus) setFirebaseStatus(updatedFbStatus);
+    if (!res.skipped) {
+      await loadAllAdminData();
+    }
     showToast({
       variant: res.skipped ? 'info' : 'success',
       title: res.skipped
-        ? 'Firebase Archival Notice'
-        : 'Firebase Cold Archival Completed',
+        ? 'Firebase Transfer Notice'
+        : 'Telemetry Transferred to Firebase',
       description: res.skipped
-        ? res.reason ?? 'Firebase environment variables are not configured yet.'
-        : `Archived ${res.archived.daily_summaries} daily, ${res.archived.monthly_summaries} monthly, ${res.archived.telemetry_events} trace, and ${res.archived.audit_logs} audit docs.`,
+        ? res.reason ?? 'Firebase Firestore is not configured or enabled yet.'
+        : `Transferred ${res.archived.telemetry_events} detailed trace(s) to Firebase Firestore (summaries preserved in Supabase).`,
     });
     return res;
   };
@@ -490,21 +492,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       retentionDays: retentionDays ?? appConfig.telemetry_retention_days ?? 30,
     });
     await loadAllAdminData();
-    return res;
-  };
-
-  const handleRunSelfieCleanup = async (
-    retentionDays?: number
-  ): Promise<SelfieCleanupResult> => {
-    const res = await dataClient.triggerSelfieCleanup(
-      retentionDays ?? appConfig.selfie_retention_days ?? 90
-    );
-    await loadAllAdminData();
-    showToast({
-      variant: 'success',
-      title: 'Selfie Retention Cleanup Completed',
-      description: `Removed ${res.objects_deleted} expired selfie file(s) from ${res.records_cleaned} record(s).`,
-    });
     return res;
   };
 
@@ -854,8 +841,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         appConfig={appConfig}
         adminEmails={adminEmails}
         onUpdateAppConfig={handleUpdateAppConfig}
-        onRunTelemetryRollup={handleRunTelemetryRollup}
-        onRunSelfieCleanup={handleRunSelfieCleanup}
         onSendNightlyDigest={handleSendNightlyDigest}
         onSendTestEmail={handleSendTestEmail}
         onRunWeeklyReports={handleRunWeeklyReports}

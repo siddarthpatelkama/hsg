@@ -754,5 +754,14 @@ describe('dataClient real Supabase configuration & white-box/black-box guards', 
     expect(sql014).toMatch(/bridged_holidays_count/i);
     expect(sql014).toMatch(/last_attended_date/i);
     expect(sql014).toMatch(/SECURITY DEFINER/i);
+
+    const sql019Path = resolve(
+      __dirname,
+      '../../../../backend/supabase/migrations/019_permanent_selfies_and_transfer_telemetry.sql'
+    );
+    const sql019 = readFileSync(sql019Path, 'utf8');
+    expect(sql019).toContain('CREATE OR REPLACE FUNCTION public.rollup_and_prune_telemetry');
+    expect(sql019).not.toMatch(/DELETE FROM public\.telemetry_events/i);
+    expect(sql019).toContain("'deleted_telemetry_rows', 0");
   });
 });

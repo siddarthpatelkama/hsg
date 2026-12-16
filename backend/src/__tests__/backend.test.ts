@@ -907,7 +907,7 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
     }
   });
 
-  it('cleanupExpiredSelfies & sendNightlyHqDigest execute via /api/jobs/selfie-cleanup and /api/jobs/nightly-digest', async () => {
+  it('keeps selfies permanent (disables selfie deletion) while sendNightlyHqDigest still executes cleanly', async () => {
     const sentEmails: Array<{ to: string; subject: string; text: string }> = [];
     const deletedStorageBodies: unknown[] = [];
     const patchedRecords: unknown[] = [];
@@ -1036,24 +1036,18 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
         expect(cleanupRes.status).toBe(200);
         const cleanupJson = (await cleanupRes.json()) as {
           ok: boolean;
+          disabled?: boolean;
           objects_deleted: number;
           records_cleaned: number;
         };
         expect(cleanupJson).toMatchObject({
           ok: true,
-          objects_deleted: 2,
-          records_cleaned: 1,
+          disabled: true,
+          objects_deleted: 0,
+          records_cleaned: 0,
         });
-        expect(deletedStorageBodies[0]).toEqual({
-          prefixes: [
-            'uid-1/2025-01-01/checkin.jpg',
-            'uid-1/2025-01-01/checkout.jpg',
-          ],
-        });
-        expect(patchedRecords[0]).toEqual({
-          checkin_photo_path: null,
-          checkout_photo_path: null,
-        });
+        expect(deletedStorageBodies).toHaveLength(0);
+        expect(patchedRecords).toHaveLength(0);
 
         const digestRes = await fetch(`${base}/api/jobs/nightly-digest`, {
           method: 'POST',
@@ -1092,6 +1086,7 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
       const firestoreWrites: Array<{ url: string; body: unknown }> = [];
       const fcmSends: Array<{ url: string; body: unknown }> = [];
       const auditInserts: Array<unknown> = [];
+      const deletedHotTelemetryUrls: string[] = [];
 
       const unconfiguredClient = createSupabaseAdminClient({
         supabaseUrl: 'https://demo.supabase.co',
@@ -1161,11 +1156,43 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
         },
         fetchImpl: (async (url: string | URL, init?: RequestInit) => {
           const target = String(url);
+          if (target.includes('/auth/v1/user')) {
+            return new Response(
+              JSON.stringify({ id: 'adm-1', email: 'hq@hsgtelangana.in' }),
+              { status: 200 }
+            );
+          }
+          if (target.includes('firestore.googleapis.com') && target.includes(':runQuery')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  document: {
+                    name: 'projects/hsg-tg-archive/databases/(default)/documents/hsg_telemetry_raw_archive/te-old-1',
+                    fields: {
+                      id: { stringValue: 'te-old-1' },
+                      employee_id: { stringValue: 'e1' },
+                      email: { stringValue: 'scout@hsgtelangana.in' },
+                      session_id: { stringValue: 'sess-1' },
+                      event_type: { stringValue: 'app_open' },
+                      event_date: { stringValue: '2026-11-10' },
+                      client_timestamp: { stringValue: '2026-11-10T04:00:00Z' },
+                      server_timestamp: { stringValue: '2026-11-10T04:00:01Z' },
+                      platform: { stringValue: 'android' },
+                      metadata: { mapValue: { fields: {} } },
+                    },
+                  },
+                },
+              ]),
+              { status: 200 }
+            );
+          }
           if (target.includes('firestore.googleapis.com')) {
-            firestoreWrites.push({
-              url: target,
-              body: JSON.parse(String(init?.body ?? '{}')),
-            });
+            if (init?.method === 'PATCH') {
+              firestoreWrites.push({
+                url: target,
+                body: JSON.parse(String(init?.body ?? '{}')),
+              });
+            }
             return new Response(JSON.stringify({ name: target }), { status: 200 });
           }
           if (target.includes('fcm.googleapis.com')) {
@@ -1178,6 +1205,21 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
           if (target.includes('/rest/v1/admin_audit_logs') && init?.method === 'POST') {
             auditInserts.push(JSON.parse(String(init.body ?? '{}')));
             return new Response('', { status: 201 });
+          }
+          if (target.includes('/rest/v1/rpc/rollup_and_prune_telemetry')) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                retention_days: 15,
+                cutoff_date: '2026-12-01',
+                target_month: '2026-12',
+                daily_rows_upserted: 2,
+                monthly_rows_upserted: 1,
+                deleted_telemetry_rows: 0,
+                remaining_telemetry_rows: 1,
+              }),
+              { status: 200 }
+            );
           }
           if (target.includes('/rest/v1/daily_telemetry_summaries')) {
             return new Response(
@@ -1196,6 +1238,10 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
             );
           }
           if (target.includes('/rest/v1/telemetry_events')) {
+            if (init?.method === 'DELETE') {
+              deletedHotTelemetryUrls.push(target);
+              return new Response('', { status: 204 });
+            }
             return new Response(
               JSON.stringify([{ id: 'te-old-1', event_type: 'app_open' }]),
               { status: 200 }
@@ -1297,11 +1343,38 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
           };
         };
         expect(archJson.ok).toBe(true);
-        expect(archJson.archived.daily_summaries).toBe(1);
-        expect(archJson.archived.monthly_summaries).toBe(1);
+        // Summaries live in Supabase only; ONLY detailed telemetry traces move to Firebase
+        expect(archJson.archived.daily_summaries).toBe(0);
+        expect(archJson.archived.monthly_summaries).toBe(0);
         expect(archJson.archived.telemetry_events).toBe(1);
-        expect(firestoreWrites).toHaveLength(3);
+        expect(firestoreWrites).toHaveLength(1);
+        expect(firestoreWrites[0].url).toContain('/hsg_telemetry_raw_archive/te-old-1');
+        expect(deletedHotTelemetryUrls).toHaveLength(1);
+        expect(deletedHotTelemetryUrls[0]).toContain('id=in.(te-old-1)');
         expect(auditInserts).toHaveLength(1);
+
+        // Retrieve archived trace back from Firebase through Admin API
+        const retrieveRes = await fetch(
+          `${base}/api/admin/archived-telemetry?month=2026-11&employeeId=e1`,
+          {
+            headers: { Authorization: 'Bearer adm-jwt' },
+          }
+        );
+        expect(retrieveRes.status).toBe(200);
+        const retrieveJson = (await retrieveRes.json()) as {
+          ok: boolean;
+          count: number;
+          source: string;
+          events: Array<{ id: string; source: string; event_type: string }>;
+        };
+        expect(retrieveJson.ok).toBe(true);
+        expect(retrieveJson.source).toBe('firebase_firestore');
+        expect(retrieveJson.count).toBe(1);
+        expect(retrieveJson.events[0]).toMatchObject({
+          id: 'te-old-1',
+          source: 'firebase_archive',
+          event_type: 'app_open',
+        });
 
         const pushRes = await fetch(`${base}/api/jobs/send-push-reminder`, {
           method: 'POST',
@@ -1333,6 +1406,70 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('detects Cloud Firestore API disabled (403 SERVICE_DISABLED) cleanly and preserves Supabase telemetry without deleting', async () => {
+    let deletedTelemetryCount = 0;
+    const disabledClient = createSupabaseAdminClient({
+      supabaseUrl: 'https://demo.supabase.co',
+      supabaseServiceRoleKey: 'service-role',
+      firebaseConfig: {
+        projectId: 'hsgtg-a5c04',
+        clientEmail: 'firebase-admin@hsgtg-a5c04.iam.gserviceaccount.com',
+        privateKey: 'mock-unused-because-override',
+        archiveEnabled: true,
+        accessTokenOverride: 'mock-google-oauth-token',
+      },
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('firestore.googleapis.com')) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 403,
+                status: 'PERMISSION_DENIED',
+                message:
+                  'Cloud Firestore API has not been used in project hsgtg-a5c04 before or it is disabled.',
+              },
+            }),
+            { status: 403 }
+          );
+        }
+        if (target.includes('/rest/v1/rpc/rollup_and_prune_telemetry')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              retention_days: 30,
+              cutoff_date: '2026-11-16',
+              target_month: '2026-12',
+              daily_rows_upserted: 3,
+              monthly_rows_upserted: 1,
+              deleted_telemetry_rows: 0,
+              remaining_telemetry_rows: 25,
+            }),
+            { status: 200 }
+          );
+        }
+        if (target.includes('/rest/v1/telemetry_events') && init?.method === 'DELETE') {
+          deletedTelemetryCount += 1;
+          return new Response('', { status: 204 });
+        }
+        return new Response('[]', { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const live = await disabledClient.checkLiveFirebaseStatus!();
+    expect(live.configured).toBe(true);
+    expect(live.fcmReady).toBe(true);
+    expect(live.firestoreReady).toBe(false);
+    expect(live.reason).toContain('firestore.googleapis.com/overview?project=hsgtg-a5c04');
+
+    const rollupRes = await disabledClient.runTelemetryRollup({ retentionDays: 30 });
+    expect(rollupRes.success).toBe(true);
+    expect(rollupRes.deleted_telemetry_rows).toBe(0);
+    expect(rollupRes.transferred_to_firebase_rows).toBe(0);
+    expect(rollupRes.remaining_telemetry_rows).toBe(25);
+    expect(deletedTelemetryCount).toBe(0);
   });
 });
 

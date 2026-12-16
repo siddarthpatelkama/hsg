@@ -1,6 +1,7 @@
 import { getServerTimePayload } from './geofenceValidator.js';
 import {
   createFirebaseClient,
+  type ArchivedTelemetryDoc,
   type FcmSendResult,
   type FirebaseServiceConfig,
   type FirebaseStatusResult,
@@ -56,6 +57,8 @@ export interface TelemetryRollupSummary {
   daily_rows_upserted: number;
   monthly_rows_upserted: number;
   deleted_telemetry_rows: number;
+  transferred_to_firebase_rows?: number;
+  transfer_skipped_reason?: string;
   remaining_telemetry_rows: number;
 }
 
@@ -85,6 +88,8 @@ export interface MonthlyAdminReportPayload {
 
 export interface SelfieCleanupResult {
   ok: boolean;
+  disabled?: boolean;
+  message?: string;
   retention_days: number;
   cutoff_date: string;
   records_cleaned: number;
@@ -115,6 +120,11 @@ export interface FirebaseArchiveRunResult {
     monthly_summaries: number;
     telemetry_events: number;
     audit_logs: number;
+  };
+  removed_from_supabase_hot?: number;
+  summaries_in_supabase?: {
+    daily_rows_upserted: number;
+    monthly_rows_upserted: number;
   };
 }
 
@@ -202,6 +212,14 @@ export interface SupabaseAdminClient {
   }) => Promise<WeeklyReportsRunResult>;
   fetchMonthlyAdminReport: (month: string) => Promise<MonthlyAdminReportPayload>;
   getFirebaseStatus?: () => FirebaseStatusResult;
+  checkLiveFirebaseStatus?: () => Promise<FirebaseStatusResult>;
+  listArchivedTelemetry?: (filters?: {
+    employeeId?: string;
+    email?: string;
+    monthPrefix?: string;
+    eventDate?: string;
+    limit?: number;
+  }) => Promise<ArchivedTelemetryDoc[]>;
   archiveToFirebase?: (input?: {
     retentionDays?: number;
     includeAuditLogs?: boolean;
@@ -616,7 +634,53 @@ export function createSupabaseAdminClient(
       );
     }
 
-    return (await resp.json()) as TelemetryRollupSummary;
+    const summary = (await resp.json()) as TelemetryRollupSummary;
+
+    // Transfer older detailed traces (> retention_days) safely to Firebase Firestore
+    // before removing them from Supabase hot storage. Summaries stay permanently in Supabase.
+    const fbLive = await firebaseClient.checkLiveStatus();
+    if (!fbLive.firestoreReady) {
+      return {
+        ...summary,
+        transferred_to_firebase_rows: 0,
+        transfer_skipped_reason:
+          fbLive.reason ?? 'Firebase Firestore is not ready yet.',
+      };
+    }
+
+    try {
+      const archiveRes = await archiveToFirebase({
+        retentionDays: summary.retention_days,
+        dryRun: false,
+      });
+      if (archiveRes.skipped) {
+        return {
+          ...summary,
+          transferred_to_firebase_rows: 0,
+          transfer_skipped_reason: archiveRes.reason,
+        };
+      }
+      const moved = archiveRes.removed_from_supabase_hot ?? 0;
+      return {
+        ...summary,
+        transferred_to_firebase_rows: archiveRes.archived.telemetry_events,
+        deleted_telemetry_rows: moved,
+        remaining_telemetry_rows: Math.max(
+          0,
+          summary.remaining_telemetry_rows - moved
+        ),
+      };
+    } catch (transferErr) {
+      // Never lose Supabase telemetry if Firebase transfer fails; return summaries intact.
+      return {
+        ...summary,
+        transferred_to_firebase_rows: 0,
+        transfer_skipped_reason:
+          transferErr instanceof Error
+            ? transferErr.message
+            : 'Firebase transfer failed; hot telemetry preserved in Supabase.',
+      };
+    }
   };
 
   const fetchMonthlyAdminReport = async (
@@ -763,97 +827,18 @@ export function createSupabaseAdminClient(
   const smtpSender = config.smtpSender ?? defaultSmtpSender;
 
   const cleanupExpiredSelfies = async (
-    retentionDaysOverride?: number
+    _retentionDaysOverride?: number
   ): Promise<SelfieCleanupResult> => {
-    const { url, key } = getCreds();
-    if (!url || !key) {
-      throw new Error(
-        'Backend is missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY configuration.'
-      );
-    }
-
-    const cfgRows = await restGet<Array<{ selfie_retention_days?: number }>>(
-      'app_config?select=selfie_retention_days&order=updated_at.desc&limit=1'
-    ).catch(() => []);
-    const configuredDays = Number(cfgRows[0]?.selfie_retention_days ?? 180);
-    const retentionDays = Math.max(
-      30,
-      Math.min(
-        3650,
-        Math.round(retentionDaysOverride ?? (Number.isFinite(configuredDays) ? configuredDays : 180))
-      )
-    );
-
     const todayIst = getServerTimePayload().istDate;
-    const cutoffDt = new Date(`${todayIst}T00:00:00.000Z`);
-    cutoffDt.setUTCDate(cutoffDt.getUTCDate() - retentionDays);
-    const cutoffDate = cutoffDt.toISOString().slice(0, 10);
-
-    const expiredRows = await restGet<
-      Array<{
-        id: string;
-        checkin_photo_path: string | null;
-        checkout_photo_path: string | null;
-      }>
-    >(
-      `attendance_records?select=id,checkin_photo_path,checkout_photo_path&attendance_date=lt.${cutoffDate}&or=(checkin_photo_path.not.is.null,checkout_photo_path.not.is.null)&limit=500`
-    );
-
-    const paths = expiredRows
-      .flatMap((r) => [r.checkin_photo_path, r.checkout_photo_path])
-      .filter((p): p is string => Boolean(p && p.trim()));
-
-    if (paths.length > 0) {
-      const storageResp = await fetchImpl(
-        `${url}/storage/v1/object/attendance-selfies`,
-        {
-          method: 'DELETE',
-          headers: {
-            apikey: key,
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ prefixes: paths }),
-        }
-      );
-      if (!storageResp.ok) {
-        const txt = await storageResp.text().catch(() => '');
-        throw new Error(
-          txt || `Failed to delete expired selfies (${storageResp.status}).`
-        );
-      }
-
-      const ids = expiredRows.map((r) => r.id);
-      const patchResp = await fetchImpl(
-        `${url}/rest/v1/attendance_records?id=in.(${ids.map((id) => encodeURIComponent(id)).join(',')})`,
-        {
-          method: 'PATCH',
-          headers: {
-            apikey: key,
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
-            Prefer: 'return=minimal',
-          },
-          body: JSON.stringify({
-            checkin_photo_path: null,
-            checkout_photo_path: null,
-          }),
-        }
-      );
-      if (!patchResp.ok) {
-        const txt = await patchResp.text().catch(() => '');
-        throw new Error(
-          txt || `Failed to clear photo paths (${patchResp.status}).`
-        );
-      }
-    }
-
     return {
       ok: true,
-      retention_days: retentionDays,
-      cutoff_date: cutoffDate,
-      records_cleaned: expiredRows.length,
-      objects_deleted: paths.length,
+      disabled: true,
+      retention_days: 0,
+      cutoff_date: todayIst,
+      records_cleaned: 0,
+      objects_deleted: 0,
+      message:
+        'Permanent verification selfie preservation is enabled; selfies never expire or auto-delete.',
     };
   };
 
@@ -1031,28 +1016,55 @@ export function createSupabaseAdminClient(
 
     const status = firebaseClient.getStatus();
     const todayIst = getServerTimePayload().istDate;
-    const days = Math.max(7, Math.min(365, Math.round(input?.retentionDays ?? 30)));
+
+    const cfgRows = await restGet<Array<{ telemetry_retention_days?: number }>>(
+      'app_config?select=telemetry_retention_days&order=updated_at.desc&limit=1'
+    ).catch(() => []);
+    const configuredDays = Number(cfgRows[0]?.telemetry_retention_days ?? 30);
+    const days = Math.max(
+      7,
+      Math.min(
+        365,
+        Math.round(
+          input?.retentionDays ?? (Number.isFinite(configuredDays) ? configuredDays : 30)
+        )
+      )
+    );
     const cutoffDt = new Date(`${todayIst}T00:00:00.000Z`);
     cutoffDt.setUTCDate(cutoffDt.getUTCDate() - days);
     const cutoffDate = cutoffDt.toISOString().slice(0, 10);
     const dryRun = Boolean(input?.dryRun);
 
-    const [dailyRows, monthlyRows, telemetryRows, auditRows] = await Promise.all([
-      restGet<Array<Record<string, unknown>>>(
-        `daily_telemetry_summaries?select=*&summary_date=lte.${todayIst}&order=summary_date.desc&limit=500`
-      ).catch(() => []),
-      restGet<Array<Record<string, unknown>>>(
-        `monthly_employee_summaries?select=*&order=summary_month.desc&limit=300`
-      ).catch(() => []),
-      restGet<Array<Record<string, unknown>>>(
-        `telemetry_events?select=*&event_date=lt.${cutoffDate}&order=server_timestamp.desc&limit=500`
-      ).catch(() => []),
-      input?.includeAuditLogs !== false
-        ? restGet<Array<Record<string, unknown>>>(
-            `admin_audit_logs?select=*&order=created_at.desc&limit=300`
-          ).catch(() => [])
-        : Promise.resolve([]),
-    ]);
+    // 1. Always keep/refresh compact daily & monthly summaries inside Supabase itself.
+    let summaryCounts = { daily_rows_upserted: 0, monthly_rows_upserted: 0 };
+    if (!dryRun) {
+      const rollupResp = await fetchImpl(
+        `${url}/rest/v1/rpc/rollup_and_prune_telemetry`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: key,
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            p_retention_days: days,
+            p_target_month: todayIst.slice(0, 7),
+          }),
+        }
+      ).catch(() => null);
+      if (rollupResp && rollupResp.ok) {
+        const rollupData = (await rollupResp.json().catch(() => null)) as
+          | Partial<TelemetryRollupSummary>
+          | null;
+        if (rollupData) {
+          summaryCounts = {
+            daily_rows_upserted: Number(rollupData.daily_rows_upserted ?? 0),
+            monthly_rows_upserted: Number(rollupData.monthly_rows_upserted ?? 0),
+          };
+        }
+      }
+    }
 
     if (!status.firestoreReady) {
       return {
@@ -1067,62 +1079,84 @@ export function createSupabaseAdminClient(
           telemetry_events: 0,
           audit_logs: 0,
         },
+        removed_from_supabase_hot: 0,
+        summaries_in_supabase: summaryCounts,
       };
     }
 
     if (dryRun) {
+      const previewRows = await restGet<Array<Record<string, unknown>>>(
+        `telemetry_events?select=id&event_date=lt.${cutoffDate}&order=server_timestamp.asc&limit=2000`
+      ).catch(() => []);
       return {
         ok: true,
         dry_run: true,
         cutoff_date: cutoffDate,
         archived: {
-          daily_summaries: dailyRows.length,
-          monthly_summaries: monthlyRows.length,
-          telemetry_events: telemetryRows.length,
-          audit_logs: auditRows.length,
+          daily_summaries: 0,
+          monthly_summaries: 0,
+          telemetry_events: previewRows.length,
+          audit_logs: 0,
         },
+        removed_from_supabase_hot: 0,
+        summaries_in_supabase: summaryCounts,
       };
     }
 
-    const dailyRes = await firebaseClient.archiveDocumentsToFirestore({
-      collection: 'hsg_telemetry_daily_archive',
-      documents: dailyRows.map((row, idx) => ({
-        docId: `${String(row.employee_id ?? 'emp')}_${String(row.summary_date ?? idx)}`,
-        payload: row,
-      })),
-    });
+    // 2. Transfer ONLY detailed telemetry traces older than retention window to Firebase Firestore.
+    // Summaries remain in Supabase; verified archived traces are cleaned from hot Supabase table AFTER Firestore write confirms.
+    let transferredTotal = 0;
+    let removedHotTotal = 0;
+    const seenIds = new Set<string>();
 
-    const monthlyRes = await firebaseClient.archiveDocumentsToFirestore({
-      collection: 'hsg_monthly_summaries_archive',
-      documents: monthlyRows.map((row, idx) => ({
-        docId: `${String(row.employee_id ?? 'emp')}_${String(row.summary_month ?? idx)}`,
-        payload: row,
-      })),
-    });
+    for (let batchIdx = 0; batchIdx < 4; batchIdx += 1) {
+      const batchRows = await restGet<Array<Record<string, unknown>>>(
+        `telemetry_events?select=*&event_date=lt.${cutoffDate}&order=server_timestamp.asc&limit=500`
+      ).catch(() => []);
 
-    const rawRes = await firebaseClient.archiveDocumentsToFirestore({
-      collection: 'hsg_telemetry_raw_archive',
-      documents: telemetryRows.map((row, idx) => ({
-        docId: String(row.id ?? `${cutoffDate}_${idx}`),
-        payload: row,
-      })),
-    });
+      const freshRows = batchRows.filter((row) => {
+        const id = String(row.id ?? '').trim();
+        if (!id || seenIds.has(id)) return false;
+        seenIds.add(id);
+        return true;
+      });
+      if (freshRows.length === 0) break;
 
-    const auditRes = await firebaseClient.archiveDocumentsToFirestore({
-      collection: 'hsg_admin_audit_archive',
-      documents: auditRows.map((row, idx) => ({
-        docId: String(row.id ?? `aud_${idx}`),
-        payload: row,
-      })),
-    });
+      const rawRes = await firebaseClient.archiveDocumentsToFirestore({
+        collection: 'hsg_telemetry_raw_archive',
+        documents: freshRows.map((row, idx) => ({
+          docId: String(row.id ?? `${cutoffDate}_${batchIdx}_${idx}`),
+          payload: row,
+        })),
+      });
+      transferredTotal += rawRes.writtenCount;
 
-    const totalWritten =
-      dailyRes.writtenCount +
-      monthlyRes.writtenCount +
-      rawRes.writtenCount +
-      auditRes.writtenCount;
+      if (rawRes.ok && rawRes.writtenCount === freshRows.length) {
+        const verifiedIds = freshRows
+          .map((r) => String(r.id ?? '').trim())
+          .filter(Boolean);
+        if (verifiedIds.length > 0) {
+          const delResp = await fetchImpl(
+            `${url}/rest/v1/telemetry_events?id=in.(${verifiedIds.map((id) => encodeURIComponent(id)).join(',')})`,
+            {
+              method: 'DELETE',
+              headers: {
+                apikey: key,
+                Authorization: `Bearer ${key}`,
+                Prefer: 'return=minimal',
+              },
+            }
+          ).catch(() => null);
+          if (delResp && delResp.ok) {
+            removedHotTotal += verifiedIds.length;
+          }
+        }
+      }
 
-    if (totalWritten > 0) {
+      if (batchRows.length < 500) break;
+    }
+
+    if (transferredTotal > 0) {
       await fetchImpl(`${url}/rest/v1/admin_audit_logs`, {
         method: 'POST',
         headers: {
@@ -1135,13 +1169,12 @@ export function createSupabaseAdminClient(
           actor_email: 'backend_firebase_archiver',
           action_type: 'firebase_archive_run',
           target_table: 'firestore_cold_archive',
-          target_label: `Snapshot up to ${todayIst} (raw cutoff < ${cutoffDate})`,
-          summary: `Archived ${totalWritten} records to Firestore without altering Supabase operational attendance.`,
+          target_label: `Detailed trace transfer (< ${cutoffDate})`,
+          summary: `Transferred ${transferredTotal} detailed telemetry trace(s) to Firebase Firestore (summaries preserved in Supabase).`,
           metadata: {
-            daily_summaries: dailyRes.writtenCount,
-            monthly_summaries: monthlyRes.writtenCount,
-            telemetry_events: rawRes.writtenCount,
-            audit_logs: auditRes.writtenCount,
+            telemetry_events_transferred: transferredTotal,
+            removed_from_supabase_hot: removedHotTotal,
+            summaries_in_supabase: summaryCounts,
           },
         }),
       }).catch(() => undefined);
@@ -1152,11 +1185,13 @@ export function createSupabaseAdminClient(
       dry_run: false,
       cutoff_date: cutoffDate,
       archived: {
-        daily_summaries: dailyRes.writtenCount,
-        monthly_summaries: monthlyRes.writtenCount,
-        telemetry_events: rawRes.writtenCount,
-        audit_logs: auditRes.writtenCount,
+        daily_summaries: 0,
+        monthly_summaries: 0,
+        telemetry_events: transferredTotal,
+        audit_logs: 0,
       },
+      removed_from_supabase_hot: removedHotTotal,
+      summaries_in_supabase: summaryCounts,
     };
   };
 
@@ -1920,6 +1955,8 @@ export function createSupabaseAdminClient(
     sendWeeklyReports,
     fetchMonthlyAdminReport,
     getFirebaseStatus: firebaseClient.getStatus,
+    checkLiveFirebaseStatus: firebaseClient.checkLiveStatus,
+    listArchivedTelemetry: firebaseClient.queryArchivedTelemetryFromFirestore,
     archiveToFirebase,
     dispatchPushReminder,
   };

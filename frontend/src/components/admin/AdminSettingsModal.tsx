@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Clock,
   Database,
-  ImageMinus,
   Loader2,
   Mail,
   MailPlus,
@@ -20,8 +19,6 @@ import type {
   FirebaseStatus,
   NightlyDigestResult,
   OnboardingMode,
-  SelfieCleanupResult,
-  TelemetryRollupResult,
   TestEmailResult,
   WeeklyReportsRunResult,
   WorkingDaysMode,
@@ -57,8 +54,6 @@ export interface AdminSettingsModalProps {
       >
     >
   ) => Promise<void>;
-  onRunTelemetryRollup?: (retentionDays?: 15 | 30) => Promise<TelemetryRollupResult | void>;
-  onRunSelfieCleanup?: (retentionDays?: number) => Promise<SelfieCleanupResult | void>;
   onSendNightlyDigest?: () => Promise<NightlyDigestResult | void>;
   onSendTestEmail?: (recipients?: string[]) => Promise<TestEmailResult | void>;
   onRunWeeklyReports?: () => Promise<WeeklyReportsRunResult | void>;
@@ -77,8 +72,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   appConfig,
   adminEmails,
   onUpdateAppConfig,
-  onRunTelemetryRollup,
-  onRunSelfieCleanup,
   onSendNightlyDigest,
   onSendTestEmail,
   onRunWeeklyReports,
@@ -118,20 +111,9 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     appConfig.enforce_assigned_school ?? false
   );
 
-  // Section 3: Telemetry & Storage Retention
+  // Section 3: Telemetry & Storage Archival
   const [telemetryRetentionDays, setTelemetryRetentionDays] = useState<15 | 30>(
     appConfig.telemetry_retention_days === 15 ? 15 : 30
-  );
-  const [selfieRetentionDays, setSelfieRetentionDays] = useState<
-    30 | 60 | 90 | 180 | 365
-  >(
-    appConfig.selfie_retention_days === 30 ||
-      appConfig.selfie_retention_days === 60 ||
-      appConfig.selfie_retention_days === 90 ||
-      appConfig.selfie_retention_days === 180 ||
-      appConfig.selfie_retention_days === 365
-      ? appConfig.selfie_retention_days
-      : 90
   );
   const [nightlyDigestEnabled, setNightlyDigestEnabled] = useState<boolean>(
     appConfig.nightly_digest_enabled ?? false
@@ -143,8 +125,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [testRecipientsInput, setTestRecipientsInput] = useState(
     'snehith.hindhustanscouts@gmail.com, www.hindustanscoutsandguidestg@gmail.com, siddarthpatelkama9@gmail.com'
   );
-  const [pruningNow, setPruningNow] = useState(false);
-  const [cleaningSelfies, setCleaningSelfies] = useState(false);
   const [sendingDigest, setSendingDigest] = useState(false);
   const [sendingTestMail, setSendingTestMail] = useState(false);
   const [runningWeeklyReports, setRunningWeeklyReports] = useState(false);
@@ -173,15 +153,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     setEnforceAssignedSchool(appConfig.enforce_assigned_school ?? false);
     setTelemetryRetentionDays(
       appConfig.telemetry_retention_days === 15 ? 15 : 30
-    );
-    setSelfieRetentionDays(
-      appConfig.selfie_retention_days === 30 ||
-        appConfig.selfie_retention_days === 60 ||
-        appConfig.selfie_retention_days === 90 ||
-        appConfig.selfie_retention_days === 180 ||
-        appConfig.selfie_retention_days === 365
-        ? appConfig.selfie_retention_days
-        : 90
     );
     setNightlyDigestEnabled(appConfig.nightly_digest_enabled ?? false);
     setWeeklyAdminEmailEnabled(appConfig.weekly_admin_email_enabled ?? true);
@@ -292,68 +263,21 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     try {
       await onUpdateAppConfig({
         telemetry_retention_days: telemetryRetentionDays,
-        selfie_retention_days: selfieRetentionDays,
         nightly_digest_enabled: nightlyDigestEnabled,
         weekly_admin_email_enabled: weeklyAdminEmailEnabled,
         weekly_staff_ai_email_enabled: weeklyStaffAiEmailEnabled,
       });
       setSuccessMsg(
-        `Retention & alert policy saved: ${telemetryRetentionDays}d telemetry, ${selfieRetentionDays}d selfie retention, nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}, weekly HQ/AI mails ${weeklyAdminEmailEnabled || weeklyStaffAiEmailEnabled ? 'enabled' : 'disabled'}.`
+        `Storage & email policy saved: ${telemetryRetentionDays}d hot telemetry window (summaries stay in Supabase, older traces move to Firebase), selfies preserved permanently, nightly HQ digest ${nightlyDigestEnabled ? 'enabled' : 'disabled'}, weekly HQ/AI mails ${weeklyAdminEmailEnabled || weeklyStaffAiEmailEnabled ? 'enabled' : 'disabled'}.`
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Failed to save telemetry retention policy.'
+          : 'Failed to save telemetry & email policy.'
       );
     } finally {
       setSavingConfig(false);
-    }
-  };
-
-  const handleRunPruneNow = async () => {
-    if (!onRunTelemetryRollup || pruningNow) return;
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setPruningNow(true);
-    try {
-      const res = await onRunTelemetryRollup(telemetryRetentionDays);
-      if (res && typeof res === 'object' && 'deleted_telemetry_rows' in res) {
-        setSuccessMsg(
-          `Summarized ${res.daily_rows_upserted} daily / ${res.monthly_rows_upserted} monthly rows and deleted ${res.deleted_telemetry_rows} expired trace(s) older than ${res.retention_days} days.`
-        );
-      } else {
-        setSuccessMsg('Telemetry summaries updated and expired traces pruned.');
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Telemetry summarization failed.'
-      );
-    } finally {
-      setPruningNow(false);
-    }
-  };
-
-  const handleRunSelfieCleanupNow = async () => {
-    if (!onRunSelfieCleanup || cleaningSelfies) return;
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setCleaningSelfies(true);
-    try {
-      const res = await onRunSelfieCleanup(selfieRetentionDays);
-      if (res && typeof res === 'object' && 'objects_deleted' in res) {
-        setSuccessMsg(
-          `Selfie cleanup complete: deleted ${res.objects_deleted} expired file(s) from ${res.records_cleaned} record(s) older than ${res.retention_days} days.`
-        );
-      } else {
-        setSuccessMsg('Expired selfie storage cleanup completed.');
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Selfie cleanup job failed.'
-      );
-    } finally {
-      setCleaningSelfies(false);
     }
   };
 
@@ -466,17 +390,17 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
         if (res.skipped) {
           setSuccessMsg(
             res.reason ??
-              'Firebase Firestore & FCM spillover is not configured yet (set backend FIREBASE_* env vars).'
+              'Firebase Firestore is not configured or enabled yet (check backend FIREBASE_* env vars and enable Cloud Firestore API).'
           );
         } else {
           setSuccessMsg(
-            `Archived to Firebase Firestore: ${res.archived.daily_summaries} daily, ${res.archived.monthly_summaries} monthly, ${res.archived.telemetry_events} raw trace, ${res.archived.audit_logs} audit docs.`
+            `Transferred ${res.archived.telemetry_events} detailed trace(s) to Firebase Firestore; daily & monthly summaries remain safely stored in Supabase.`
           );
         }
       }
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Firebase archive job failed.'
+        err instanceof Error ? err.message : 'Firebase trace transfer failed.'
       );
     } finally {
       setArchivingFirebase(false);
@@ -1015,10 +939,10 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                         htmlFor="setting-telemetry-retention"
                         className="block text-sm font-semibold text-[#0F172A]"
                       >
-                        Raw Telemetry Retention Window
+                        Hot Telemetry Window Before Firebase Transfer
                       </label>
                       <p className="text-xs text-slate-500">
-                        Keep every pin-to-pin telemetry trace for 15 or 30 days. Daily and monthly summaries are compacted before older traces are deleted; cheat alerts and attendance records are never deleted.
+                        Keep detailed pin-to-pin traces in Supabase hot storage for 15 or 30 days. Daily &amp; monthly summaries stay permanently in Supabase, while older traces move safely to Firebase Firestore and remain viewable in Profile Metrics (nothing is ever lost).
                       </p>
                     </div>
                     <select
@@ -1031,49 +955,24 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       }
                       className="w-full shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none sm:w-48"
                     >
-                      <option value={30}>30 Days (Full Month)</option>
-                      <option value={15}>15 Days (Compact Storage)</option>
+                      <option value={30}>30 Days (Move Older to Firebase)</option>
+                      <option value={15}>15 Days (Move Older to Firebase)</option>
                     </select>
                   </div>
 
-                  {/* Row 2: Selfie Photo Retention Window */}
-                  <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                  {/* Row 2: Permanent Verification Selfie Preservation */}
+                  <div className="flex flex-col gap-2 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                     <div className="space-y-0.5 pr-4">
-                      <label
-                        htmlFor="setting-selfie-retention"
-                        className="block text-sm font-semibold text-[#0F172A]"
-                      >
-                        Selfie Photo Retention Window (DPDP Separation)
-                      </label>
+                      <span className="block text-sm font-semibold text-[#0F172A]">
+                        Verification Selfie Preservation
+                      </span>
                       <p className="text-xs text-slate-500">
-                        Biometric-adjacent selfies auto-expire separately after 30–365 days (shorter than attendance register dates/times) and are accessed strictly via 120s signed URLs.
+                        Check-in and check-out selfies never expire or auto-delete. Files stay preserved securely in private storage and open via short-lived 120s signed URLs.
                       </p>
                     </div>
-                    <select
-                      id="setting-selfie-retention"
-                      value={selfieRetentionDays}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        setSelfieRetentionDays(
-                          v === 30
-                            ? 30
-                            : v === 60
-                              ? 60
-                              : v === 180
-                                ? 180
-                                : v === 365
-                                  ? 365
-                                  : 90
-                        );
-                      }}
-                      className="w-full shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0B2545] focus:border-[#0B2545] focus:bg-white focus:outline-none sm:w-48"
-                    >
-                      <option value={30}>30 Days (Minimum Biometric)</option>
-                      <option value={60}>60 Days (2 Months)</option>
-                      <option value={90}>90 Days (Quarter · Default)</option>
-                      <option value={180}>180 Days (6 Months)</option>
-                      <option value={365}>365 Days (1 Year)</option>
-                    </select>
+                    <StatusBadge variant="success">
+                      Permanent · Never Expires
+                    </StatusBadge>
                   </div>
 
                   {/* Row 3: Nightly HQ Email Digest Toggle */}
@@ -1217,29 +1116,35 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     </div>
                   )}
 
-                  {/* Row 4: Firebase Cold Archival & FCM Status */}
+                  {/* Row 4: Firebase Detailed Trace Transfer & FCM Status */}
                   <div className="flex flex-col gap-2 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                     <div className="space-y-0.5 pr-4">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="block text-sm font-semibold text-[#0F172A]">
-                          Firebase Cold Archival &amp; Push Reminders
+                          Firebase Detailed Telemetry Transfer &amp; Push Reminders
                         </span>
                         <StatusBadge
                           variant={
                             firebaseStatus?.firestoreReady
                               ? 'success'
-                              : 'neutral'
+                              : firebaseStatus?.configured
+                                ? 'warning'
+                                : 'neutral'
                           }
                         >
                           {firebaseStatus?.firestoreReady
-                            ? 'Configured'
-                            : 'Not Configured'}
+                            ? 'Firestore Ready'
+                            : firebaseStatus?.configured
+                              ? 'API / DB Setup Needed'
+                              : 'Not Configured'}
                         </StatusBadge>
                       </div>
                       <p className="text-xs text-slate-500">
                         {firebaseStatus?.firestoreReady
-                          ? `Firestore spillover active (${firebaseStatus.projectId ?? 'Firebase'}) & FCM ${firebaseStatus.fcmReady ? 'ready' : 'inactive'}. Supabase rows are preserved.`
-                          : 'Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL & FIREBASE_PRIVATE_KEY on backend to enable cold archival and push reminders.'}
+                          ? `Older detailed traces move safely to Firestore (${firebaseStatus.projectId ?? 'Firebase'}) and remain viewable in Profile Metrics; summaries & attendance stay in Supabase. FCM ${firebaseStatus.fcmReady ? 'ready' : 'inactive'}.`
+                          : firebaseStatus?.reason
+                            ? firebaseStatus.reason
+                            : 'Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL & FIREBASE_PRIVATE_KEY on backend and enable Cloud Firestore API in Firebase Console.'}
                       </p>
                     </div>
                     {onArchiveToFirebase && (
@@ -1253,7 +1158,9 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                         <Database
                           className={`h-3.5 w-3.5 ${archivingFirebase ? 'animate-pulse' : ''}`}
                         />
-                        {archivingFirebase ? 'Archiving...' : 'Archive Now'}
+                        {archivingFirebase
+                          ? 'Transferring...'
+                          : 'Transfer Traces to Firebase'}
                       </button>
                     )}
                   </div>
@@ -1261,40 +1168,6 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    {onRunTelemetryRollup && (
-                      <button
-                        type="button"
-                        data-testid="settings-prune-now-btn"
-                        onClick={() => void handleRunPruneNow()}
-                        disabled={pruningNow || savingConfig}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${pruningNow ? 'animate-spin' : ''}`}
-                        />
-                        {pruningNow
-                          ? 'Summarizing...'
-                          : 'Summarize & Prune Now'}
-                      </button>
-                    )}
-
-                    {onRunSelfieCleanup && (
-                      <button
-                        type="button"
-                        data-testid="settings-cleanup-selfies-btn"
-                        onClick={() => void handleRunSelfieCleanupNow()}
-                        disabled={cleaningSelfies || savingConfig}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0B2545] hover:bg-[#F8FAFC] disabled:opacity-60"
-                      >
-                        <ImageMinus
-                          className={`h-3.5 w-3.5 ${cleaningSelfies ? 'animate-pulse' : ''}`}
-                        />
-                        {cleaningSelfies
-                          ? 'Cleaning...'
-                          : 'Cleanup Expired Selfies Now'}
-                      </button>
-                    )}
-
                     {onSendNightlyDigest && (
                       <button
                         type="button"
@@ -1338,7 +1211,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     {savingConfig && (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     )}
-                    {savingConfig ? 'Saving...' : 'Save Retention Policy'}
+                    {savingConfig ? 'Saving...' : 'Save Storage & Mail Policy'}
                   </button>
                 </div>
               </form>

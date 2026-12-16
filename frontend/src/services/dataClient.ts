@@ -1217,6 +1217,33 @@ export const dataClient = {
     return (data ?? []) as TelemetryEvent[];
   },
 
+  async listArchivedTelemetryEvents(filters?: {
+    employeeId?: string;
+    email?: string;
+    monthPrefix?: string;
+    eventDate?: string;
+    limit?: number;
+  }): Promise<TelemetryEvent[]> {
+    if (!getBackendUrl()) {
+      return [];
+    }
+    const params = new URLSearchParams();
+    if (filters?.employeeId) params.set('employeeId', filters.employeeId);
+    if (filters?.email) params.set('email', filters.email);
+    if (filters?.monthPrefix) params.set('month', filters.monthPrefix);
+    if (filters?.eventDate) params.set('date', filters.eventDate);
+    if (typeof filters?.limit === 'number' && filters.limit > 0) {
+      params.set('limit', String(Math.round(filters.limit)));
+    }
+    const qs = params.toString();
+    const res = await getBackendAdminJson<{
+      ok: boolean;
+      events: TelemetryEvent[];
+      count: number;
+    }>(`/api/admin/archived-telemetry${qs ? `?${qs}` : ''}`);
+    return Array.isArray(res.events) ? res.events : [];
+  },
+
   async listDailyTelemetrySummaries(filters?: {
     employeeId?: string;
     monthPrefix?: string;

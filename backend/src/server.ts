@@ -607,17 +607,96 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         );
         return;
       }
-      const status = adminClient.getFirebaseStatus
-        ? adminClient.getFirebaseStatus()
-        : {
-            configured: false,
-            archiveEnabled: false,
-            projectId: null,
-            fcmReady: false,
-            firestoreReady: false,
-            reason: 'Firebase client unavailable.',
-          };
+      const status = adminClient.checkLiveFirebaseStatus
+        ? await adminClient.checkLiveFirebaseStatus()
+        : adminClient.getFirebaseStatus
+          ? adminClient.getFirebaseStatus()
+          : {
+              configured: false,
+              archiveEnabled: false,
+              projectId: null,
+              fcmReady: false,
+              firestoreReady: false,
+              reason: 'Firebase client unavailable.',
+            };
       writeJson(req, res, 200, status, allowedOrigins);
+      return;
+    }
+
+    if (method === 'GET' && urlPath === '/api/admin/archived-telemetry') {
+      const authResult = await adminClient.verifyAdminJwt(
+        req.headers.authorization
+      );
+      if (!authResult.ok) {
+        writeJson(
+          req,
+          res,
+          authResult.statusCode,
+          { error: authResult.error },
+          allowedOrigins
+        );
+        return;
+      }
+
+      const employeeId =
+        parsedUrl.searchParams.get('employeeId')?.trim() || undefined;
+      const email = parsedUrl.searchParams.get('email')?.trim() || undefined;
+      const monthParam = parsedUrl.searchParams.get('month')?.trim();
+      const monthPrefix =
+        monthParam && /^\d{4}-\d{2}$/.test(monthParam) ? monthParam : undefined;
+      const dateParam = parsedUrl.searchParams.get('date')?.trim();
+      const eventDate =
+        dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)
+          ? dateParam
+          : undefined;
+      const rawLimit = Number(parsedUrl.searchParams.get('limit') ?? 1000);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 1000;
+
+      try {
+        if (!adminClient.listArchivedTelemetry) {
+          writeJson(
+            req,
+            res,
+            200,
+            { ok: true, events: [], count: 0, source: 'firebase_firestore' },
+            allowedOrigins
+          );
+          return;
+        }
+        const events = await adminClient.listArchivedTelemetry({
+          employeeId,
+          email,
+          monthPrefix,
+          eventDate,
+          limit,
+        });
+        writeJson(
+          req,
+          res,
+          200,
+          {
+            ok: true,
+            events,
+            count: events.length,
+            source: 'firebase_firestore',
+          },
+          allowedOrigins
+        );
+      } catch (err) {
+        writeJson(
+          req,
+          res,
+          500,
+          {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Failed to retrieve archived telemetry from Firebase.',
+          },
+          allowedOrigins
+        );
+      }
       return;
     }
 
@@ -950,7 +1029,7 @@ export function startDailyTelemetryRollupScheduler(
     Partial<
       Pick<
         SupabaseAdminClient,
-        'cleanupExpiredSelfies' | 'sendNightlyHqDigest' | 'sendWeeklyReports'
+        'sendNightlyHqDigest' | 'sendWeeklyReports'
       >
     > = createSupabaseAdminClient(),
   options: { intervalMs?: number; initialDelayMs?: number } = {}
@@ -997,9 +1076,6 @@ export function startDailyTelemetryRollupScheduler(
         const summary = await adminClient.runTelemetryRollup({});
         lastRunIstDate = todayIst;
         console.log('[hsg-auto-rollup]', JSON.stringify(summary));
-        if (adminClient.cleanupExpiredSelfies) {
-          await adminClient.cleanupExpiredSelfies().catch(() => undefined);
-        }
         didWork = true;
       }
 

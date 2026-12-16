@@ -1,0 +1,238 @@
+-- ============================================================================
+-- Hindustan Scouts & Guides (Telangana) Staff Attendance Portal
+-- Migration 019: Permanent Verification Selfies & Non-Destructive Telemetry
+--                Summaries (Detailed traces move to Firebase before cleanup)
+-- Safe & idempotent: run once in Supabase SQL Editor.
+-- ============================================================================
+
+-- 1. Verification selfies never auto-expire. Update schema comments cleanly.
+COMMENT ON TABLE public.attendance_records IS
+  'Lawful basis (DPDP Act 2023): employment/volunteer duty verification for Hindustan Scouts & Guides (Telangana). Verification selfies are preserved permanently under RLS and 120s signed URLs (no automatic expiry).';
+
+COMMENT ON TABLE public.telemetry_events IS
+  'Hot pin-to-pin telemetry window (15 or 30 days in Supabase). After rollup into Supabase daily/monthly summaries, older detailed traces are transferred to Firebase Firestore before removal from hot storage.';
+
+-- 2. Upgrade rollup_and_prune_telemetry to compute & preserve daily/monthly
+--    summaries inside Supabase WITHOUT deleting raw telemetry_events in SQL.
+--    Raw telemetry removal occurs ONLY in backend service_role AFTER verified
+--    Firebase Firestore archival succeeds.
+CREATE OR REPLACE FUNCTION public.rollup_and_prune_telemetry(
+  p_retention_days integer DEFAULT NULL,
+  p_target_month text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_now timestamptz := now();
+  v_today date := (v_now AT TIME ZONE 'Asia/Kolkata')::date;
+  v_retention_days integer;
+  v_cutoff_date date;
+  v_target_month text := coalesce(nullif(trim(p_target_month), ''), to_char(v_today, 'YYYY-MM'));
+  v_daily_rows integer := 0;
+  v_monthly_rows integer := 0;
+  v_remaining_rows integer := 0;
+BEGIN
+  IF p_retention_days IS NOT NULL THEN
+    v_retention_days := CASE WHEN p_retention_days <= 15 THEN 15 ELSE 30 END;
+  ELSE
+    SELECT CASE WHEN telemetry_retention_days <= 15 THEN 15 ELSE 30 END
+    INTO v_retention_days
+    FROM public.app_config
+    ORDER BY updated_at DESC
+    LIMIT 1;
+    v_retention_days := coalesce(v_retention_days, 30);
+  END IF;
+
+  v_cutoff_date := v_today - v_retention_days;
+
+  -- Step A: Recompute compact daily rollups in Supabase for all telemetry present
+  WITH aggregated_daily AS (
+    SELECT
+      coalesce(te.employee_id, e.id) AS resolved_emp_id,
+      min(lower(trim(te.email))) AS resolved_email,
+      te.event_date AS summary_date,
+      count(*) FILTER (WHERE te.event_type = 'app_open')::integer AS app_opens,
+      count(*) FILTER (WHERE te.event_type = 'app_close')::integer AS app_closes,
+      count(*) FILTER (WHERE te.event_type = 'app_resume')::integer AS app_resumes,
+      count(*) FILTER (WHERE te.event_type = 'app_background')::integer AS app_backgrounds,
+      count(*) FILTER (WHERE te.event_type = 'camera_open')::integer AS camera_opens,
+      count(*) FILTER (WHERE te.event_type = 'camera_cancel')::integer AS camera_cancels,
+      count(*) FILTER (WHERE te.event_type = 'photo_capture')::integer AS photo_captures,
+      count(*) FILTER (WHERE te.event_type = 'gps_acquire')::integer AS gps_acquisitions,
+      count(*) FILTER (WHERE te.event_type = 'geofence_blocked')::integer AS geofence_blocks,
+      count(*) FILTER (WHERE te.event_type = 'mock_gps_detected')::integer AS mock_gps_triggers,
+      count(*) FILTER (WHERE te.event_type = 'security_override_attempt')::integer AS security_override_attempts,
+      count(*) FILTER (WHERE te.event_type = 'checkin_submit')::integer AS checkin_submits,
+      count(*) FILTER (WHERE te.event_type = 'checkout_submit')::integer AS checkout_submits,
+      min(te.server_timestamp) AS first_event_at,
+      max(te.server_timestamp) AS last_event_at
+    FROM public.telemetry_events te
+    LEFT JOIN public.employees e
+      ON te.employee_id IS NULL AND lower(e.email) = lower(te.email)
+    WHERE coalesce(te.employee_id, e.id) IS NOT NULL
+    GROUP BY coalesce(te.employee_id, e.id), te.event_date
+  )
+  INSERT INTO public.daily_telemetry_summaries (
+    employee_id, email, summary_date,
+    app_opens, app_closes, app_resumes, app_backgrounds,
+    camera_opens, camera_cancels, photo_captures, gps_acquisitions,
+    geofence_blocks, mock_gps_triggers, security_override_attempts,
+    checkin_submits, checkout_submits, first_event_at, last_event_at, updated_at
+  )
+  SELECT
+    resolved_emp_id, resolved_email, summary_date,
+    app_opens, app_closes, app_resumes, app_backgrounds,
+    camera_opens, camera_cancels, photo_captures, gps_acquisitions,
+    geofence_blocks, mock_gps_triggers, security_override_attempts,
+    checkin_submits, checkout_submits, first_event_at, last_event_at, now()
+  FROM aggregated_daily
+  ON CONFLICT (employee_id, summary_date) DO UPDATE SET
+    email = EXCLUDED.email,
+    app_opens = GREATEST(public.daily_telemetry_summaries.app_opens, EXCLUDED.app_opens),
+    app_closes = GREATEST(public.daily_telemetry_summaries.app_closes, EXCLUDED.app_closes),
+    app_resumes = GREATEST(public.daily_telemetry_summaries.app_resumes, EXCLUDED.app_resumes),
+    app_backgrounds = GREATEST(public.daily_telemetry_summaries.app_backgrounds, EXCLUDED.app_backgrounds),
+    camera_opens = GREATEST(public.daily_telemetry_summaries.camera_opens, EXCLUDED.camera_opens),
+    camera_cancels = GREATEST(public.daily_telemetry_summaries.camera_cancels, EXCLUDED.camera_cancels),
+    photo_captures = GREATEST(public.daily_telemetry_summaries.photo_captures, EXCLUDED.photo_captures),
+    gps_acquisitions = GREATEST(public.daily_telemetry_summaries.gps_acquisitions, EXCLUDED.gps_acquisitions),
+    geofence_blocks = GREATEST(public.daily_telemetry_summaries.geofence_blocks, EXCLUDED.geofence_blocks),
+    mock_gps_triggers = GREATEST(public.daily_telemetry_summaries.mock_gps_triggers, EXCLUDED.mock_gps_triggers),
+    security_override_attempts = GREATEST(public.daily_telemetry_summaries.security_override_attempts, EXCLUDED.security_override_attempts),
+    checkin_submits = GREATEST(public.daily_telemetry_summaries.checkin_submits, EXCLUDED.checkin_submits),
+    checkout_submits = GREATEST(public.daily_telemetry_summaries.checkout_submits, EXCLUDED.checkout_submits),
+    first_event_at = LEAST(
+      coalesce(public.daily_telemetry_summaries.first_event_at, EXCLUDED.first_event_at),
+      coalesce(EXCLUDED.first_event_at, public.daily_telemetry_summaries.first_event_at)
+    ),
+    last_event_at = GREATEST(
+      coalesce(public.daily_telemetry_summaries.last_event_at, EXCLUDED.last_event_at),
+      coalesce(EXCLUDED.last_event_at, public.daily_telemetry_summaries.last_event_at)
+    ),
+    updated_at = now();
+
+  GET DIAGNOSTICS v_daily_rows = ROW_COUNT;
+
+  -- Step B: Recompute monthly summaries in Supabase permanently
+  WITH target_months AS (
+    SELECT DISTINCT to_char(summary_date, 'YYYY-MM') AS m
+    FROM public.daily_telemetry_summaries
+    UNION
+    SELECT v_target_month AS m
+  ),
+  att_agg AS (
+    SELECT
+      ar.employee_id,
+      to_char(ar.attendance_date, 'YYYY-MM') AS m,
+      count(*) FILTER (
+        WHERE ar.checkin_at IS NOT NULL
+          AND (ar.checkout_at IS NOT NULL OR ar.doc_closure_status = 'approved')
+      )::integer AS days_worked,
+      count(*) FILTER (
+        WHERE ar.checkin_at IS NOT NULL
+          AND (ar.checkout_at IS NOT NULL OR ar.doc_closure_status = 'approved')
+          AND ar.attendance_type = 'full_day'
+      )::integer AS full_days,
+      count(*) FILTER (
+        WHERE ar.checkin_at IS NOT NULL
+          AND (ar.checkout_at IS NOT NULL OR ar.doc_closure_status = 'approved')
+          AND ar.attendance_type = 'half_day'
+      )::integer AS half_days,
+      count(*) FILTER (
+        WHERE ar.checkin_geofence_status = 'outside_exception'
+           OR ar.checkout_geofence_status = 'outside_exception'
+      )::integer AS geofence_exceptions,
+      count(*) FILTER (
+        WHERE ar.checkin_at IS NOT NULL
+          AND (ar.checkout_at IS NOT NULL OR ar.doc_closure_status = 'approved')
+      )::integer AS completed_shifts
+    FROM public.attendance_records ar
+    JOIN target_months tm ON tm.m = to_char(ar.attendance_date, 'YYYY-MM')
+    GROUP BY ar.employee_id, to_char(ar.attendance_date, 'YYYY-MM')
+  ),
+  tel_agg AS (
+    SELECT
+      ds.employee_id,
+      to_char(ds.summary_date, 'YYYY-MM') AS m,
+      coalesce(sum(ds.app_opens), 0)::integer AS app_opens,
+      coalesce(sum(ds.app_closes + ds.app_backgrounds), 0)::integer AS app_closes,
+      coalesce(sum(ds.camera_opens), 0)::integer AS camera_opens,
+      coalesce(sum(ds.camera_cancels), 0)::integer AS camera_cancels,
+      coalesce(sum(ds.gps_acquisitions), 0)::integer AS gps_acquisitions,
+      coalesce(sum(ds.geofence_blocks), 0)::integer AS geofence_blocks,
+      coalesce(sum(ds.mock_gps_triggers + ds.security_override_attempts), 0)::integer AS mock_gps_triggers
+    FROM public.daily_telemetry_summaries ds
+    JOIN target_months tm ON tm.m = to_char(ds.summary_date, 'YYYY-MM')
+    GROUP BY ds.employee_id, to_char(ds.summary_date, 'YYYY-MM')
+  )
+  INSERT INTO public.monthly_employee_summaries (
+    employee_id, email, summary_month,
+    days_worked, full_days, half_days, geofence_exceptions, geofence_blocks,
+    app_opens, app_closes, camera_opens, camera_cancels,
+    gps_acquisitions, mock_gps_triggers, completed_shifts, last_refreshed_at
+  )
+  SELECT
+    e.id,
+    e.email,
+    tm.m,
+    coalesce(a.days_worked, 0),
+    coalesce(a.full_days, 0),
+    coalesce(a.half_days, 0),
+    coalesce(a.geofence_exceptions, 0),
+    coalesce(t.geofence_blocks, 0),
+    coalesce(t.app_opens, 0),
+    coalesce(t.app_closes, 0),
+    coalesce(t.camera_opens, 0),
+    coalesce(t.camera_cancels, 0),
+    coalesce(t.gps_acquisitions, 0),
+    coalesce(t.mock_gps_triggers, 0),
+    coalesce(a.completed_shifts, 0),
+    now()
+  FROM public.employees e
+  CROSS JOIN target_months tm
+  LEFT JOIN att_agg a ON a.employee_id = e.id AND a.m = tm.m
+  LEFT JOIN tel_agg t ON t.employee_id = e.id AND t.m = tm.m
+  WHERE e.approval_status = 'approved'
+    AND (tm.m = v_target_month OR a.employee_id IS NOT NULL OR t.employee_id IS NOT NULL)
+  ON CONFLICT (employee_id, summary_month) DO UPDATE SET
+    email = EXCLUDED.email,
+    days_worked = EXCLUDED.days_worked,
+    full_days = EXCLUDED.full_days,
+    half_days = EXCLUDED.half_days,
+    geofence_exceptions = EXCLUDED.geofence_exceptions,
+    geofence_blocks = EXCLUDED.geofence_blocks,
+    app_opens = EXCLUDED.app_opens,
+    app_closes = EXCLUDED.app_closes,
+    camera_opens = EXCLUDED.camera_opens,
+    camera_cancels = EXCLUDED.camera_cancels,
+    gps_acquisitions = EXCLUDED.gps_acquisitions,
+    mock_gps_triggers = EXCLUDED.mock_gps_triggers,
+    completed_shifts = EXCLUDED.completed_shifts,
+    last_refreshed_at = now();
+
+  GET DIAGNOSTICS v_monthly_rows = ROW_COUNT;
+
+  -- Non-destructive: DO NOT delete telemetry_events in SQL!
+  -- Detailed traces are transferred to Firebase Firestore first by the backend
+  -- before removing verified archived rows from hot Supabase storage.
+  SELECT count(*)::integer INTO v_remaining_rows FROM public.telemetry_events;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'retention_days', v_retention_days,
+    'cutoff_date', v_cutoff_date,
+    'target_month', v_target_month,
+    'daily_rows_upserted', v_daily_rows,
+    'monthly_rows_upserted', v_monthly_rows,
+    'deleted_telemetry_rows', 0,
+    'remaining_telemetry_rows', v_remaining_rows
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.rollup_and_prune_telemetry(integer, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rollup_and_prune_telemetry(integer, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.rollup_and_prune_telemetry(integer, text) TO service_role;

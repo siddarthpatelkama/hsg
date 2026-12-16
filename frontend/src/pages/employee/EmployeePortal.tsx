@@ -997,9 +997,9 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                         employment/volunteer duty verification for HSG Telangana
                       </strong>{' '}
                       (not analytics or third-party sharing). Live selfie photos
-                      expire automatically after{' '}
-                      <strong>{appConfig.selfie_retention_days ?? 90} days</strong>
-                      , separately from your operational attendance register.
+                      are{' '}
+                      <strong>preserved permanently for verification audits</strong>{' '}
+                      and viewed strictly via short-lived 120-second signed URLs.
                       Grievance Officer:{' '}
                       <a
                         href="mailto:hindustanscoutsandguidestg@gmail.com"

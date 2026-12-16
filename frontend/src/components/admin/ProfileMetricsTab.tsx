@@ -32,6 +32,7 @@ import type {
   WorkingDaysMode,
 } from '../../types/domain';
 import { exportAuditLogsCsv } from '../../services/excelExport';
+import { dataClient } from '../../services/dataClient';
 import {
   formatIstDateTime,
   getIstDateString,
@@ -145,6 +146,11 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   const [archivingFirebase, setArchivingFirebase] = useState(false);
   const [rollupNotice, setRollupNotice] = useState<string | null>(null);
   const [rollupError, setRollupError] = useState<string | null>(null);
+  const [archivedEventsByScope, setArchivedEventsByScope] = useState<
+    Record<string, TelemetryEvent[]>
+  >({});
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedFetchError, setArchivedFetchError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedEmployeeId && employees.length > 0) {
@@ -169,6 +175,67 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
   );
 
   const scopeValue = scopeMode === 'month' ? selectedMonth : selectedDate;
+  const archiveFetchKey = `${scopeMode}:${scopeValue}`;
+
+  useEffect(() => {
+    if (!firebaseStatus?.firestoreReady) {
+      return;
+    }
+    if (archivedEventsByScope[archiveFetchKey]) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingArchived(true);
+    setArchivedFetchError(null);
+    void dataClient
+      .listArchivedTelemetryEvents(
+        scopeMode === 'month'
+          ? { monthPrefix: selectedMonth, limit: 2000 }
+          : { eventDate: selectedDate, limit: 2000 }
+      )
+      .then((rows) => {
+        if (cancelled) return;
+        setArchivedEventsByScope((prev) => ({
+          ...prev,
+          [archiveFetchKey]: rows,
+        }));
+        setLoadingArchived(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setArchivedFetchError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to query archived Firebase traces.'
+        );
+        setLoadingArchived(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firebaseStatus?.firestoreReady,
+    archiveFetchKey,
+    scopeMode,
+    selectedMonth,
+    selectedDate,
+    archivedEventsByScope,
+  ]);
+
+  const mergedTelemetryEvents = useMemo(() => {
+    const archivedRows = archivedEventsByScope[archiveFetchKey] ?? [];
+    if (archivedRows.length === 0) {
+      return telemetryEvents;
+    }
+    const byId = new Map<string, TelemetryEvent>();
+    telemetryEvents.forEach((ev) => byId.set(ev.id, ev));
+    archivedRows.forEach((ev) => {
+      if (!byId.has(ev.id)) {
+        byId.set(ev.id, { ...ev, source: 'firebase_archive' });
+      }
+    });
+    return Array.from(byId.values());
+  }, [telemetryEvents, archivedEventsByScope, archiveFetchKey]);
 
   const summary: EmployeeMetricsSummary = useMemo(() => {
     const matchesScope = (dateStr: string) =>
@@ -176,7 +243,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         ? dateStr.startsWith(selectedMonth)
         : dateStr === selectedDate;
 
-    const empEvents = telemetryEvents.filter((ev) => {
+    const empEvents = mergedTelemetryEvents.filter((ev) => {
       const sameEmp =
         ev.employee_id === selectedEmployeeId ||
         (selectedEmployee &&
@@ -340,7 +407,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     selectedMonth,
     selectedDate,
     scopeValue,
-    telemetryEvents,
+    mergedTelemetryEvents,
     dailyTelemetrySummaries,
     monthlyEmployeeSummaries,
     records,
@@ -441,11 +508,18 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
     try {
       const res = await onRunTelemetryRollup();
       if (res && typeof res === 'object' && 'daily_rows_upserted' in res) {
+        const moved = res.transferred_to_firebase_rows ?? 0;
+        const moveText =
+          moved > 0
+            ? `Transferred ${moved} older trace(s) safely to Firebase Firestore`
+            : res.transfer_skipped_reason
+              ? 'Hot traces kept safely in Supabase until Firebase Firestore is enabled'
+              : 'All older traces already in sync';
         setRollupNotice(
-          `Summary refreshed (${res.daily_rows_upserted} daily, ${res.monthly_rows_upserted} monthly rows updated) · Pruned ${res.deleted_telemetry_rows} trace(s) older than ${res.retention_days} days.`
+          `Supabase summaries updated (${res.daily_rows_upserted} daily, ${res.monthly_rows_upserted} monthly rows) · ${moveText}.`
         );
       } else {
-        setRollupNotice('Daily & monthly telemetry summaries refreshed.');
+        setRollupNotice('Daily & monthly telemetry summaries refreshed in Supabase.');
       }
     } catch (err) {
       setRollupError(
@@ -469,17 +543,18 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         if (res.skipped) {
           setRollupNotice(
             res.reason ??
-              'Firebase Firestore & FCM not configured yet (set backend FIREBASE_* env vars).'
+              'Firebase Firestore is not configured or enabled yet (check backend FIREBASE_* env vars and enable Cloud Firestore API).'
           );
         } else {
+          setArchivedEventsByScope({});
           setRollupNotice(
-            `Archived to Firestore: ${res.archived.daily_summaries} daily, ${res.archived.monthly_summaries} monthly, ${res.archived.telemetry_events} trace, ${res.archived.audit_logs} audit docs.`
+            `Transferred ${res.archived.telemetry_events} older detailed trace(s) to Firebase Firestore; summaries remain permanently in Supabase.`
           );
         }
       }
     } catch (err) {
       setRollupError(
-        err instanceof Error ? err.message : 'Firebase archive job failed.'
+        err instanceof Error ? err.message : 'Firebase trace transfer failed.'
       );
     } finally {
       setArchivingFirebase(false);
@@ -502,7 +577,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         <div className="flex flex-wrap items-center gap-2 self-start">
           <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] font-semibold text-slate-600">
             <Database className="h-3.5 w-3.5 text-hsg-navy" />
-            {telemetryRetentionDays}d hot trace retention
+            {telemetryRetentionDays}d Supabase hot · Firebase Archive
           </span>
 
           {onRunTelemetryRollup && (
@@ -516,7 +591,7 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
               <Database
                 className={`h-3.5 w-3.5 ${rollingUp ? 'animate-pulse' : ''}`}
               />
-              {rollingUp ? 'Summarizing...' : 'Refresh Daily Summary'}
+              {rollingUp ? 'Syncing...' : 'Refresh Daily Summary'}
             </button>
           )}
 
@@ -528,23 +603,29 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
               disabled={loading || archivingFirebase}
               title={
                 firebaseStatus?.firestoreReady
-                  ? 'Archive telemetry summaries and audit logs to Firestore'
-                  : 'Firebase environment variables not configured on backend yet'
+                  ? 'Transfer older detailed traces to Firebase Firestore while keeping summaries in Supabase'
+                  : firebaseStatus?.reason ??
+                    'Enable Cloud Firestore API on Firebase project to transfer traces'
               }
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-hsg-navy hover:bg-slate-50 disabled:opacity-60"
             >
               <Database className="h-3.5 w-3.5" />
               {archivingFirebase
-                ? 'Archiving...'
+                ? 'Transferring...'
                 : firebaseStatus?.firestoreReady
-                  ? 'Archive to Firebase'
-                  : 'Firebase: Not Configured'}
+                  ? 'Transfer Traces to Firebase'
+                  : firebaseStatus?.configured
+                    ? 'Firestore Setup Needed'
+                    : 'Firebase: Not Configured'}
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => void onRefresh()}
+            onClick={() => {
+              setArchivedEventsByScope({});
+              void onRefresh();
+            }}
             disabled={loading}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
@@ -841,11 +922,31 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
         <div className="rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
             <div>
-              <h3 className="text-sm font-bold text-hsg-navy">
-                Chronological Audit Timeline ({summary.events.length})
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-hsg-navy">
+                  Chronological Audit Timeline ({summary.events.length})
+                </h3>
+                {loadingArchived && (
+                  <span className="rounded bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                    Loading Firebase Archive...
+                  </span>
+                )}
+                {!loadingArchived &&
+                  summary.events.some((ev) => ev.source === 'firebase_archive') && (
+                    <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                      Includes{' '}
+                      {
+                        summary.events.filter(
+                          (ev) => ev.source === 'firebase_archive'
+                        ).length
+                      }{' '}
+                      from Firebase Archive
+                    </span>
+                  )}
+              </div>
               <p className="text-xs text-slate-500">
-                Server IST timestamps including check-in/out upload events
+                Server IST timestamps merging active Supabase traces and Firebase archived traces
+                {archivedFetchError ? ` · Firebase notice: ${archivedFetchError}` : ''}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -889,6 +990,11 @@ export const ProfileMetricsTab: React.FC<ProfileMetricsTabProps> = ({
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
                         {ev.platform}
                       </span>
+                      {ev.source === 'firebase_archive' && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                          Firebase Archive
+                        </span>
+                      )}
                     </div>
                     <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700">
                       IST {formatIstDateTime(ev.server_timestamp)}

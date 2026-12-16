@@ -30,7 +30,12 @@ Open **Supabase Dashboard → SQL Editor** for project `rfpxrhubjfsgvxyylhjg` an
 
 1. [`backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql`](backend/supabase/migrations/017_offline_vault_leaves_notifications_tour.sql) *(skip only if you already ran full `017` previously)*
 2. [`backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql`](backend/supabase/migrations/018_fix_grants_and_weekly_digest.sql)
-3. [`backend/supabase/tests/punch_rpc_test.sql`](backend/supabase/tests/punch_rpc_test.sql) *(safe `ROLLBACK` self-test — confirms every RPC assertion passes cleanly)*
+3. [`backend/supabase/migrations/019_permanent_selfies_and_transfer_telemetry.sql`](backend/supabase/migrations/019_permanent_selfies_and_transfer_telemetry.sql) *(keeps selfies permanent without expiry and stores summaries in Supabase without deleting raw telemetry until safely transferred to Firebase)*
+4. [`backend/supabase/tests/punch_rpc_test.sql`](backend/supabase/tests/punch_rpc_test.sql) *(safe `ROLLBACK` self-test — confirms every RPC assertion passes cleanly)*
+
+Also enable **Cloud Firestore API** + create your `(default)` Firestore database in Firebase (`hsgtg-a5c04`) so detailed older traces transfer smoothly:
+1. Open [Enable Cloud Firestore API (`hsgtg-a5c04`)](https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=hsgtg-a5c04) and click **Enable**.
+2. Open **Firebase Console → Project `hsgtg-a5c04` → Build → Firestore Database → Create database** (choose Standard/Native mode & Production rules; the Render backend service account bypasses client rules safely). Wait ~2 minutes, then click **Transfer Traces to Firebase** in Admin Settings.
 
 Also copy your **real** Supabase **Service Role Secret Key**:
 - Go to **Supabase Dashboard → Project Settings → API → Project API keys**

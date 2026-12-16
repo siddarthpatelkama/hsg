@@ -42,6 +42,7 @@ import { LoginPage } from '../../pages/LoginPage';
 import { AdminPortal } from '../../pages/admin/AdminPortal';
 import { AdminSettingsModal } from '../admin/AdminSettingsModal';
 import { AttendanceRegisterTab } from '../admin/AttendanceRegisterTab';
+import { ProfileMetricsTab } from '../admin/ProfileMetricsTab';
 import { SchoolsManagerTab } from '../admin/SchoolsManagerTab';
 import { AppUpdateBanner } from '../common/AppUpdateBanner';
 import { ToastProvider } from '../common/ToastProvider';
@@ -244,6 +245,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       product_tour_completed_at: new Date().toISOString(),
     });
     vi.spyOn(dataClient, 'upsertMyPushToken').mockResolvedValue(undefined);
+    vi.spyOn(dataClient, 'listArchivedTelemetryEvents').mockResolvedValue([]);
     vi.spyOn(dataClient, 'getBackendFirebaseStatus').mockResolvedValue({
       configured: false,
       archiveEnabled: false,
@@ -707,7 +709,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     await waitFor(() => {
       expect(rollupSpy).toHaveBeenCalled();
       expect(
-        screen.getByText(/Summary refreshed \(3 daily, 1 monthly rows updated\)/i)
+        screen.getByText(/Supabase summaries updated \(3 daily, 1 monthly rows\)/i)
       ).toBeTruthy();
     });
 
@@ -783,16 +785,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       });
     });
 
-    // Switch to Section 3: Telemetry & Storage Retention
-    const cleanupSpy = vi
-      .spyOn(dataClient, 'triggerSelfieCleanup')
-      .mockResolvedValue({
-        ok: true,
-        retention_days: 90,
-        cutoff_date: '2026-09-14',
-        records_cleaned: 12,
-        objects_deleted: 19,
-      });
+    // Switch to Section 3: Telemetry & Storage Archival
     const digestSpy = vi
       .spyOn(dataClient, 'triggerNightlyDigest')
       .mockResolvedValue({
@@ -813,36 +806,36 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
         name: 'Telemetry & Storage',
       })
     ).toBeTruthy();
+
+    // Permanent Selfie Preservation — no deletion buttons or selfie expiry selector
+    expect(
+      within(dialog).getByText(/Verification Selfie Preservation/i)
+    ).toBeTruthy();
+    expect(within(dialog).getByText(/Permanent · Never Expires/i)).toBeTruthy();
+    expect(
+      within(dialog).queryByTestId('settings-cleanup-selfies-btn')
+    ).toBeNull();
+    expect(
+      within(dialog).queryByTestId('settings-prune-now-btn')
+    ).toBeNull();
+
     fireEvent.change(
-      within(dialog).getByLabelText(/Raw Telemetry Retention Window/i),
+      within(dialog).getByLabelText(/Hot Telemetry Window Before Firebase Transfer/i),
       { target: { value: '15' } }
-    );
-    fireEvent.change(
-      within(dialog).getByLabelText(/Selfie Photo Retention Window/i),
-      { target: { value: '90' } }
     );
     fireEvent.click(
       within(dialog).getByTestId('setting-nightly-digest-switch')
     );
     fireEvent.click(
-      within(dialog).getByRole('button', { name: /Save Retention Policy/i })
+      within(dialog).getByRole('button', { name: /Save Storage & Mail Policy/i })
     );
     await waitFor(() => {
       expect(updateCfgSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           telemetry_retention_days: 15,
-          selfie_retention_days: 90,
           nightly_digest_enabled: true,
         })
       );
-    });
-
-    fireEvent.click(within(dialog).getByTestId('settings-cleanup-selfies-btn'));
-    await waitFor(() => {
-      expect(cleanupSpy).toHaveBeenCalledWith(90);
-      expect(
-        within(dialog).getByText(/deleted 19 expired file\(s\) from 12 record\(s\)/i)
-      ).toBeTruthy();
     });
 
     fireEvent.click(within(dialog).getByTestId('settings-send-digest-btn'));
@@ -2741,7 +2734,7 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
 
     // Save toggled weekly config
     fireEvent.click(screen.getByTestId('setting-weekly-staff-ai-switch'));
-    fireEvent.click(screen.getByRole('button', { name: /Save Retention Policy/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save Storage & Mail Policy/i }));
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2782,5 +2775,111 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     const outcome = await registerDevicePushNotifications();
     expect(outcome.platform).toBe('web');
     expect(outcome.status).toBe('unconfigured');
+  });
+
+  it('ProfileMetricsTab retrieves archived Firebase traces seamlessly and merges them without duplicates into the audit timeline', async () => {
+    const todayIst = getIstDateString();
+    const currentMonth = todayIst.slice(0, 7);
+    const archivedSpy = vi
+      .spyOn(dataClient, 'listArchivedTelemetryEvents')
+      .mockResolvedValue([
+        {
+          id: 'te-fb-only-1',
+          employee_id: EMPLOYEE_PROFILE.id,
+          email: EMPLOYEE_PROFILE.email,
+          session_id: 'sess-fb-archived',
+          event_type: 'gps_acquire',
+          event_date: `${currentMonth}-02`,
+          client_timestamp: `${currentMonth}-02T04:15:00.000Z`,
+          server_timestamp: `${currentMonth}-02T04:15:01.000Z`,
+          latitude: 17.4036,
+          longitude: 78.5144,
+          accuracy: 11,
+          user_agent: 'Android App',
+          platform: 'android',
+          metadata: { stage: 'checkin' },
+          source: 'firebase_archive',
+        },
+        {
+          // Duplicate ID with hot telemetry row below — must deduplicate cleanly
+          id: 'te-hot-1',
+          employee_id: EMPLOYEE_PROFILE.id,
+          email: EMPLOYEE_PROFILE.email,
+          session_id: 'sess-hot-1',
+          event_type: 'app_open',
+          event_date: todayIst,
+          client_timestamp: `${todayIst}T04:00:00.000Z`,
+          server_timestamp: `${todayIst}T04:00:01.000Z`,
+          latitude: null,
+          longitude: null,
+          accuracy: null,
+          user_agent: 'Android App',
+          platform: 'android',
+          metadata: {},
+          source: 'firebase_archive',
+        },
+      ]);
+
+    render(
+      <ProfileMetricsTab
+        employees={[EMPLOYEE_PROFILE]}
+        records={[]}
+        schools={SAMPLE_SCHOOLS}
+        telemetryEvents={[
+          {
+            id: 'te-hot-1',
+            employee_id: EMPLOYEE_PROFILE.id,
+            email: EMPLOYEE_PROFILE.email,
+            session_id: 'sess-hot-1',
+            event_type: 'app_open',
+            event_date: todayIst,
+            client_timestamp: `${todayIst}T04:00:00.000Z`,
+            server_timestamp: `${todayIst}T04:00:01.000Z`,
+            latitude: null,
+            longitude: null,
+            accuracy: null,
+            user_agent: 'Android App',
+            platform: 'android',
+            metadata: {},
+          },
+        ]}
+        alerts={[]}
+        firebaseStatus={{
+          configured: true,
+          archiveEnabled: true,
+          projectId: 'hsgtg-a5c04',
+          fcmReady: true,
+          firestoreReady: true,
+        }}
+        onArchiveToFirebase={async () => ({
+          ok: true,
+          cutoff_date: `${currentMonth}-01`,
+          dry_run: false,
+          archived: {
+            daily_summaries: 0,
+            monthly_summaries: 0,
+            telemetry_events: 1,
+            audit_logs: 0,
+          },
+        })}
+        onRefresh={async () => {}}
+      />
+    );
+
+    await waitFor(() => {
+      expect(archivedSpy).toHaveBeenCalledWith({
+        monthPrefix: currentMonth,
+        limit: 2000,
+      });
+    });
+
+    // Hot trace (1) + unique archived Firebase trace (1) = 2 merged timeline events
+    expect(
+      await screen.findByText(/Chronological Audit Timeline \(2\)/i)
+    ).toBeTruthy();
+    expect(
+      await screen.findByText(/Includes 1 from Firebase Archive/i)
+    ).toBeTruthy();
+    expect(screen.getByText('Firebase Archive')).toBeTruthy();
   });
 });
