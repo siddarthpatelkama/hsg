@@ -512,19 +512,19 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       style={{ borderTop: `3px solid ${monthTheme.accentBarColor}` }}
       className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-sm"
     >
-      {/* Top Banner with Corner Theme Artwork */}
-      <div className="relative flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] px-4 pb-3.5 pt-4 sm:px-5">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[#0B2545]">
-            <CalendarDays className="h-5 w-5" />
+      {/* Top Banner with Corner Theme Artwork & Bold Red Close Button */}
+      <div className="relative flex items-start justify-between gap-2.5 border-b border-[#E2E8F0] px-3.5 pb-3.5 pt-3.5 sm:px-5 sm:pt-4">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-[#0B2545] sm:h-10 sm:w-10">
+            <CalendarDays className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-bold text-[#0B2545] sm:text-base">
+              <h3 className="text-sm font-bold leading-snug text-[#0B2545] sm:text-base">
                 Attendance &amp; Holiday Calendar — {contextLabel}
               </h3>
             </div>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[11px] leading-relaxed text-slate-500">
               {monthHeading} ·{' '}
               {effectiveInspectMode === 'none'
                 ? `Working Days: ${summaryStats.workingScheduledCount} · Overrides: ${summaryStats.overridesCount} · Holidays/Sundays: ${summaryStats.holidaysCount}`
@@ -556,7 +556,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
           </div>
         </div>
 
-        {/* Crisp corner artwork & Highlighted Top-Right Close Button */}
+        {/* Crisp corner artwork & Highlighted Red Top-Right Close Button */}
         <div className="flex shrink-0 items-start gap-2.5">
           <div
             className={`hidden rounded-xl border border-[#E2E8F0] px-2 py-1 sm:block ${monthTheme.cornerBgClass}`}
@@ -569,7 +569,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
               data-testid="calendar-close-btn"
               onClick={onClose}
               aria-label="Close Calendar"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 shadow-sm transition hover:border-rose-400 hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-500"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-700 bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-red-700 active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-red-500 sm:px-3"
             >
               <X className="h-4 w-4 shrink-0" />
               Close
@@ -578,7 +578,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         </div>
       </div>
 
-      <div className="space-y-4 p-4 sm:p-5">
+      <div className="space-y-3.5 p-3.5 sm:space-y-4 sm:p-5">
         {/* Inspector Employee Controls (All / None / Individual + Admin Quick Toggle) */}
         {hasMultiStaffInspector && (
           <div
@@ -651,9 +651,9 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
           </div>
         )}
 
-        {/* Month Stepper + Today Button + Compact Summary Stat Pills (Mockup Layout) */}
+        {/* Month Stepper + Today Button + Compact Summary Stat Pills */}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
             <div className="inline-flex items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
               <button
                 type="button"
@@ -676,7 +676,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                   setActiveMonth(e.target.value);
                   setSelectedIsoDate(`${e.target.value}-01`);
                 }}
-                className="bg-transparent px-2 text-xs font-semibold text-[#0B2545] focus:outline-none"
+                className="bg-transparent px-1.5 text-xs font-semibold text-[#0B2545] focus:outline-none sm:px-2"
               />
               <button
                 type="button"
@@ -715,7 +715,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                     'State HQ Declared Working Day'
                   )
                 }
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 sm:w-auto ${
                   todayLockStatus.isWorkingOverride
                     ? 'border border-emerald-300 bg-emerald-50 text-[#15803D]'
                     : 'bg-[#0B2545] text-white hover:bg-[#133560]'
@@ -729,8 +729,8 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
             )}
           </div>
 
-          {/* Three Compact Summary Stat Pills */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Symmetric Summary Stat Grid on Mobile / Flex Pills on Desktop */}
+          <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
             {effectiveInspectMode === 'none' ? (
               <>
                 <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs">
@@ -899,7 +899,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
 
         {/* 7-Column Calendar Grid */}
         <div>
-          <div className="mb-1.5 grid grid-cols-7 gap-1.5 text-center text-[11px] font-bold uppercase tracking-wider text-slate-500">
+          <div className="mb-1.5 grid grid-cols-7 gap-1 text-center text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:gap-1.5 sm:text-[11px]">
             {WEEKDAY_HEADERS.map((wd) => (
               <div key={wd} className="py-1">
                 {wd}
@@ -907,7 +907,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
             ))}
           </div>
 
-          <div className="grid grid-cols-7 gap-1.5">
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
             {Array.from({ length: leadingEmptySlots }).map((_, idx) => (
               <div
                 key={`empty-${idx}`}
@@ -938,41 +938,41 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                       : undefined
                   }
                   onClick={() => setSelectedIsoDate(cell.isoDate)}
-                  className={`flex h-12 flex-col items-center justify-center rounded-lg border text-xs font-bold transition sm:h-14 ${tileClassesForState(
+                  className={`flex h-12 flex-col items-center justify-center rounded-lg border px-0.5 text-[11px] font-bold transition sm:h-14 sm:text-xs ${tileClassesForState(
                     visualState,
                     isSelected
                   )}`}
                 >
-                  <span className="tabular-nums">
+                  <span className="tabular-nums leading-tight">
                     {cell.dayNumber}
                     {isToday ? '·' : ''}
                   </span>
 
                   {/* Holidays & Sundays remain strictly gray & blank of status text */}
                   {!isGrayHoliday && visualState === 'present_full' && (
-                    <span className="mt-0.5 text-[9px] font-bold uppercase tracking-wide">
+                    <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-bold uppercase leading-none tracking-tight sm:text-[9px] sm:tracking-wide">
                       Full
                     </span>
                   )}
                   {!isGrayHoliday && visualState === 'present_half' && (
-                    <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide">
+                    <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-semibold uppercase leading-none tracking-tight sm:text-[9px] sm:tracking-wide">
                       Half
                     </span>
                   )}
                   {!isGrayHoliday && visualState === 'pending_checkout' && (
-                    <span className="mt-0.5 text-[9px] font-bold uppercase tracking-tight">
+                    <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-bold uppercase leading-none tracking-tight sm:text-[9px]">
                       {cell.record?.doc_closure_status === 'pending'
                         ? 'DOC Req'
                         : 'Pending'}
                     </span>
                   )}
                   {!isGrayHoliday && visualState === 'on_leave' && (
-                    <span className="mt-0.5 text-[9px] font-bold uppercase tracking-wide">
+                    <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-bold uppercase leading-none tracking-tight sm:text-[9px] sm:tracking-wide">
                       Leave
                     </span>
                   )}
                   {!isGrayHoliday && visualState === 'absent' && (
-                    <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide">
+                    <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-semibold uppercase leading-none tracking-tight sm:text-[9px] sm:tracking-wide">
                       Absent
                     </span>
                   )}
@@ -980,7 +980,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                     effectiveInspectMode === 'all' &&
                     teamDay &&
                     visualState !== 'upcoming' && (
-                      <span className="mt-0.5 text-[9px] font-bold tabular-nums">
+                      <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-bold tabular-nums leading-none sm:text-[9px]">
                         {teamDay.presentFullEmployees.length +
                           teamDay.presentHalfEmployees.length}
                         /{teamDay.totalApproved}
@@ -989,7 +989,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                   {!isGrayHoliday &&
                     effectiveInspectMode === 'none' &&
                     visualState === 'schedule_override' && (
-                      <span className="mt-0.5 text-[9px] font-bold uppercase tracking-wide">
+                      <span className="mt-0.5 max-w-full truncate px-0.5 text-[8px] font-bold uppercase leading-none tracking-tight sm:text-[9px] sm:tracking-wide">
                         Work
                       </span>
                     )}
@@ -1003,7 +1003,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         {selectedCell && (
           <div
             data-testid="calendar-day-detail"
-            className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+            className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:p-4"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
@@ -1456,6 +1456,19 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {onClose && (
+          <div className="sm:hidden">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-700 bg-red-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-red-700 active:scale-[0.99]"
+            >
+              <X className="h-4 w-4" />
+              Close Calendar
+            </button>
           </div>
         )}
       </div>

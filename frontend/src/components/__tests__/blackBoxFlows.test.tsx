@@ -1579,9 +1579,10 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
     fireEvent.click(await screen.findByTestId('admin-calendar-btn'));
     const adminCal = await screen.findByTestId('attendance-calendar-panel');
 
-    // All Admin buttons are always visible together, including highlighted Close button at top-right
+    // All Admin buttons are always visible together, including bold Red Close button at top-right
     const calCloseBtn = within(adminCal).getByTestId('calendar-close-btn');
-    expect(calCloseBtn.className).toContain('bg-rose-50');
+    expect(calCloseBtn.className).toContain('bg-red-600');
+    expect(calCloseBtn.className).toContain('text-white');
     expect(within(adminCal).getByTestId('calendar-inspect-all-btn')).toBeTruthy();
     expect(within(adminCal).getByTestId('calendar-inspect-none-btn')).toBeTruthy();
     expect(within(adminCal).getByTestId('cal-declare-holiday-btn')).toBeTruthy();

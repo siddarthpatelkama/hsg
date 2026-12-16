@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.2.2",
+  "versionCode": 6,
+  "versionName": "1.2.3",
   "apkUrl": "https://github.com/siddarthpatelkama/hsg/releases/latest/download/hsg-telangana-latest.apk",
   "releasePageUrl": "https://github.com/siddarthpatelkama/hsg/releases",
-  "notes": "Single-step cumulative update: clean Telemetry & Storage modal footer, auto-refresh PWA service worker on update, centered notification modal, and timed Firebase/background checkout alerts.",
+  "notes": "Single-step cumulative update: bold red mobile Calendar close button & cleaner mobile calendar grid, Node 24 GitHub Actions workflow update, plus centered notifications & background checkout guard.",
   "forceUpdate": false
 }
