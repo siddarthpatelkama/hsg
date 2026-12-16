@@ -2731,9 +2731,27 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       })
     ).toBe(true);
 
-    const outcome = await registerDevicePushNotifications();
-    expect(outcome.platform).toBe('web');
-    expect(outcome.status).toBe('unconfigured');
+    try {
+      vi.stubEnv('VITE_FIREBASE_API_KEY', '');
+      vi.stubEnv('VITE_FIREBASE_PROJECT_ID', '');
+      vi.stubEnv('VITE_FIREBASE_MESSAGING_SENDER_ID', '');
+      vi.stubEnv('VITE_FIREBASE_APP_ID', '');
+      vi.stubEnv('VITE_FIREBASE_VAPID_KEY', '');
+      const unconfiguredOutcome = await registerDevicePushNotifications();
+      expect(unconfiguredOutcome.platform).toBe('web');
+      expect(unconfiguredOutcome.status).toBe('unconfigured');
+
+      vi.stubEnv('VITE_FIREBASE_API_KEY', 'demo-key');
+      vi.stubEnv('VITE_FIREBASE_PROJECT_ID', 'hsgtg-a5c04');
+      vi.stubEnv('VITE_FIREBASE_MESSAGING_SENDER_ID', '870806832976');
+      vi.stubEnv('VITE_FIREBASE_APP_ID', '1:870806832976:web:demo');
+      vi.stubEnv('VITE_FIREBASE_VAPID_KEY', 'demo-vapid');
+      const unsupportedOutcome = await registerDevicePushNotifications();
+      expect(unsupportedOutcome.platform).toBe('web');
+      expect(unsupportedOutcome.status).toBe('unsupported');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('ProfileMetricsTab retrieves archived Firebase traces seamlessly and merges them without duplicates into the audit timeline', async () => {
