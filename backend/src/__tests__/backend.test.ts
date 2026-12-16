@@ -2186,12 +2186,149 @@ describe('weekly HQ summary, AI staff motivational mails, test mail & 42501 hard
       {
         engine: 'coaching_template',
         headline: 'Great Week Ahead',
-        summaryText: 'Warm appreciation for consistent attendance.',
-        actionTip: 'Keep the steady streak.',
+        summaryText: 'Thank you for regular attendance this week.',
+        actionTip: 'Keep the same routine next week.',
       }
     );
+    expect(staffEmail.subject).toMatch(/^Your Weekly Performance\b/);
+    expect(staffEmail.html).toContain('>Weekly Performance</h1>');
+    expect(staffEmail.html).not.toMatch(/Engagement|Encouragement|Exemplary Consistency|Mentor Note|Gemini/i);
+    expect(staffEmail.text).not.toMatch(/Exemplary Consistency|Mentor Note|Gemini/i);
     expect(staffEmail.html).toContain('#0f766e');
     expect(staffEmail.html).toContain('Last Week:');
     expect(staffEmail.html).toContain('+83.3%');
+    expect(staffEmail.text).toContain('Your weekly rank is 1 out of 1.');
+    expect(staffEmail.html).toContain('Your weekly rank is');
+  });
+
+  it('applies exact score cutoffs (70% Below Average, 71-84% Average, >=85% Good), assigns weekly ranks cleanly, and keeps staff emails private', async () => {
+    // 5 working days (Mon-Fri Dec 7-11 2026, Sat Dec 12 holiday -> effective 5 working days)
+    // - Good (100%): 5 full days = Rank 1 of 3
+    // - Average (80%): 4 full days = Rank 2 of 3
+    // - Below Average (70%): 3 full days + 1 half day = 3.5/5 = 70.0% -> Rank 3 of 3
+    const report = buildWeeklyAttendanceReport({
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      workingDaysMode: 'mon_sat',
+      holidays: [{ holiday_date: '2026-12-12', name: 'Holiday' }],
+      overrides: [],
+      leaves: [],
+      schools: [{ id: 's1', name: 'Medipalli Campus' }],
+      employees: [
+        {
+          id: 'emp-100',
+          email: 'ananya@hsgtg.in',
+          full_name: 'Ananya Sharma',
+          hsg_id: 'HSG/TS/101',
+          designation: 'Guide Captain',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+        {
+          id: 'emp-80',
+          email: 'meera@hsgtg.in',
+          full_name: 'Meera Nair',
+          hsg_id: 'HSG/TS/102',
+          designation: 'Scout Master',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+        {
+          id: 'emp-70',
+          email: 'ramesh@hsgtg.in',
+          full_name: 'Ramesh Naik',
+          hsg_id: 'HSG/TS/103',
+          designation: 'Scout Master',
+          assigned_school_id: 's1',
+          approval_status: 'approved',
+        },
+      ],
+      attendance: [
+        ...['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'].map((d) => ({
+          employee_id: 'emp-100',
+          attendance_date: d,
+          attendance_type: 'full_day' as const,
+          checkin_at: `${d}T03:30:00Z`,
+          checkout_at: `${d}T11:30:00Z`,
+          doc_closure_status: 'none',
+          school_id: 's1',
+        })),
+        ...['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10'].map((d) => ({
+          employee_id: 'emp-80',
+          attendance_date: d,
+          attendance_type: 'full_day' as const,
+          checkin_at: `${d}T03:30:00Z`,
+          checkout_at: `${d}T11:30:00Z`,
+          doc_closure_status: 'none',
+          school_id: 's1',
+        })),
+        ...['2026-12-07', '2026-12-08', '2026-12-09'].map((d) => ({
+          employee_id: 'emp-70',
+          attendance_date: d,
+          attendance_type: 'full_day' as const,
+          checkin_at: `${d}T03:30:00Z`,
+          checkout_at: `${d}T11:30:00Z`,
+          doc_closure_status: 'none',
+          school_id: 's1',
+        })),
+        {
+          employee_id: 'emp-70',
+          attendance_date: '2026-12-10',
+          attendance_type: 'half_day',
+          checkin_at: '2026-12-10T03:30:00Z',
+          checkout_at: '2026-12-10T08:30:00Z',
+          doc_closure_status: 'none',
+          school_id: 's1',
+        },
+      ],
+    });
+
+    const ananya = report.staffMetrics.find((m) => m.employeeId === 'emp-100')!;
+    const meera = report.staffMetrics.find((m) => m.employeeId === 'emp-80')!;
+    const ramesh = report.staffMetrics.find((m) => m.employeeId === 'emp-70')!;
+
+    expect(ananya.compliancePct).toBe(100);
+    expect(ananya.performanceTier).toBe('Good');
+    expect(ananya.weeklyRank).toBe(1);
+    expect(ananya.totalRankedStaff).toBe(3);
+
+    expect(meera.compliancePct).toBe(80);
+    expect(meera.performanceTier).toBe('Average');
+    expect(meera.weeklyRank).toBe(2);
+    expect(meera.totalRankedStaff).toBe(3);
+
+    // 70% must be classified as 'Below Average', never Average
+    expect(ramesh.compliancePct).toBe(70);
+    expect(ramesh.performanceTier).toBe('Below Average');
+    expect(ramesh.attendingProperly).toBe(false);
+    expect(ramesh.weeklyRank).toBe(3);
+    expect(ramesh.totalRankedStaff).toBe(3);
+
+    // Verify per-person privacy, simple wording, heading, subject & forbidden words
+    const rameshAi = await generateStaffWeeklyAiMotivation({
+      staff: ramesh,
+      weekStartIst: '2026-12-07',
+      weekEndIst: '2026-12-13',
+      geminiApiKey: '',
+    });
+    const rameshMail = renderWeeklyStaffEmail(
+      ramesh,
+      {
+        weekStartIst: '2026-12-07',
+        weekEndIst: '2026-12-13',
+        generatedAtIst: '13 Dec 2026 IST',
+      },
+      rameshAi
+    );
+    expect(rameshMail.text).toContain('Your weekly rank is 3 out of 3.');
+    expect(rameshMail.html).toContain('>Weekly Performance</h1>');
+    expect(rameshMail.html).toContain('Below Average');
+    // Must contain only Ramesh's own data, zero colleagues
+    expect(rameshMail.text).toContain('Ramesh Naik');
+    expect(rameshMail.text).not.toContain('Ananya Sharma');
+    expect(rameshMail.text).not.toContain('Meera Nair');
+    expect(rameshMail.html).not.toContain('Ananya Sharma');
+    expect(rameshMail.html).not.toContain('Meera Nair');
+    expect(rameshMail.html).not.toMatch(/Exemplary|Mentor Note|Gemini/i);
   });
 });

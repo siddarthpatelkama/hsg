@@ -28,6 +28,7 @@ import {
   isFirebaseWebConfigured,
   isFirebaseWebPushConfigured,
   registerDevicePushNotifications,
+  requestStartupPushPermissions,
 } from '../../services/firebaseClient';
 import {
   buildMonthlyReportXlsxBytes,
@@ -2881,5 +2882,34 @@ describe('Black-Box UI & End-to-End Flow Verification', () => {
       await screen.findByText(/Includes 1 from Firebase Archive/i)
     ).toBeTruthy();
     expect(screen.getByText('Firebase Archive')).toBeTruthy();
+  });
+
+  it('requestStartupPushPermissions prompts browser notification permission at startup cleanly without crashing', async () => {
+    const reqPermSpy = vi.fn().mockResolvedValue('granted');
+    const origNotification = (globalThis as { Notification?: unknown }).Notification;
+    try {
+      Object.defineProperty(globalThis, 'Notification', {
+        configurable: true,
+        writable: true,
+        value: {
+          permission: 'default',
+          requestPermission: reqPermSpy,
+        },
+      });
+      const res = await requestStartupPushPermissions();
+      expect(reqPermSpy).toHaveBeenCalledTimes(1);
+      expect(res.platform).toBe('web');
+      expect(['registered', 'unconfigured', 'unsupported']).toContain(res.status);
+    } finally {
+      if (origNotification === undefined) {
+        delete (globalThis as { Notification?: unknown }).Notification;
+      } else {
+        Object.defineProperty(globalThis, 'Notification', {
+          configurable: true,
+          writable: true,
+          value: origNotification,
+        });
+      }
+    }
   });
 });

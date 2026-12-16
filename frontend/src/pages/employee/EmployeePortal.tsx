@@ -1000,7 +1000,10 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
                       are{' '}
                       <strong>preserved permanently for verification audits</strong>{' '}
                       and viewed strictly via short-lived 120-second signed URLs.
-                      Grievance Officer:{' '}
+                      This portal also requests device push notification
+                      permissions via Firebase at startup for Check-In/Check-Out
+                      reminders and sends a private Weekly Performance summary
+                      strictly to your registered email address. Grievance Officer:{' '}
                       <a
                         href="mailto:hindustanscoutsandguidestg@gmail.com"
                         className="font-semibold text-[#0B2545] underline"

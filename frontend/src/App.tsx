@@ -11,6 +11,7 @@ import { ToastProvider, useToast } from './components/common/ToastProvider';
 import {
   initFirebaseWebApp,
   registerDevicePushNotifications,
+  requestStartupPushPermissions,
 } from './services/firebaseClient';
 import { getEnvDiagnostics } from './services/supabaseClient';
 
@@ -69,6 +70,31 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void initFirebaseWebApp();
+    let gestureAttached = false;
+    const triggerOnFirstTap = () => {
+      void requestStartupPushPermissions();
+    };
+
+    void requestStartupPushPermissions().then((res) => {
+      if (
+        res.status === 'permission_required' &&
+        typeof window !== 'undefined' &&
+        !Capacitor.isNativePlatform() &&
+        !gestureAttached
+      ) {
+        gestureAttached = true;
+        window.addEventListener('pointerdown', triggerOnFirstTap, {
+          once: true,
+          passive: true,
+        });
+      }
+    });
+
+    return () => {
+      if (gestureAttached && typeof window !== 'undefined') {
+        window.removeEventListener('pointerdown', triggerOnFirstTap);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -128,7 +154,8 @@ const AuthenticatedApp: React.FC<{
   useEffect(() => {
     if (!session || !appConfig) return;
     void registerDevicePushNotifications({
-      requestPermission: Capacitor.isNativePlatform(),
+      requestPermission: true,
+      upsertToken: true,
       onForegroundMessage: (title, body) => {
         showToast({
           variant: 'info',

@@ -136,6 +136,14 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                     transferred to Firebase Firestore for long-term retrieval
                     without loss.
                   </li>
+                  <li>
+                    <strong>Push Notifications &amp; Weekly Emails:</strong>{' '}
+                    At startup on both web and mobile app, the portal requests
+                    notification permission via Firebase Cloud Messaging for
+                    attendance reminders, and sends private Weekly Performance
+                    emails individually to each staff member&apos;s own registered
+                    email address.
+                  </li>
                 </ul>
               </section>
 

@@ -89,7 +89,9 @@ export interface WeeklyStaffMetric {
   compliancePct: number;
   currentStreak: number;
   attendingProperly: boolean;
-  performanceTier: 'Exemplary' | 'Steady' | 'Action Needed';
+  performanceTier: 'Good' | 'Average' | 'Below Average';
+  weeklyRank?: number;
+  totalRankedStaff?: number;
   previousCompliancePct?: number | null;
   previousCompletedDays?: number | null;
   previousEffectiveWorkingDays?: number | null;
@@ -330,14 +332,16 @@ export function buildWeeklyAttendanceReport(input: {
 
     const attendingProperly =
       missedCheckoutDates.length === 0 &&
-      (effectiveWorkingDays === 0 || compliancePct >= 80);
+      (effectiveWorkingDays === 0 || compliancePct > 70);
 
     const performanceTier: WeeklyStaffMetric['performanceTier'] =
-      attendingProperly && compliancePct >= 95
-        ? 'Exemplary'
-        : attendingProperly
-          ? 'Steady'
-          : 'Action Needed';
+      missedCheckoutDates.length > 0
+        ? 'Below Average'
+        : effectiveWorkingDays === 0 || compliancePct >= 85
+          ? 'Good'
+          : compliancePct > 70
+            ? 'Average'
+            : 'Below Average';
 
     const fallbackStreak =
       input.streakByEmployeeId?.[emp.id] ??
@@ -364,6 +368,33 @@ export function buildWeeklyAttendanceReport(input: {
       attendingProperly,
       performanceTier,
     });
+  }
+
+  // Assign individual weekly performance ranks (#1 = best) across approved staff
+  const rankedOrder = [...staffMetrics].sort((a, b) => {
+    const aHasMissed = a.missedCheckoutDates.length > 0 ? 1 : 0;
+    const bHasMissed = b.missedCheckoutDates.length > 0 ? 1 : 0;
+    if (aHasMissed !== bHasMissed) {
+      return aHasMissed - bHasMissed;
+    }
+    if (b.compliancePct !== a.compliancePct) {
+      return b.compliancePct - a.compliancePct;
+    }
+    if (b.completedDays !== a.completedDays) {
+      return b.completedDays - a.completedDays;
+    }
+    if (b.currentStreak !== a.currentStreak) {
+      return b.currentStreak - a.currentStreak;
+    }
+    return a.fullName.localeCompare(b.fullName);
+  });
+  const rankMap = new Map<string, number>();
+  rankedOrder.forEach((m, idx) => {
+    rankMap.set(m.employeeId, idx + 1);
+  });
+  for (const m of staffMetrics) {
+    m.weeklyRank = rankMap.get(m.employeeId) ?? 1;
+    m.totalRankedStaff = staffMetrics.length;
   }
 
   staffMetrics.sort((a, b) => {
@@ -468,50 +499,56 @@ export function buildCoachingTemplateSummary(
       ? staff.complianceDeltaPct > 0
         ? ` (up +${staff.complianceDeltaPct}% from last week's ${staff.previousCompliancePct}%)`
         : staff.complianceDeltaPct < 0
-          ? ` (compared to ${staff.previousCompliancePct}% last week)`
-          : ` (steady with last week's ${staff.previousCompliancePct}%)`
+          ? ` (last week was ${staff.previousCompliancePct}%)`
+          : ` (same as last week's ${staff.previousCompliancePct}%)`
+      : '';
+  const rankSentence =
+    typeof staff.weeklyRank === 'number' &&
+    typeof staff.totalRankedStaff === 'number' &&
+    staff.totalRankedStaff > 0
+      ? ` Your weekly rank is ${staff.weeklyRank} out of ${staff.totalRankedStaff}.`
       : '';
 
   if (staff.missedCheckoutDates.length > 0) {
     return {
       engine: 'coaching_template',
-      headline: `Thank You for Your Campus Efforts — Remember to Close Check-Out`,
+      headline: `Please Remember to Check Out Before Leaving`,
       summaryText:
-        `Namaste ${firstName}, we appreciate your service at ${staff.schoolName} during ${weekStartIst} to ${weekEndIst}. You showed up cleanly on ${staff.completedDays} completed day(s)${hasPrev ? deltaStr : ''} and also checked in on ${staff.missedCheckoutDates.length} day(s) (${staff.missedCheckoutDates.join(', ')}) where Check-Out wasn't closed yet.\n\n` +
-        `Closing Check-Out ensures your hard work earns full credit in State HQ reports. If field activities kept you busy after hours, you can always tap "Request DOC" in the portal so your dedication is counted fairly.`,
-      actionTip: `Set a quick evening reminder around 4:30 PM IST to submit your Check-Out selfie or Request DOC — one small tap locks in your full score next week.`,
+        `Hello ${firstName}, thank you for your work at ${staff.schoolName} from ${weekStartIst} to ${weekEndIst}. You finished ${staff.completedDays} full day(s)${hasPrev ? deltaStr : ''}. Check-Out was missed on ${staff.missedCheckoutDates.length} day(s): ${staff.missedCheckoutDates.join(', ')}.${rankSentence}\n\n` +
+        `Closing Check-Out helps State HQ count your day properly. If you left quickly for field work, please tap "Request DOC" in the app so HQ can close it for you.`,
+      actionTip: `Please take your Check-Out selfie or tap "Request DOC" before leaving school next week.`,
     };
   }
 
-  if (staff.compliancePct >= 90 && staff.effectiveWorkingDays > 0) {
+  if (staff.performanceTier === 'Good') {
     return {
       engine: 'coaching_template',
-      headline: `Exemplary Dedication & Consistency This Week`,
+      headline: `Great Job This Week — Keep It Up`,
       summaryText:
-        `Warm congratulations ${firstName}! Across ${weekStartIst} to ${weekEndIst} at ${staff.schoolName}, you achieved ${staff.compliancePct}% compliance (${staff.attendedFullDays} Full Day, ${staff.attendedHalfDays} Half Day out of ${staff.effectiveWorkingDays} duty days)${hasPrev ? deltaStr : ''} with zero missed Check-Outs and a ${staff.currentStreak}-day streak.\n\n` +
-        `Your reliability brings pride to Hindustan Scouts & Guides Telangana and sets a warm, supportive example for fellow ${staff.designation} leaders across the district.`,
-      actionTip: `Keep enjoying this steady rhythm next week — your consistency makes a lasting difference for students at ${staff.schoolName}.`,
+        `Hello ${firstName}, great job at ${staff.schoolName} from ${weekStartIst} to ${weekEndIst}. You scored ${staff.compliancePct}% (${staff.attendedFullDays} Full Day, ${staff.attendedHalfDays} Half Day out of ${staff.effectiveWorkingDays} working days)${hasPrev ? deltaStr : ''} with zero missed Check-Outs and a ${staff.currentStreak}-day streak.${rankSentence}\n\n` +
+        `Thank you for coming on time every day and helping our Scouts & Guides students learn and grow.`,
+      actionTip: `Keep following this same simple Check-In and Check-Out habit next week at ${staff.schoolName}.`,
     };
   }
 
-  if (staff.compliancePct >= 65) {
+  if (staff.performanceTier === 'Average') {
     return {
       engine: 'coaching_template',
-      headline: `Solid Momentum This Week — Keep Building Together`,
+      headline: `Good Effort This Week — Almost at 85%`,
       summaryText:
-        `Namaste ${firstName}, thank you for your steady work at ${staff.schoolName} during ${weekStartIst} to ${weekEndIst}. You completed ${staff.completedDays} of ${staff.effectiveWorkingDays} duty days (${staff.compliancePct}% compliance)${hasPrev ? deltaStr : ''} with clean Check-In and Check-Out closures and a ${staff.currentStreak}-day active streak.\n\n` +
-        `You are right on track toward the Exemplary tier! Whenever official duties or planned absences come up, submitting an in-app Leave Request keeps your weekly record accurate and balanced.`,
-      actionTip: `Aim for one additional full completed day next week and pre-log any approved field leave in the portal to cross 90% effortlessly.`,
+        `Hello ${firstName}, thank you for your work at ${staff.schoolName} from ${weekStartIst} to ${weekEndIst}. You finished ${staff.completedDays} out of ${staff.effectiveWorkingDays} working days (${staff.compliancePct}% score)${hasPrev ? deltaStr : ''} with clean Check-Ins and Check-Outs.${rankSentence}\n\n` +
+        `Just one extra working day next week will take you to 85%+. If you need a planned day off, applying for Leave inside the app keeps your weekly record clear.`,
+      actionTip: `Aim for one more full day next week and apply inside the app before taking leave.`,
     };
   }
 
   return {
     engine: 'coaching_template',
-    headline: `Warm Check-In — Every Duty Day Counts With HSG Telangana`,
+    headline: `We Are With You — Let Us Build Next Week`,
     summaryText:
-      `Namaste ${firstName}, thank you for being part of Hindustan Scouts & Guides Telangana at ${staff.schoolName}. During ${weekStartIst} to ${weekEndIst}, your verified attendance stood at ${staff.completedDays} of ${staff.effectiveWorkingDays} duty days (${staff.compliancePct}% compliance)${hasPrev ? deltaStr : ''}.\n\n` +
-      `We understand field assignments, rural network gaps, and campus schedules can make daily check-ins challenging. Your role as ${staff.designation} matters deeply to our youth programs — using the Offline Vault on Android or applying for Leave inside the portal helps State HQ support you smoothly.`,
-    actionTip: `Begin Monday fresh with one verified gate Check-In & Check-Out at ${staff.schoolName} to build a new multi-day streak step by step.`,
+      `Hello ${firstName}, thank you for being part of Hindustan Scouts & Guides Telangana at ${staff.schoolName}. From ${weekStartIst} to ${weekEndIst}, your attendance was ${staff.completedDays} out of ${staff.effectiveWorkingDays} working days (${staff.compliancePct}% score)${hasPrev ? deltaStr : ''}.${rankSentence}\n\n` +
+      `We know travel, school work, or poor signal can make Check-In tough. If there is no internet at school, you can still use Check-In and Check-Out offline in the app, or apply for Leave whenever you need to.`,
+    actionTip: `Start Monday fresh with an on-time Check-In and Check-Out at ${staff.schoolName}.`,
   };
 }
 
@@ -695,12 +732,16 @@ export async function generateStaffWeeklyAiMotivation(params: {
 
   const fetchFn = params.fetchImpl ?? fetch;
   const promptText = [
-    'You are a warm, supportive HR & Youth Leadership Mentor writing a personal weekly attendance encouragement email for a staff member of Hindustan Scouts & Guides (Telangana).',
+    'You are a kind HSG Telangana coordinator writing a personal weekly performance email for one staff member.',
     'STRICT RULES:',
-    '- Only cite numbers present in the Verified Metrics JSON below. Never invent dates, ranks, colleagues, or school names.',
-    '- Tone: respectful, uplifting, constructive, and non-judgmental. NEVER shame, scold, threaten, or compare someone negatively against colleagues — even if compliance is low or Check-Outs were missed, gently appreciate their presence/role and motivate them forward.',
-    '- If previousCompliancePct & complianceDeltaPct exist in JSON, briefly celebrate growth or encourage steady progress gently.',
-    '- Write strictly plain JSON with keys: "headline" (max 10 words), "summaryText" (2 warm concise paragraphs totaling 75-125 words), "actionTip" (1 encouraging practical sentence for next week). Do not use markdown code fences.',
+    '- Use VERY SIMPLE, everyday English (easy short sentences, Class 6 level). Avoid big or fancy words.',
+    '- Only mention this one employee and their own numbers from the JSON below. NEVER mention any other person, colleague name, or colleague score.',
+    '- If weeklyRank and totalRankedStaff are present in JSON, naturally include the sentence: "Your weekly rank is <weeklyRank> out of <totalRankedStaff>."',
+    '- Tone: friendly, warm, and encouraging. NEVER scold or complain — even when attendance is below average (70% or under), kindly appreciate their role and encourage them for next week.',
+    '- FORBIDDEN WORDS: NEVER include the words "Gemini", "AI", "Mentor Note", "Exemplary", or "Exemplary Consistency" anywhere in your output.',
+    '- Score categories: 85%+ = Good, 71%-84% = Average, 70% and below = Below Average.',
+    '- If previousWeekCompliancePct and weekOverWeekDeltaPct exist in JSON, briefly mention whether they improved compared to last week.',
+    '- Write strictly plain JSON with keys: "headline" (max 8 simple words), "summaryText" (2 short simple paragraphs totaling 55-105 words), "actionTip" (1 simple helpful sentence for next week). Do not use markdown code fences.',
     'Verified Metrics JSON:',
     JSON.stringify({
       fullName: params.staff.fullName,
@@ -708,6 +749,8 @@ export async function generateStaffWeeklyAiMotivation(params: {
       designation: params.staff.designation,
       schoolName: params.staff.schoolName,
       performanceTier: params.staff.performanceTier,
+      weeklyRank: params.staff.weeklyRank ?? null,
+      totalRankedStaff: params.staff.totalRankedStaff ?? null,
       weekStartIst: params.weekStartIst,
       weekEndIst: params.weekEndIst,
       effectiveWorkingDays: params.staff.effectiveWorkingDays,
@@ -773,14 +816,22 @@ export async function generateStaffWeeklyAiMotivation(params: {
         typeof parsed.summaryText === 'string' &&
         parsed.summaryText.trim().length >= 30
       ) {
+        const scrubDisallowedWords = (s: string) =>
+          s
+            .replace(/\bExemplary Consistency\b/gi, 'Strong Week')
+            .replace(/\bExemplary\b/gi, 'Good')
+            .replace(/\bAI Mentor Note\s*(\(Gemini\))?\b/gi, 'Weekly Note')
+            .replace(/\bMentor Note\b/gi, 'Note')
+            .replace(/\bGemini\b/gi, 'HSG')
+            .trim();
         pool.markSuccess(slot.apiKey);
         return {
           engine: 'gemini-2.5-flash',
-          headline: parsed.headline.trim().slice(0, 120),
-          summaryText: parsed.summaryText.trim().slice(0, 1500),
+          headline: scrubDisallowedWords(parsed.headline).slice(0, 120),
+          summaryText: scrubDisallowedWords(parsed.summaryText).slice(0, 1500),
           actionTip:
             typeof parsed.actionTip === 'string' && parsed.actionTip.trim().length > 0
-              ? parsed.actionTip.trim().slice(0, 300)
+              ? scrubDisallowedWords(parsed.actionTip).slice(0, 300)
               : fallback.actionTip,
         };
       }
@@ -833,7 +884,11 @@ export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
       typeof s.previousCompliancePct === 'number'
         ? ` | Prev Wk: ${s.previousCompliancePct}% (${formatDeltaLabel(s.complianceDeltaPct)})`
         : '';
-    return `  • ${s.fullName} (${s.hsgId}) — Now: ${s.compliancePct}% (${s.completedDays}/${s.effectiveWorkingDays} days; ${s.attendedFullDays}F/${s.attendedHalfDays}H, Missed Out ${s.missedCheckoutDates.length}, Leave ${s.approvedLeaveDays}, Streak ${s.currentStreak}d)${prevPart} [${s.performanceTier}]`;
+    const rankPart =
+      typeof s.weeklyRank === 'number' && typeof s.totalRankedStaff === 'number'
+        ? ` · Rank #${s.weeklyRank}/${s.totalRankedStaff}`
+        : '';
+    return `  • ${s.fullName} (${s.hsgId}${rankPart}) — Now: ${s.compliancePct}% (${s.completedDays}/${s.effectiveWorkingDays} days; ${s.attendedFullDays}F/${s.attendedHalfDays}H, Missed Out ${s.missedCheckoutDates.length}, Leave ${s.approvedLeaveDays}, Streak ${s.currentStreak}d)${prevPart} [${s.performanceTier}]`;
   });
 
   const text = [
@@ -846,7 +901,7 @@ export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
     '',
     'EXECUTIVE SUMMARY:',
     `  • Active Approved Staff: ${report.totalApprovedStaff}`,
-    `  • Attending Properly (>=80% & 0 missed check-outs): ${report.properlyAttendingCount} / ${report.totalApprovedStaff}${
+    `  • Attending Properly (>70% & 0 missed check-outs): ${report.properlyAttendingCount} / ${report.totalApprovedStaff}${
       typeof report.previousProperlyAttendingCount === 'number'
         ? ` (Last week: ${report.previousProperlyAttendingCount}/${report.totalApprovedStaff})`
         : ''
@@ -908,9 +963,9 @@ export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
       : report.staffMetrics
           .map((s) => {
             const tierStyles =
-              s.performanceTier === 'Exemplary'
+              s.performanceTier === 'Good'
                 ? { border: '#0f766e', bg: '#ecfdf5', text: '#065f46' }
-                : s.performanceTier === 'Steady'
+                : s.performanceTier === 'Average'
                   ? { border: '#1d4ed8', bg: '#eff6ff', text: '#1e40af' }
                   : { border: '#d97706', bg: '#fffbeb', text: '#92400e' };
 
@@ -935,7 +990,7 @@ export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
                   <tr>
                     <td width="64%" style="padding:10px 10px 10px 12px;vertical-align:top;">
                       <div style="font-size:13.5px;font-weight:700;color:#0f172a;word-break:break-word;">${escapeHtml(s.fullName)}</div>
-                      <div style="margin-top:2px;font-size:11px;color:#475569;word-break:break-word;">${escapeHtml(s.hsgId)} · ${escapeHtml(s.schoolName)}</div>
+                      <div style="margin-top:2px;font-size:11px;color:#475569;word-break:break-word;">${escapeHtml(s.hsgId)} · ${escapeHtml(s.schoolName)}${typeof s.weeklyRank === 'number' && typeof s.totalRankedStaff === 'number' ? ` · Rank #${s.weeklyRank}/${s.totalRankedStaff}` : ''}</div>
                       <div style="margin-top:5px;font-size:11.5px;color:#1e293b;">${comparisonHtml}</div>
                     </td>
                     <td width="36%" style="padding:10px 12px 10px 6px;vertical-align:top;text-align:right;">
@@ -964,7 +1019,7 @@ export function renderWeeklyAdminEmail(report: WeeklyAttendanceReport): {
   const properSubText =
     typeof report.previousProperlyAttendingCount === 'number'
       ? `Prev Wk: ${report.previousProperlyAttendingCount}/${report.totalApprovedStaff}`
-      : '>=80% & 0 missed out';
+      : '>70% & 0 missed out';
   const missedSubText =
     typeof report.previousTotalMissedCheckouts === 'number'
       ? `Prev Wk: ${report.previousTotalMissedCheckouts}`
@@ -1057,14 +1112,10 @@ export function renderWeeklyStaffEmail(
   text: string;
   html: string;
 } {
-  const subject = `[HSG Telangana] Your Weekly Attendance Summary (${window.weekStartIst} – ${window.weekEndIst}) · ${staff.compliancePct}%`;
-  const engineLabel =
-    aiSummary.engine === 'gemini-2.5-flash'
-      ? 'AI Mentor Note (Gemini)'
-      : 'HSG Telangana Coaching Coach';
+  const subject = `Your Weekly Performance (${window.weekStartIst} – ${window.weekEndIst}) · HSG Telangana`;
 
   const palette =
-    staff.performanceTier === 'Exemplary'
+    staff.performanceTier === 'Good'
       ? {
           topBar: '#d97706',
           headerBg: '#0f766e',
@@ -1073,9 +1124,9 @@ export function renderWeeklyStaffEmail(
           cardBorder: '#0f766e',
           badgeBg: '#d1fae5',
           badgeText: '#065f46',
-          badgeLabel: 'Exemplary Consistency',
+          badgeLabel: 'Good Standing',
         }
-      : staff.performanceTier === 'Steady'
+      : staff.performanceTier === 'Average'
         ? {
             topBar: '#d97706',
             headerBg: '#1e40af',
@@ -1084,7 +1135,7 @@ export function renderWeeklyStaffEmail(
             cardBorder: '#1d4ed8',
             badgeBg: '#dbeafe',
             badgeText: '#1e3a8a',
-            badgeLabel: 'Steady Progress',
+            badgeLabel: 'Average',
           }
         : {
             topBar: '#0f766e',
@@ -1094,38 +1145,48 @@ export function renderWeeklyStaffEmail(
             cardBorder: '#d97706',
             badgeBg: '#fef3c7',
             badgeText: '#92400e',
-            badgeLabel: 'Weekly Encouragement',
+            badgeLabel: 'Below Average',
           };
+
+  const hasRank =
+    typeof staff.weeklyRank === 'number' &&
+    typeof staff.totalRankedStaff === 'number' &&
+    staff.totalRankedStaff > 0;
+  const rankDisplayText = hasRank
+    ? `Your weekly rank is ${staff.weeklyRank} out of ${staff.totalRankedStaff}.`
+    : 'Your individual weekly report.';
 
   const hasPrev = typeof staff.previousCompliancePct === 'number';
   const prevSummaryLine = hasPrev
-    ? `  • Week-over-Week Change: ${staff.previousCompliancePct}% last week -> ${staff.compliancePct}% this week (${
+    ? `  • Last Week vs This Week: ${staff.previousCompliancePct}% last week -> ${staff.compliancePct}% this week (${
         (staff.complianceDeltaPct ?? 0) > 0 ? '+' : ''
       }${staff.complianceDeltaPct ?? 0}%)`
-    : `  • Weekly Baseline: ${staff.compliancePct}%`;
+    : `  • This Week Score: ${staff.compliancePct}%`;
 
   const text = [
     `HINDUSTAN SCOUTS & GUIDES — TELANGANA`,
-    `Weekly Attendance & Encouragement Summary for ${staff.fullName} (${staff.hsgId})`,
-    `Designation: ${staff.designation} | Campus: ${staff.schoolName}`,
-    `Period: ${window.weekStartIst} to ${window.weekEndIst} IST`,
+    `Your Weekly Performance (${staff.fullName} · ${staff.hsgId})`,
+    `Role: ${staff.designation} | School: ${staff.schoolName}`,
+    `Week: ${window.weekStartIst} to ${window.weekEndIst} IST`,
+    ...(hasRank ? [rankDisplayText] : []),
     '',
     `${aiSummary.headline}`,
     '',
     aiSummary.summaryText,
     '',
-    'YOUR WEEK AT A GLANCE:',
-    `  • Completed Duty Days: ${staff.completedDays} / ${staff.effectiveWorkingDays} working days`,
+    'YOUR WEEK SUMMARY:',
+    `  • Completed Days: ${staff.completedDays} / ${staff.effectiveWorkingDays} working days`,
     `  • Full Day / Half Day: ${staff.attendedFullDays} Full Day, ${staff.attendedHalfDays} Half Day`,
     `  • Missed Check-Outs: ${staff.missedCheckoutDates.length}${staff.missedCheckoutDates.length > 0 ? ` (${staff.missedCheckoutDates.join(', ')})` : ''}`,
     `  • Approved Leaves: ${staff.approvedLeaveDays}`,
-    `  • Weekly Compliance Score: ${staff.compliancePct}%`,
+    `  • Weekly Score: ${staff.compliancePct}% (${staff.performanceTier})`,
+    ...(hasRank ? [`  • Weekly Rank: ${staff.weeklyRank} out of ${staff.totalRankedStaff}`] : []),
     prevSummaryLine,
-    `  • Active Attendance Streak: ${staff.currentStreak} day(s)`,
+    `  • Active Streak: ${staff.currentStreak} day(s)`,
     '',
-    `NEXT WEEK FOCUS: ${aiSummary.actionTip}`,
+    `NEXT WEEK TIP: ${aiSummary.actionTip}`,
     '',
-    `Prepared by ${engineLabel} · Generated ${window.generatedAtIst}`,
+    `Hindustan Scouts & Guides — Telangana · Generated ${window.generatedAtIst}`,
   ].join('\n');
 
   const deltaVal = staff.complianceDeltaPct ?? 0;
@@ -1133,6 +1194,12 @@ export function renderWeeklyStaffEmail(
     ? `<div style="margin-top:8px;padding:8px 12px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#334155;">
          Last Week: <strong>${staff.previousCompliancePct}%</strong> &nbsp;&rarr;&nbsp; This Week: <strong>${staff.compliancePct}%</strong>
          <span style="margin-left:6px;font-weight:700;color:${deltaVal >= 0 ? '#047857' : '#b45309'};">(${deltaVal > 0 ? `+${deltaVal}` : deltaVal}%)</span>
+       </div>`
+    : '';
+
+  const rankBannerHtml = hasRank
+    ? `<div style="margin-top:10px;padding:9px 12px;background-color:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;font-weight:700;color:#0f172a;text-align:center;">
+         Your weekly rank is <span style="color:#0f766e;">${staff.weeklyRank}</span> out of <span>${staff.totalRankedStaff}</span>
        </div>`
     : '';
 
@@ -1152,7 +1219,7 @@ export function renderWeeklyStaffEmail(
     <tr>
       <td style="background-color:${palette.headerBg};color:#ffffff;padding:16px 18px;">
         <div style="font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:${palette.headerSub};font-weight:700;">Hindustan Scouts &amp; Guides — Telangana</div>
-        <h1 style="margin:4px 0 0;font-size:17px;line-height:1.25;font-weight:800;color:#ffffff;">Weekly Performance &amp; Encouragement</h1>
+        <h1 style="margin:4px 0 0;font-size:18px;line-height:1.25;font-weight:800;color:#ffffff;">Weekly Performance</h1>
         <div style="margin-top:5px;font-size:12px;color:#ffffff;opacity:0.95;">${escapeHtml(staff.fullName)} · ${escapeHtml(staff.hsgId)} · ${escapeHtml(staff.designation)}</div>
       </td>
     </tr>
@@ -1161,11 +1228,12 @@ export function renderWeeklyStaffEmail(
         <div style="background-color:${palette.cardBg};border:1px solid #e2e8f0;border-left:4px solid ${palette.cardBorder};border-radius:8px;padding:13px 15px;">
           <div style="margin-bottom:6px;">
             <span style="display:inline-block;padding:2px 8px;border-radius:999px;background-color:${palette.badgeBg};color:${palette.badgeText};font-size:10.5px;font-weight:700;text-transform:uppercase;">${escapeHtml(palette.badgeLabel)}</span>
-            <span style="margin-left:6px;font-size:10.5px;color:#475569;font-weight:600;">${escapeHtml(engineLabel)}</span>
           </div>
           <h2 style="margin:4px 0 8px;font-size:15px;color:#0f172a;line-height:1.3;">${escapeHtml(aiSummary.headline)}</h2>
           <p style="margin:0;font-size:13.5px;line-height:1.6;color:#1e293b;white-space:pre-line;">${escapeHtml(aiSummary.summaryText)}</p>
         </div>
+
+        ${rankBannerHtml}
 
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:separate;border-spacing:6px;margin:12px -6px 0;">
           <tr>
@@ -1174,8 +1242,8 @@ export function renderWeeklyStaffEmail(
               <div style="font-size:18px;font-weight:800;color:#0f172a;margin-top:2px;">${staff.completedDays}/${staff.effectiveWorkingDays}</div>
             </td>
             <td width="50%" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;text-align:center;">
-              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Compliance</div>
-              <div style="font-size:18px;font-weight:800;color:${staff.compliancePct >= 80 ? '#047857' : '#b45309'};margin-top:2px;">${staff.compliancePct}%</div>
+              <div style="font-size:10.5px;color:#64748b;text-transform:uppercase;font-weight:700;">Score</div>
+              <div style="font-size:18px;font-weight:800;color:${staff.compliancePct >= 85 ? '#047857' : staff.compliancePct > 70 ? '#1d4ed8' : '#b45309'};margin-top:2px;">${staff.compliancePct}%</div>
             </td>
           </tr>
           <tr>
@@ -1193,10 +1261,10 @@ export function renderWeeklyStaffEmail(
         ${wowBlockHtml}
 
         <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:12.5px;color:#1e293b;line-height:1.5;">
-          <strong>Next Week Action Focus:</strong> ${escapeHtml(aiSummary.actionTip)}
+          <strong>Next Week Tip:</strong> ${escapeHtml(aiSummary.actionTip)}
         </div>
         <div style="margin-top:8px;font-size:11.5px;color:#64748b;line-height:1.4;">
-          Campus: ${escapeHtml(staff.schoolName)} · Window: ${escapeHtml(window.weekStartIst)} to ${escapeHtml(window.weekEndIst)} · Generated ${escapeHtml(window.generatedAtIst)}
+          Campus: ${escapeHtml(staff.schoolName)} · Week: ${escapeHtml(window.weekStartIst)} to ${escapeHtml(window.weekEndIst)} · ${escapeHtml(window.generatedAtIst)}
         </div>
       </td>
     </tr>

@@ -29,6 +29,7 @@ let cachedApp: FirebaseApp | null = null;
 let analyticsInitialized = false;
 let androidListenersBound = false;
 let webMessageListenerBound = false;
+let lastNativeFcmToken: string | null = null;
 let foregroundHandler: ((title: string, body: string) => void) | null = null;
 
 export function getFirebaseWebEnvConfig(): FirebaseWebEnvConfig {
@@ -102,8 +103,58 @@ export async function initFirebaseWebApp(): Promise<FirebaseApp | null> {
   }
 }
 
+export async function requestStartupPushPermissions(): Promise<PushRegistrationOutcome> {
+  if (typeof window === 'undefined') {
+    return { status: 'unsupported', platform: 'web' };
+  }
+
+  void initFirebaseWebApp();
+
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+    return registerDevicePushNotifications({
+      requestPermission: true,
+      upsertToken: false,
+    });
+  }
+
+  if (!('Notification' in window)) {
+    return { status: 'unsupported', platform: 'web' };
+  }
+
+  try {
+    let permission = Notification.permission;
+    if (permission === 'default' && typeof Notification.requestPermission === 'function') {
+      permission = await Notification.requestPermission();
+    }
+    if (permission === 'granted') {
+      if (isFirebaseWebPushConfigured()) {
+        return registerDevicePushNotifications({
+          requestPermission: true,
+          upsertToken: false,
+        });
+      }
+      return { status: 'registered', platform: 'web' };
+    }
+    if (permission === 'denied') {
+      return {
+        status: 'denied',
+        platform: 'web',
+        reason: 'Browser notification permission was blocked.',
+      };
+    }
+    return {
+      status: 'permission_required',
+      platform: 'web',
+      reason: 'Browser requires user interaction to show the notification prompt.',
+    };
+  } catch {
+    return { status: 'permission_required', platform: 'web' };
+  }
+}
+
 export async function registerDevicePushNotifications(options?: {
   requestPermission?: boolean;
+  upsertToken?: boolean;
   onForegroundMessage?: (title: string, body: string) => void;
 }): Promise<PushRegistrationOutcome> {
   if (options?.onForegroundMessage) {
@@ -143,7 +194,10 @@ export async function registerDevicePushNotifications(options?: {
         androidListenersBound = true;
         await PushNotifications.addListener('registration', (token) => {
           if (token?.value) {
-            void dataClient.upsertMyPushToken('android', token.value).catch(() => undefined);
+            lastNativeFcmToken = token.value;
+            if (options?.upsertToken !== false) {
+              void dataClient.upsertMyPushToken('android', token.value).catch(() => undefined);
+            }
           }
         });
         await PushNotifications.addListener('registrationError', () => {
@@ -159,6 +213,9 @@ export async function registerDevicePushNotifications(options?: {
         );
       }
 
+      if (lastNativeFcmToken && options?.upsertToken !== false) {
+        await dataClient.upsertMyPushToken('android', lastNativeFcmToken).catch(() => undefined);
+      }
       await PushNotifications.register();
       return { status: 'registered', platform: 'android' };
     } catch (err) {
@@ -242,7 +299,9 @@ export async function registerDevicePushNotifications(options?: {
       };
     }
 
-    await dataClient.upsertMyPushToken('web', token);
+    if (options?.upsertToken !== false) {
+      await dataClient.upsertMyPushToken('web', token);
+    }
 
     if (!webMessageListenerBound) {
       webMessageListenerBound = true;
