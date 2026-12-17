@@ -286,6 +286,7 @@ export interface SupabaseAdminClient {
   ) => Promise<SelfieCleanupResult>;
   sendNightlyHqDigest: (input?: {
     force?: boolean;
+    nowOverride?: Date;
   }) => Promise<NightlyDigestResult>;
   sendTestEmails: (input?: {
     recipients?: string[];
@@ -326,6 +327,7 @@ export interface SupabaseAdminClient {
     title?: string;
     body?: string;
     route?: string;
+    force?: boolean;
     nowOverride?: Date;
   }) => Promise<PushDispatchSummary>;
   dispatchCheckoutProximityAlert?: (input: {
@@ -949,6 +951,7 @@ export function createSupabaseAdminClient(
 
   const sendNightlyHqDigest = async (input?: {
     force?: boolean;
+    nowOverride?: Date;
   }): Promise<NightlyDigestResult> => {
     const { url, key } = getCreds();
     if (!url || !key) {
@@ -957,7 +960,23 @@ export function createSupabaseAdminClient(
       );
     }
 
-    const todayIst = getServerTimePayload().istDate;
+    const timePayload = getServerTimePayload(input?.nowOverride);
+    const todayIst = timePayload.istDate;
+    if (!input?.force && timePayload.istTime < '19:30:00') {
+      return {
+        ok: true,
+        skipped: true,
+        reason: `Nightly HQ digest only runs after end-of-day (>= 19:30 IST; current time is ${timePayload.istTime} IST). Set your cron-job.org timezone to Asia/Kolkata.`,
+        ist_date: todayIst,
+        recipients: [],
+        approved_staff: 0,
+        present_full: 0,
+        present_half: 0,
+        absent_count: 0,
+        unresolved_alerts: 0,
+      };
+    }
+
     if (!input?.force && lastSentDigestIstDate === todayIst) {
       return {
         ok: true,
@@ -1364,12 +1383,25 @@ export function createSupabaseAdminClient(
     );
   };
 
+  const PUSH_SLOT_ALLOWED_WINDOWS: Record<
+    string,
+    { start: string; end: string }
+  > = {
+    checkin_830: { start: '08:25:00', end: '08:59:59' },
+    checkin_900: { start: '08:55:00', end: '09:14:59' },
+    checkin_915: { start: '09:10:00', end: '09:27:59' },
+    checkin_928: { start: '09:23:00', end: '09:40:00' },
+    checkout_1530: { start: '15:25:00', end: '16:25:00' },
+    checkout_1630: { start: '16:25:00', end: '17:15:00' },
+  };
+
   const dispatchPushReminder = async (input: {
     targetRole: 'admin' | 'staff';
     slot?: PushReminderSlot;
     title?: string;
     body?: string;
     route?: string;
+    force?: boolean;
     nowOverride?: Date;
   }): Promise<PushDispatchSummary> => {
     const { url, key } = getCreds();
@@ -1401,6 +1433,34 @@ export function createSupabaseAdminClient(
         resolvedSlot = 'checkout_1630';
       } else {
         resolvedSlot = undefined;
+      }
+    }
+
+    if (
+      !input.force &&
+      resolvedSlot &&
+      PUSH_SLOT_ALLOWED_WINDOWS[resolvedSlot]
+    ) {
+      const win = PUSH_SLOT_ALLOWED_WINDOWS[resolvedSlot];
+      if (istTime < win.start || istTime > win.end) {
+        const fbStatusEarly = firebaseClient.getStatus();
+        return {
+          ok: true,
+          configured: fbStatusEarly.configured,
+          skipped: true,
+          reason: `Push slot ${resolvedSlot} skipped at ${istTime} IST (allowed ${win.start}-${win.end} IST). Set cron-job.org timezone to Asia/Kolkata.`,
+          slot: resolvedSlot,
+          target_role: input.targetRole,
+          target_tokens: 0,
+          eligible_staff_count: 0,
+          fcm: {
+            ok: true,
+            configured: fbStatusEarly.configured,
+            sentCount: 0,
+            failedCount: 0,
+            skippedReason: 'Outside IST reminder window.',
+          },
+        };
       }
     }
 

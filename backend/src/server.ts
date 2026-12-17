@@ -55,8 +55,8 @@ const PUSH_CRON_WINDOWS: Array<{
   { slot: 'checkin_900', startIst: '09:00:00', endIst: '09:15:00' },
   { slot: 'checkin_915', startIst: '09:15:00', endIst: '09:28:00' },
   { slot: 'checkin_928', startIst: '09:28:00', endIst: '10:00:00' },
-  { slot: 'checkout_1530', startIst: '15:35:00', endIst: '16:30:00' },
-  { slot: 'checkout_1630', startIst: '16:30:00', endIst: '18:00:00' },
+  { slot: 'checkout_1530', startIst: '15:35:00', endIst: '16:25:00' },
+  { slot: 'checkout_1630', startIst: '16:30:00', endIst: '17:15:00' },
 ];
 const DEFAULT_PRODUCTION_ORIGINS = [
   'https://hindusthanscoutsandguidestg.onvoroa.com',
@@ -916,6 +916,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         title?: unknown;
         body?: unknown;
         route?: unknown;
+        force?: unknown;
       } = {};
       try {
         body = await readJsonBody<{
@@ -924,6 +925,7 @@ export function createAppServer(options: AppServerOptions = {}): Server {
           title?: unknown;
           body?: unknown;
           route?: unknown;
+          force?: unknown;
         }>(req);
       } catch {
         // Optional body
@@ -970,6 +972,8 @@ export function createAppServer(options: AppServerOptions = {}): Server {
         title: typeof body.title === 'string' ? body.title : undefined,
         body: typeof body.body === 'string' ? body.body : undefined,
         route: typeof body.route === 'string' ? body.route : undefined,
+        force:
+          parsedUrl.searchParams.get('force') === 'true' || Boolean(body.force),
       };
 
       if (runAsync) {

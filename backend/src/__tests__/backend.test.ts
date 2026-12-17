@@ -1049,6 +1049,13 @@ describe('backend hardening: strict CORS, rate limiting, Admin JWT, rollup cron 
         expect(deletedStorageBodies).toHaveLength(0);
         expect(patchedRecords).toHaveLength(0);
 
+        const earlySkip = await adminSvc.sendNightlyHqDigest({
+          nowOverride: new Date('2026-12-16T20:10:00.000Z'), // 01:40:00 IST Dec 17
+        });
+        expect(earlySkip.skipped).toBe(true);
+        expect(earlySkip.reason).toMatch(/19:30 IST/i);
+        expect(sentEmails).toHaveLength(0);
+
         const digestRes = await fetch(`${base}/api/jobs/nightly-digest`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-cron-secret': 'cron-123' },
@@ -2528,7 +2535,17 @@ describe('Firebase timed push reminders, working-day/leave filters, checkout pro
       body: "Don't forget to check out and leave.",
     });
 
-    // 5. Holiday skips completely without sending FCM
+    // 5. Mistimed UTC cron trigger at 14:00 IST (08:30 UTC) for checkin_830 skips safely without buzzing staff
+    const resMistimed830 = await client.dispatchPushReminder!({
+      targetRole: 'staff',
+      slot: 'checkin_830',
+      nowOverride: new Date('2026-12-14T08:30:00.000Z'),
+    });
+    expect(resMistimed830.skipped).toBe(true);
+    expect(resMistimed830.target_tokens).toBe(0);
+    expect(fcmPayloads.length).toBe(4);
+
+    // 6. Holiday skips completely without sending FCM
     isHolidayToday = true;
     const resHoliday = await client.dispatchPushReminder!({
       targetRole: 'staff',
