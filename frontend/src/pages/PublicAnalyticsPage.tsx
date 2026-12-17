@@ -1,13 +1,29 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
-  CheckCircle2,
+  ArrowRight,
+  BadgeCheck,
+  CalendarDays,
+  Camera,
+  ChevronDown,
+  Clock3,
+  Command,
+  Compass,
   Database,
   EyeOff,
-  Lock,
+  Fingerprint,
+  LayoutDashboard,
+  Map,
   RefreshCw,
-  SlidersHorizontal,
+  Search,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Users,
+  X,
+  Zap,
 } from 'lucide-react';
 import type { PublicAnalyticsSummary } from '../types/domain';
 import { dataClient } from '../services/dataClient';
@@ -23,43 +39,56 @@ export interface PublicAnalyticsPageProps {
   onOpenLegal?: (doc: 'privacy' | 'terms') => void;
 }
 
-function formatHourRange12(hour24: number): string {
+function formatHour(hour24: number): string {
   const period = hour24 >= 12 ? 'PM' : 'AM';
-  const h12 = hour24 % 12 || 12;
-  return `${h12} ${period}`;
+  const hour12 = hour24 % 12 || 12;
+  return hour12 + ' ' + period;
+}
+
+function safePercent(value: number | undefined): number {
+  return Math.max(0, Math.min(100, Number(value) || 0));
+}
+
+function formatNumber(value: number | undefined): string {
+  return (value ?? 0).toLocaleString('en-IN');
 }
 
 export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
   onNavigateHome,
   onOpenLegal,
 }) => {
-  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+  const [selectedMonth, setSelectedMonth] = useState(() =>
     getIstDateString().slice(0, 7)
   );
   const [summary, setSummary] = useState<PublicAnalyticsSummary | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [screenshotMode, setScreenshotMode] = useState<boolean>(false);
-  const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
+  const [cleanView, setCleanView] = useState(false);
+  const [activeDayIndex, setActiveDayIndex] = useState<number | null>(null);
+  const [activeSection, setActiveSection] = useState('overview');
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState('');
+  const [commandIndex, setCommandIndex] = useState(0);
+  const commandInputRef = useRef<HTMLInputElement>(null);
 
   const loadAnalytics = useCallback(async (month: string) => {
     setLoading(true);
     setError(null);
-    const traceHandle = startFirebasePerfTrace('public_analytics_fetch');
+    const trace = startFirebasePerfTrace('public_analytics_fetch');
     try {
-      const res = await dataClient.getPublicAnalyticsSummary(month);
-      setSummary(res);
-      setHoveredDayIndex(
-        res.daily_pulse.length > 0 ? res.daily_pulse.length - 1 : null
+      const result = await dataClient.getPublicAnalyticsSummary(month);
+      setSummary(result);
+      setActiveDayIndex(
+        result.daily_pulse.length > 0 ? result.daily_pulse.length - 1 : null
       );
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to load aggregated state analytics.'
+          : 'Unable to load the aggregated operations report.'
       );
     } finally {
-      traceHandle.stop();
+      trace.stop();
       setLoading(false);
     }
   }, []);
@@ -70,667 +99,961 @@ export const PublicAnalyticsPage: React.FC<PublicAnalyticsPageProps> = ({
 
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
-    const prevTitle = document.title;
-    document.title =
-      'Operations & App Usage Analytics · Hindustan Scouts & Guides Telangana';
+    const previousTitle = document.title;
+    document.title = 'Field Signal · HSG Telangana Operations';
     return () => {
-      document.title = prevTitle;
+      document.title = previousTitle;
     };
+  }, []);
+
+  useEffect(() => {
+    const onShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandQuery('');
+        setCommandIndex(0);
+        setCommandOpen(true);
+      } else if (event.key === 'Escape') {
+        setCommandOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onShortcut, true);
+    return () => window.removeEventListener('keydown', onShortcut, true);
+  }, []);
+
+  useEffect(() => {
+    if (commandOpen) {
+      window.requestAnimationFrame(() => commandInputRef.current?.focus());
+    }
+  }, [commandOpen]);
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const current = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (current) setActiveSection(current.target.id);
+      },
+      { rootMargin: '-16% 0px -69% 0px', threshold: [0, 0.1, 0.35] }
+    );
+    ['overview', 'attendance', 'districts', 'verification', 'systems'].forEach(
+      (id) => {
+        const node = document.getElementById(id);
+        if (node) observer.observe(node);
+      }
+    );
+    return () => observer.disconnect();
   }, []);
 
   const kpis = summary?.kpis;
   const dailyPulse = summary?.daily_pulse ?? [];
   const districtRows = summary?.district_summary ?? [];
   const hourlyCadence = summary?.hourly_cadence ?? [];
-
-  const activeDayDetail = useMemo(() => {
-    if (dailyPulse.length === 0) return null;
-    const idx =
-      hoveredDayIndex !== null &&
-      hoveredDayIndex >= 0 &&
-      hoveredDayIndex < dailyPulse.length
-        ? hoveredDayIndex
-        : dailyPulse.length - 1;
-    return dailyPulse[idx] ?? null;
-  }, [dailyPulse, hoveredDayIndex]);
-
+  const totalAppSessions =
+    (kpis?.app_opens_month ?? 0) + (kpis?.app_resumes_month ?? 0);
   const maxDailyCheckins = useMemo(
-    () => Math.max(1, ...dailyPulse.map((d) => d.checkins)),
+    () => Math.max(1, ...dailyPulse.map((day) => day.checkins)),
     [dailyPulse]
   );
-
-  const maxHourlyVal = useMemo(
+  const maxHourlyActivity = useMemo(
     () =>
       Math.max(
         1,
-        ...hourlyCadence.map((h) => Math.max(h.checkins, h.checkouts))
+        ...hourlyCadence.map((slot) =>
+          Math.max(slot.checkins, slot.checkouts)
+        )
       ),
     [hourlyCadence]
   );
+  const activeDay = useMemo(() => {
+    if (!dailyPulse.length) return null;
+    const index =
+      activeDayIndex !== null &&
+      activeDayIndex >= 0 &&
+      activeDayIndex < dailyPulse.length
+        ? activeDayIndex
+        : dailyPulse.length - 1;
+    return dailyPulse[index] ?? null;
+  }, [activeDayIndex, dailyPulse]);
 
-  const totalAppSessions =
-    (kpis?.app_opens_month ?? 0) + (kpis?.app_resumes_month ?? 0);
+  const jumpTo = (id: string) => {
+    setCommandOpen(false);
+    setActiveSection(id);
+    if (id === 'systems') {
+      document.getElementById('systems')?.setAttribute('open', '');
+    }
+    document.getElementById(id)?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+    });
+  };
+
+  const openCommand = () => {
+    setCommandQuery('');
+    setCommandIndex(0);
+    setCommandOpen(true);
+  };
+
+  const actions = [
+    {
+      label: 'Overview',
+      detail: 'Return to the field signal',
+      icon: LayoutDashboard,
+      run: () => jumpTo('overview'),
+    },
+    {
+      label: 'Attendance rhythm',
+      detail: 'See completed and pending shifts',
+      icon: Activity,
+      run: () => jumpTo('attendance'),
+    },
+    {
+      label: 'District atlas',
+      detail: 'Explore the Telangana coverage map',
+      icon: Map,
+      run: () => jumpTo('districts'),
+    },
+    {
+      label: 'Verification quality',
+      detail: 'Camera, geofence, and liveness metrics',
+      icon: ShieldCheck,
+      run: () => jumpTo('verification'),
+    },
+    {
+      label: 'System and security signals',
+      detail: 'Alerts, telemetry, and device readiness',
+      icon: Database,
+      run: () => jumpTo('systems'),
+    },
+    {
+      label: 'Choose another month',
+      detail: 'Change the report period',
+      icon: CalendarDays,
+      run: () => {
+        setCommandOpen(false);
+        window.setTimeout(
+          () => document.getElementById('field-month')?.focus(),
+          0
+        );
+      },
+    },
+    {
+      label: 'Refresh live data',
+      detail: 'Fetch an updated aggregate snapshot',
+      icon: RefreshCw,
+      run: () => {
+        setCommandOpen(false);
+        void loadAnalytics(selectedMonth);
+      },
+    },
+    {
+      label: 'Open attendance portal',
+      detail: 'Return to sign in',
+      icon: ArrowLeft,
+      run: () => {
+        setCommandOpen(false);
+        onNavigateHome();
+      },
+    },
+  ];
+  const filteredActions = actions.filter((action) =>
+    (action.label + ' ' + action.detail)
+      .toLowerCase()
+      .includes(commandQuery.trim().toLowerCase())
+  );
+
+  const navGroups = [
+    {
+      label: 'FIELD OPERATIONS',
+      items: [
+        { id: 'overview', label: 'Field signal', icon: Compass },
+        { id: 'attendance', label: 'Attendance rhythm', icon: Activity },
+      ],
+    },
+    {
+      label: 'TERRITORY',
+      items: [{ id: 'districts', label: 'District atlas', icon: Map }],
+    },
+    {
+      label: 'TRUST & SYSTEMS',
+      items: [
+        { id: 'verification', label: 'Verification', icon: ShieldCheck },
+        { id: 'systems', label: 'System health', icon: Database },
+      ],
+    },
+  ];
+
+  const navButtonClass = (id: string) =>
+    'field-nav-link ' + (activeSection === id ? 'is-active' : '');
+
+  const checkinCount = kpis?.total_checkins ?? 0;
+  const completedCount = kpis?.completed_shifts ?? 0;
+  const pendingCount = kpis?.pending_checkout_count ?? 0;
+  const completionRate = safePercent(kpis?.shift_completion_rate_pct);
 
   return (
-    <div
-      data-testid="public-analytics-page"
-      className="safe-page-shell min-h-[100dvh] bg-[#FBFBFA] text-[#111827]"
-    >
-      {/* Minimal Single-Row Header */}
-      {!screenshotMode && (
-        <header className="border-b border-[#EAEAEA] bg-white">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-8">
-            <div className="flex min-w-0 items-center gap-3">
-              <img
-                src="/logos/hsg-telangana-logo.png"
-                alt="Hindustan Scouts & Guides Telangana Crest"
-                className="h-9 w-9 shrink-0 object-contain"
-              />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold tracking-tight text-[#0B2545]">
-                  Hindustan Scouts &amp; Guides, Telangana
-                </p>
-                <p className="truncate text-xs text-slate-500">
-                  Live Attendance &amp; App Usage Analytics
-                </p>
-              </div>
+    <div className="safe-page-shell field-observatory" data-testid="public-analytics-page">
+      {!cleanView && (
+        <header className="field-topbar">
+          <div className="field-topbar-inner">
+            <div className="field-brand">
+              <span className="field-crest">
+                <img
+                  src="/logos/hsg-telangana-logo.png"
+                  alt="Hindustan Scouts & Guides Telangana"
+                />
+              </span>
+              <span className="field-brand-copy">
+                <strong>HSG / TELANGANA</strong>
+                <span>FIELD SIGNAL · OPERATIONS</span>
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="sr-only" htmlFor="public-analytics-month">
+            <button
+              type="button"
+              data-testid="analytics-command-search"
+              className="field-command-trigger"
+              aria-label="Search report actions. Press Command-K or Control-K."
+              onClick={openCommand}
+            >
+              <Search className="h-4 w-4" />
+              <span>Find a signal or action</span>
+              <span className="field-shortcuts">
+                <kbd>⌘ K</kbd>
+                <kbd>Ctrl K</kbd>
+              </span>
+            </button>
+
+            <div className="field-topbar-actions">
+              <label htmlFor="field-month" className="sr-only">
                 Select analytics month
               </label>
               <input
-                id="public-analytics-month"
+                id="field-month"
                 type="month"
                 value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="rounded-md border border-[#EAEAEA] bg-[#FBFBFA] px-3 py-1.5 font-mono text-xs font-medium text-[#111827] focus:border-[#0B2545] focus:bg-white focus:outline-none"
+                onChange={(event) => setSelectedMonth(event.target.value)}
+                className="field-month-input"
               />
               <button
                 type="button"
+                aria-label="Refresh public analytics"
                 onClick={() => void loadAnalytics(selectedMonth)}
                 disabled={loading}
-                aria-label="Refresh public analytics"
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#EAEAEA] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+                className="field-icon-button"
+                title="Refresh live analytics"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
-                />
-                <span className="hidden sm:inline">Refresh</span>
+                <RefreshCw className={loading ? 'animate-spin' : ''} />
+                <span>Refresh</span>
               </button>
               <button
                 type="button"
                 data-testid="toggle-screenshot-mode-btn"
-                onClick={() => setScreenshotMode(true)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#EAEAEA] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-[#FBFBFA]"
-                title="Hide navigation bar for clean analytics view"
+                onClick={() => setCleanView(true)}
+                className="field-icon-button field-clean-button"
+                title="Hide navigation for a presentation view"
               >
-                <EyeOff className="h-3.5 w-3.5 text-slate-500" />
-                Clean View
+                <EyeOff />
+                <span>Present</span>
               </button>
               <button
                 type="button"
                 data-testid="public-analytics-portal-btn"
                 onClick={onNavigateHome}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0B2545] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#163663] active:scale-[0.98]"
+                className="field-portal-button"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Portal Login
+                <ArrowLeft />
+                <span>Portal</span>
               </button>
             </div>
           </div>
         </header>
       )}
 
-      {screenshotMode && (
+      {!cleanView && (
+        <div className="field-mobile-nav">
+          <nav aria-label="Analytics sections">
+            {navGroups.flatMap((group) => group.items).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => jumpTo(item.id)}
+                  className={navButtonClass(item.id)}
+                >
+                  <Icon />
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      )}
+
+      {cleanView && (
         <button
           type="button"
           data-testid="exit-screenshot-mode-btn"
-          onClick={() => setScreenshotMode(false)}
-          className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1.5 rounded-md border border-[#EAEAEA] bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-sm transition hover:bg-slate-100"
+          className="field-return-control"
+          onClick={() => setCleanView(false)}
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          Show Controls
+          <Compass className="h-4 w-4" />
+          Show controls
         </button>
       )}
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-7 sm:px-8 sm:py-9">
-        {/* Direct Analytics Header Strip (Zero Quotations) */}
-        <section className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#EAEAEA] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600">
-              <Lock className="h-3 w-3 text-[#15803D]" />
-              Zero-PII Public Analytics ·{' '}
-              <span className="font-mono text-[#111827]">{selectedMonth}</span>
-            </div>
-            <h1 className="text-2xl font-semibold tracking-[-0.025em] text-[#111827] sm:text-3xl">
-              Telangana Operations &amp; App Usage Analytics
-            </h1>
-          </div>
+      <div className="field-layout">
+        {!cleanView && (
+          <aside className="field-sidebar">
+            <nav aria-label="Field Signal navigation" className="field-sidebar-inner">
+              <div className="field-sidebar-heading">
+                <span className="field-live-marker" />
+                <span>LIVE REPORT</span>
+                <span className="field-sidebar-period">{selectedMonth}</span>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
-            <span className="rounded-md border border-[#EAEAEA] bg-white px-2.5 py-1">
-              Cutoff{' '}
-              <strong className="font-mono text-[#0F172A]">
-                {formatHHMMTo12Hour(summary?.checkin_cutoff_ist ?? '09:30')} IST
-              </strong>
-            </span>
-            <span className="rounded-md border border-[#EAEAEA] bg-white px-2.5 py-1">
-              Out{' '}
-              <strong className="font-mono text-[#0F172A]">
-                {formatHHMMTo12Hour(
-                  summary?.full_day_checkout_after_ist ?? '15:30'
-                )}{' '}
-                IST
-              </strong>
-            </span>
-          </div>
-        </section>
-
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900"
-          >
-            {error}
-          </div>
-        )}
-
-        {summary && !summary.available && summary.error && (
-          <div
-            role="status"
-            data-testid="public-analytics-migration-notice"
-            className="rounded-xl border border-amber-200 bg-[#FEFCE8] px-4 py-3 text-xs font-medium text-amber-950"
-          >
-            {summary.error}
-          </div>
-        )}
-
-        {loading && !summary ? (
-          <div data-testid="public-analytics-skeleton" className="space-y-6">
-            <div className="grid grid-cols-1 divide-y divide-[#EAEAEA] rounded-xl border border-[#EAEAEA] bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <div key={idx} className="space-y-3 p-6">
-                  <div className="h-3 w-24 animate-pulse rounded bg-slate-200" />
-                  <div className="h-7 w-20 animate-pulse rounded bg-slate-200" />
-                  <div className="h-3 w-32 animate-pulse rounded bg-slate-100" />
+              {navGroups.map((group) => (
+                <div className="field-nav-group" key={group.label}>
+                  <p>{group.label}</p>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => jumpTo(item.id)}
+                        className={navButtonClass(item.id)}
+                      >
+                        <Icon />
+                        <span>{item.label}</span>
+                        <ArrowRight className="field-nav-arrow" />
+                      </button>
+                    );
+                  })}
                 </div>
               ))}
+
+              <div className="field-sidebar-note">
+                <span>DATA PROMISE</span>
+                <p>Statewide aggregates. Personal attendance details stay private.</p>
+              </div>
+            </nav>
+          </aside>
+        )}
+
+        <main className="field-main">
+          {error && (
+            <div role="alert" className="field-alert field-alert-error">
+              {error}
             </div>
-            <div className="h-72 animate-pulse rounded-xl border border-[#EAEAEA] bg-white" />
-          </div>
-        ) : (
-          <>
-            {/* Band 1: 4 Unified Hero Metrics */}
-            <section
-              aria-label="Key performance metrics"
-              className="grid grid-cols-1 divide-y divide-[#EAEAEA] rounded-xl border border-[#EAEAEA] bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4"
+          )}
+          {summary && !summary.available && summary.error && (
+            <div
+              role="status"
+              data-testid="public-analytics-migration-notice"
+              className="field-alert field-alert-warn"
             >
-              <div className="p-5 sm:p-6">
-                <p className="text-xs font-medium text-slate-500">
-                  Active field footprint
+              {summary.error}
+            </div>
+          )}
+
+          <section id="overview" className="field-intro">
+            <div className="field-intro-topline">
+              <span className="field-kicker">
+                <span className="field-live-marker" />
+                TELANGANA · FIELD OBSERVATORY
+              </span>
+              <span className="sr-only">Telangana Operations &amp; App Usage Analytics</span>
+              <span className="field-report-code">
+                REPORT 01 <span>/</span> {selectedMonth}
+              </span>
+            </div>
+
+            <div className="field-intro-content">
+              <div className="field-intro-copy">
+                <h1>
+                  Every field day,
+                  <br />
+                  <em>in clear focus.</em>
+                </h1>
+                <p>
+                  Attendance, territory, and verification signals from across the
+                  Telangana field network.
                 </p>
-                <p
-                  data-testid="public-kpi-campuses"
-                  className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums text-[#111827]"
-                >
-                  {kpis?.active_schools ?? 0}
-                </p>
-                <p className="mt-1.5 text-xs tabular-nums text-slate-500">
-                  Campuses across {kpis?.districts_covered ?? 0} district(s) ·{' '}
-                  {kpis?.approved_staff ?? 0} staff
-                </p>
-              </div>
-
-              <div className="p-5 sm:border-t sm:p-6 lg:border-t-0">
-                <p className="text-xs font-medium text-slate-500">
-                  Shift completion rate
-                </p>
-                <p
-                  data-testid="public-kpi-shift-completion"
-                  className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums text-[#111827]"
-                >
-                  {kpis && kpis.total_checkins > 0
-                    ? `${kpis.shift_completion_rate_pct}%`
-                    : '-'}
-                </p>
-                <p className="mt-1.5 text-xs tabular-nums text-slate-500">
-                  {kpis?.completed_shifts ?? 0} completed /{' '}
-                  {kpis?.total_checkins ?? 0} check-ins
-                </p>
-              </div>
-
-              <div className="p-5 sm:border-t sm:p-6 lg:border-t-0">
-                <p className="text-xs font-medium text-slate-500">
-                  Geofence &amp; punctuality
-                </p>
-                <p
-                  data-testid="public-kpi-geofence"
-                  className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums text-[#15803D]"
-                >
-                  {kpis &&
-                  kpis.inside_geofence_punches + kpis.outside_exception_punches >
-                    0
-                    ? `${kpis.geofence_compliance_pct}%`
-                    : '-'}
-                </p>
-                <p className="mt-1.5 text-xs tabular-nums text-slate-500">
-                  Inside perimeter ·{' '}
-                  {kpis && kpis.total_checkins > 0
-                    ? `${kpis.on_time_rate_pct}% on-time`
-                    : 'no punches'}
-                </p>
-              </div>
-
-              <div className="p-5 sm:border-t sm:p-6 lg:border-t-0">
-                <p className="text-xs font-medium text-slate-500">
-                  App usage sessions ({selectedMonth})
-                </p>
-                <p
-                  data-testid="public-kpi-app-usage"
-                  className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums text-[#0B2545]"
-                >
-                  {totalAppSessions}
-                </p>
-                <p className="mt-1.5 text-xs tabular-nums text-slate-500">
-                  {kpis?.app_opens_month ?? 0} opens ·{' '}
-                  {kpis?.app_resumes_month ?? 0} resumes ·{' '}
-                  {kpis?.offline_sealed_punches ?? 0} offline
-                </p>
-              </div>
-            </section>
-
-            {/* Band 2: Interactive Regional District Footprint (Telangana Map + Table) */}
-            <TelanganaFootprintMapCard
-              districtRows={districtRows}
-              selectedMonth={selectedMonth}
-            />
-
-            {/* Band 3: Daily Attendance Pulse + App Usage & Verification Metrics */}
-            <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* Left 7: Daily Verified Attendance Pulse */}
-              <div className="flex flex-col justify-between rounded-xl border border-[#EAEAEA] bg-white p-6 lg:col-span-7">
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-sm font-semibold text-[#111827]">
-                        Daily Verified Attendance Pulse
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        Check-ins vs completed check-outs across{' '}
-                        {kpis?.working_days_elapsed ?? 0} working day(s)
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-4 text-[11px] text-slate-600">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="h-2 w-2 rounded-sm bg-[#0B2545]" />
-                        Completed Shift
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="h-2 w-2 rounded-sm bg-[#D97706]" />
-                        Pending Out
-                      </span>
-                    </div>
-                  </div>
-
-                  {activeDayDetail && (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EAEAEA] bg-[#FBFBFA] px-3 py-1.5 text-[11px] text-slate-600 tabular-nums">
-                      <span className="font-mono font-semibold text-[#0F172A]">
-                        {activeDayDetail.date}
-                      </span>
-                      <span>
-                        {activeDayDetail.checkins} check-ins ·{' '}
-                        {activeDayDetail.completed_shifts} completed ·{' '}
-                        {activeDayDetail.on_time} on-time ·{' '}
-                        {activeDayDetail.pending_checkout} pending out
-                      </span>
-                    </div>
-                  )}
-
-                  {dailyPulse.length === 0 ? (
-                    <div className="mt-8 flex h-40 items-center justify-center rounded-lg border border-dashed border-[#EAEAEA] bg-[#FAFAFA] text-xs text-slate-500">
-                      No daily attendance activity recorded in {selectedMonth}{' '}
-                      yet.
-                    </div>
-                  ) : (
-                    <div className="mt-6 flex items-end gap-2.5 overflow-x-auto pb-2">
-                      {dailyPulse.map((day, idx) => {
-                        const completedH = Math.max(
-                          day.completed_shifts > 0 ? 10 : 0,
-                          Math.round(
-                            (day.completed_shifts / maxDailyCheckins) * 116
-                          )
-                        );
-                        const pendingH = Math.max(
-                          day.pending_checkout > 0 ? 8 : 0,
-                          Math.round(
-                            (day.pending_checkout / maxDailyCheckins) * 116
-                          )
-                        );
-                        const isHovered = activeDayDetail?.date === day.date;
-                        return (
-                          <button
-                            key={day.date}
-                            type="button"
-                            onMouseEnter={() => setHoveredDayIndex(idx)}
-                            onClick={() => setHoveredDayIndex(idx)}
-                            className={`flex min-w-[40px] flex-1 flex-col items-center gap-1.5 rounded-md p-1 transition ${
-                              isHovered ? 'bg-[#F3F4F6]' : 'hover:bg-[#FAFAFA]'
-                            }`}
-                          >
-                            <span className="font-mono text-[10px] font-medium tabular-nums text-slate-500">
-                              {day.checkins}
-                            </span>
-                            <div className="flex h-32 items-end gap-1">
-                              <div
-                                className="w-3 rounded-t bg-[#0B2545]"
-                                style={{ height: `${completedH}px` }}
-                                title={`${day.date}: ${day.completed_shifts} completed shifts`}
-                              />
-                              <div
-                                className="w-3 rounded-t bg-[#D97706]"
-                                style={{ height: `${pendingH}px` }}
-                                title={`${day.date}: ${day.pending_checkout} pending checkout`}
-                              />
-                            </div>
-                            <span className="font-mono text-[10px] tabular-nums text-slate-500">
-                              {day.date.slice(5)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-6 grid grid-cols-3 divide-x divide-[#EAEAEA] rounded-lg border border-[#EAEAEA] bg-[#FAFAFA] py-2.5 text-center text-xs">
-                  <div>
-                    <span className="block text-[11px] text-slate-500">
-                      Full Day
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums text-[#111827]">
-                      {kpis?.full_day_shifts ?? 0}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] text-slate-500">
-                      Half Day
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums text-[#111827]">
-                      {kpis?.half_day_shifts ?? 0}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] text-slate-500">
-                      Admin DOC Closed
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums text-[#0B2545]">
-                      {kpis?.approved_doc_count ?? 0}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Right 5: App Usage & Verification Telemetry */}
-              <div className="flex flex-col justify-between rounded-xl border border-[#EAEAEA] bg-white p-6 lg:col-span-5">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="text-sm font-semibold text-[#111827]">
-                        App Usage &amp; Verification Metrics
-                      </h2>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        Live session usage, camera completion &amp; GPS precision
-                      </p>
-                    </div>
-                    <CheckCircle2
-                      className="h-4 w-4 text-[#15803D]"
-                      strokeWidth={1.75}
-                    />
-                  </div>
-
-                  {/* 4 App Usage Counters */}
-                  <div
-                    data-testid="app-usage-metrics-grid"
-                    className="mt-4 grid grid-cols-2 gap-2.5 text-xs"
-                  >
-                    <div className="rounded-lg border border-[#EAEAEA] bg-[#FBFBFA] p-2.5">
-                      <span className="block text-[11px] text-slate-500">
-                        App Opens
-                      </span>
-                      <span className="mt-0.5 block font-mono text-base font-semibold tabular-nums text-[#0B2545]">
-                        {kpis?.app_opens_month ?? 0}
-                      </span>
-                    </div>
-                    <div className="rounded-lg border border-[#EAEAEA] bg-[#FBFBFA] p-2.5">
-                      <span className="block text-[11px] text-slate-500">
-                        App Resumes
-                      </span>
-                      <span className="mt-0.5 block font-mono text-base font-semibold tabular-nums text-[#0B2545]">
-                        {kpis?.app_resumes_month ?? 0}
-                      </span>
-                    </div>
-                    <div className="rounded-lg border border-[#EAEAEA] bg-[#FBFBFA] p-2.5">
-                      <span className="block text-[11px] text-slate-500">
-                        Closes / Background
-                      </span>
-                      <span className="mt-0.5 block font-mono text-base font-semibold tabular-nums text-[#111827]">
-                        {kpis?.app_closes_bg_month ?? 0}
-                      </span>
-                    </div>
-                    <div className="rounded-lg border border-[#EAEAEA] bg-[#FBFBFA] p-2.5">
-                      <span className="block text-[11px] text-slate-500">
-                        Camera Opens
-                      </span>
-                      <span className="mt-0.5 block font-mono text-base font-semibold tabular-nums text-[#15803D]">
-                        {kpis?.camera_opens_month ?? 0}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 space-y-4 text-xs">
-                    <div>
-                      <div className="mb-1 flex items-center justify-between">
-                        <span className="font-medium text-slate-700">
-                          Geofence inside-perimeter rate
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums text-[#111827]">
-                          {kpis?.geofence_compliance_pct ?? 0}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
-                        <div
-                          className="h-full bg-[#15803D]"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              kpis?.geofence_compliance_pct ?? 0
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="mb-1 flex items-center justify-between">
-                        <span className="font-medium text-slate-700">
-                          Camera live capture completion
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums text-[#111827]">
-                          {kpis?.camera_completion_rate_pct ?? 0}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
-                        <div
-                          className="h-full bg-[#0B2545]"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              kpis?.camera_completion_rate_pct ?? 0
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                      <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-                        {kpis?.camera_cancels_month ?? 0} cancels ·{' '}
-                        {kpis?.ai_liveness_verified ?? 0} AI verified
-                      </p>
-                    </div>
-
-                    <div>
-                      <div className="mb-1 flex items-center justify-between">
-                        <span className="font-medium text-slate-700">
-                          Session exit capture rate
-                        </span>
-                        <span className="font-mono font-semibold tabular-nums text-[#111827]">
-                          {kpis?.exit_capture_rate_pct ?? 0}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
-                        <div
-                          className="h-full bg-[#475569]"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              kpis?.exit_capture_rate_pct ?? 0
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#EAEAEA] bg-[#FAFAFA] p-2.5 text-[11px] tabular-nums">
-                      <div>
-                        <span className="block text-slate-500">GPS p50</span>
-                        <span className="font-mono font-semibold text-[#111827]">
-                          {kpis?.median_gps_accuracy_m !== null &&
-                          kpis?.median_gps_accuracy_m !== undefined
-                            ? `+/-${kpis.median_gps_accuracy_m}m`
-                            : '-'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="block text-slate-500">Push App</span>
-                        <span className="font-mono font-semibold text-[#111827]">
-                          {kpis?.push_enabled_devices ?? 0} active
-                        </span>
-                      </div>
-                      <div>
-                        <span className="flex items-center gap-1 text-slate-500">
-                          <Database className="h-3 w-3" />
-                          Hot/Sum
-                        </span>
-                        <span className="font-mono font-semibold text-[#111827]">
-                          {kpis?.telemetry_hot_events ?? 0}/
-                          {(kpis?.daily_summary_rows ?? 0) +
-                            (kpis?.monthly_summary_rows ?? 0)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {hourlyCadence.length > 0 && (
-                  <div className="mt-5 rounded-lg border border-[#EAEAEA] bg-[#FAFAFA] px-4 py-3">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                        <Activity className="h-3 w-3 text-[#0B2545]" />
-                        IST Punch Window (7 AM - 7 PM)
-                      </span>
-                      <span>In (Navy) · Out (Amber)</span>
-                    </div>
-                    <div className="mt-2.5 flex items-end gap-1.5">
-                      {hourlyCadence.map((slot) => {
-                        const inH =
-                          slot.checkins > 0
-                            ? Math.max(
-                                4,
-                                Math.round((slot.checkins / maxHourlyVal) * 32)
-                              )
-                            : 2;
-                        const outH =
-                          slot.checkouts > 0
-                            ? Math.max(
-                                4,
-                                Math.round((slot.checkouts / maxHourlyVal) * 32)
-                              )
-                            : 2;
-                        return (
-                          <div
-                            key={slot.hour_ist}
-                            className="flex flex-1 flex-col items-center gap-1"
-                            title={`${formatHourRange12(slot.hour_ist)}: ${slot.checkins} in / ${slot.checkouts} out`}
-                          >
-                            <div className="flex h-8 items-end gap-0.5">
-                              <div
-                                className="w-1.5 rounded-t bg-[#0B2545]"
-                                style={{ height: `${inH}px` }}
-                              />
-                              <div
-                                className="w-1.5 rounded-t bg-[#D97706]"
-                                style={{ height: `${outH}px` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                {summary?.generated_at_ist && (
+                  <div className="field-updated">
+                    <span className="field-updated-dot" />
+                    Snapshot refreshed {summary.generated_at_ist} IST
                   </div>
                 )}
               </div>
-            </section>
-          </>
-        )}
 
-        {!screenshotMode && (
-          <footer className="flex flex-col justify-between gap-3 border-t border-[#EAEAEA] pt-6 text-xs text-slate-500 sm:flex-row sm:items-center">
-            <p>
-              Aggregated statewide metrics only. Staff names, emails, HSG IDs,
-              exact GPS coordinates, and selfies are excluded.
-            </p>
-            <nav
-              aria-label="Analytics footer links"
-              className="flex shrink-0 items-center gap-4 font-medium text-[#111827]"
-            >
-              <a
-                href="/privacy"
-                onClick={(e) => {
-                  if (onOpenLegal) {
-                    e.preventDefault();
-                    onOpenLegal('privacy');
+              <div className="field-intro-actions">
+                <details className="field-rules">
+                  <summary>
+                    <Clock3 />
+                    <span>
+                      IST attendance window
+                      <small>
+                        {formatHHMMTo12Hour(summary?.checkin_cutoff_ist ?? '09:30')}
+                        {' '}check-in ·{' '}
+                        {formatHHMMTo12Hour(summary?.full_day_checkout_after_ist ?? '15:30')}
+                        {' '}full day
+                      </small>
+                    </span>
+                    <ChevronDown />
+                  </summary>
+                  <div className="field-rules-popover">
+                    <span>Working days</span>
+                    <strong>{summary?.working_days_mode === 'mon_fri' ? 'Monday–Friday' : 'Monday–Saturday'}</strong>
+                    <span>Telemetry retention</span>
+                    <strong>{summary?.telemetry_retention_days ?? 30} days</strong>
+                  </div>
+                </details>
+                <button
+                  type="button"
+                  onClick={() => jumpTo('attendance')}
+                  className="field-cta analytics-cta"
+                >
+                  <span className="field-cta-label">
+                    <span className="field-cta-default">Explore attendance</span>
+                    <span className="field-cta-win">See what your team achieved</span>
+                  </span>
+                  <Send className="field-cta-plane" />
+                </button>
+              </div>
+            </div>
+
+            <div className="field-intro-foot">
+              <span><i /> 5 live data streams</span>
+              <span>attendance · schools · telemetry · devices · security</span>
+            </div>
+          </section>
+
+          {loading && !summary ? (
+            <section data-testid="public-analytics-skeleton" className="field-skeleton">
+              <div />
+              <div />
+              <div />
+            </section>
+          ) : (
+            <>
+              <section className="field-signal-grid" aria-label="Statewide field signal">
+                <article className="field-panel field-completion-panel">
+                  <div className="field-panel-topline">
+                    <span><b>01</b> ATTENDANCE SIGNAL</span>
+                    <span className="field-live-label">LIVE / {selectedMonth}</span>
+                  </div>
+                  <div className="field-completion-body">
+                    <div className="field-completion-copy">
+                      <p className="field-overline">MONTHLY SHIFT COMPLETION</p>
+                      <div className="field-rate-row">
+                        <strong data-testid="public-kpi-shift-completion">
+                          {checkinCount > 0 ? completionRate.toFixed(1).replace(/\.0$/, '') : '—'}<small>%</small>
+                        </strong>
+                      </div>
+                      <p className="field-completion-caption">
+                        {formatNumber(completedCount)} of {formatNumber(checkinCount)} check-ins are closed.
+                      </p>
+                      <div className="field-completion-rail" aria-label="Completed and pending checkout totals">
+                        <span
+                          className="field-rail-complete"
+                          style={{ width: (checkinCount > 0 ? completedCount / checkinCount : 0) * 100 + '%' }}
+                        />
+                        <span
+                          className="field-rail-pending"
+                          style={{ width: (checkinCount > 0 ? pendingCount / checkinCount : 0) * 100 + '%' }}
+                        />
+                      </div>
+                      <div className="field-completion-legend">
+                        <span><i className="is-complete" /> {formatNumber(completedCount)} completed</span>
+                        <span><i className="is-pending" /> {formatNumber(pendingCount)} pending checkout</span>
+                      </div>
+                    </div>
+
+                    <div
+                      className="field-progress-ring"
+                      role="img"
+                      aria-label={checkinCount > 0
+                        ? completionRate.toFixed(1) + ' percent of shifts completed'
+                        : 'No check-ins recorded for this month'}
+                    >
+                      <svg viewBox="0 0 100 100" aria-hidden="true">
+                        <circle className="field-ring-track" cx="50" cy="50" r="44" />
+                        <circle
+                          className="field-ring-value"
+                          cx="50"
+                          cy="50"
+                          r="44"
+                          style={{
+                            strokeDashoffset: 276.46 * (1 - Math.max(0, Math.min(completionRate, 100)) / 100),
+                          }}
+                        />
+                      </svg>
+                      <div>
+                        <span>{formatNumber(checkinCount)}</span>
+                        <small>CHECK-INS</small>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="field-signal-foot">
+                    <span><Zap /> {kpis?.working_days_elapsed ?? 0} working days elapsed</span>
+                    <span>
+                      {pendingCount > 0 ? pendingCount + ' checkout' + (pendingCount === 1 ? '' : 's') + ' still open' : 'All checkouts closed'}
+                    </span>
+                  </div>
+                </article>
+
+                <article className="field-panel field-footprint-panel">
+                  <div className="field-panel-topline">
+                    <span><b>02</b> FIELD FOOTPRINT</span>
+                    <span className="field-outline-mark">HSG / TS</span>
+                  </div>
+                  <div className="field-footprint-lead">
+                    <strong data-testid="public-kpi-campuses">
+                      {formatNumber(kpis?.active_schools)}
+                    </strong>
+                    <span>active campuses<br />in the field network</span>
+                  </div>
+                  <div className="field-footprint-rule" />
+                  <div className="field-footprint-stats">
+                    <div>
+                      <Users />
+                      <strong>{formatNumber(kpis?.approved_staff)}</strong>
+                      <span>approved staff</span>
+                    </div>
+                    <div>
+                      <Map />
+                      <strong>{formatNumber(kpis?.districts_covered)}</strong>
+                      <span>districts covered</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="field-text-link"
+                    onClick={() => jumpTo('districts')}
+                  >
+                    Explore the district atlas <ArrowRight />
+                  </button>
+                </article>
+              </section>
+
+              <section id="attendance" className="field-panel field-section scroll-mt-24">
+                <div className="field-section-heading">
+                  <div>
+                    <p className="field-overline">03 / RECENT 14 ACTIVE DATES</p>
+                    <h2>Attendance has a rhythm.</h2>
+                    <p>
+                      Completed shifts and checkouts still waiting to close.
+                      Select a day to inspect its statewide totals.
+                    </p>
+                  </div>
+                  <div className="field-chart-legend">
+                    <span><i className="is-complete" /> Closed</span>
+                    <span><i className="is-pending" /> Pending out</span>
+                  </div>
+                </div>
+
+                {activeDay && (
+                  <div className="field-selected-day">
+                    <span className="field-selected-date">{activeDay.date}</span>
+                    <span>{activeDay.checkins} check-ins</span>
+                    <span>{activeDay.completed_shifts} completed</span>
+                    <span>{activeDay.on_time} on time</span>
+                    <span>{activeDay.pending_checkout} pending checkout</span>
+                  </div>
+                )}
+
+                {dailyPulse.length === 0 ? (
+                  <div className="field-empty-state">
+                    No attendance activity has been recorded for {selectedMonth}.
+                  </div>
+                ) : (
+                  <div className="field-daily-chart" aria-label="Daily attendance totals">
+                    {dailyPulse.map((day, index) => {
+                      const completedHeight = day.completed_shifts > 0
+                        ? Math.max(8, Math.round((day.completed_shifts / maxDailyCheckins) * 114))
+                        : 2;
+                      const pendingHeight = day.pending_checkout > 0
+                        ? Math.max(7, Math.round((day.pending_checkout / maxDailyCheckins) * 114))
+                        : 2;
+                      const selected = activeDay?.date === day.date;
+                      const label =
+                        day.date + ': ' + day.checkins + ' check-ins, ' +
+                        day.completed_shifts + ' completed, ' +
+                        day.pending_checkout + ' pending checkout';
+                      return (
+                        <button
+                          key={day.date}
+                          type="button"
+                          aria-label={label}
+                          aria-pressed={selected}
+                          onFocus={() => setActiveDayIndex(index)}
+                          onMouseEnter={() => setActiveDayIndex(index)}
+                          onClick={() => setActiveDayIndex(index)}
+                          className={'field-day-column ' + (selected ? 'is-selected' : '')}
+                        >
+                          <span className="field-day-count">{day.checkins}</span>
+                          <span className="field-day-bars">
+                            <i className="field-day-complete" style={{ height: completedHeight + 'px' }} />
+                            <i className="field-day-pending" style={{ height: pendingHeight + 'px' }} />
+                          </span>
+                          <span className="field-day-label">{day.date.slice(5)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <details className="field-breakdown">
+                  <summary>
+                    <span>Shift outcomes</span>
+                    <span className="field-breakdown-preview">
+                      {formatNumber(kpis?.full_day_shifts)} full day ·{' '}
+                      {formatNumber(kpis?.half_day_shifts)} half day
+                      <ChevronDown />
+                    </span>
+                  </summary>
+                  <div className="field-breakdown-values">
+                    <div><span>Full day</span><strong>{formatNumber(kpis?.full_day_shifts)}</strong></div>
+                    <div><span>Half day</span><strong>{formatNumber(kpis?.half_day_shifts)}</strong></div>
+                    <div><span>DOC closures approved</span><strong>{formatNumber(kpis?.approved_doc_count)}</strong></div>
+                  </div>
+                </details>
+              </section>
+
+              <section id="districts" className="field-district-section scroll-mt-24">
+                <div className="field-section-title">
+                  <p className="field-overline">04 / TERRITORY</p>
+                  <div>
+                    <h2>The district atlas.</h2>
+                    <span>33 Telangana districts · live campus and punch activity</span>
+                  </div>
+                </div>
+                <TelanganaFootprintMapCard
+                  districtRows={districtRows}
+                  selectedMonth={selectedMonth}
+                />
+              </section>
+
+              <section id="verification" className="field-verification-section scroll-mt-24">
+                <div className="field-section-title">
+                  <p className="field-overline">05 / TRUST SIGNALS</p>
+                  <div>
+                    <h2>Verification, at a glance.</h2>
+                    <span>Signals that protect the integrity of a field punch.</span>
+                  </div>
+                </div>
+
+                <div className="field-verification-grid">
+                  <article className="field-panel field-quality-panel">
+                    <div className="field-mini-title">
+                      <span className="field-mini-icon"><ShieldCheck /></span>
+                      <div>
+                        <h3>Location confidence</h3>
+                        <p>Geofence and punctuality quality</p>
+                      </div>
+                    </div>
+                    <div className="field-quality-stat">
+                      <strong data-testid="public-kpi-geofence">
+                        {checkinCount > 0 ? (kpis?.geofence_compliance_pct ?? 0) + '%' : '—'}
+                      </strong>
+                      <span>inside perimeter</span>
+                    </div>
+                    <div className="field-quality-track">
+                      <i style={{ width: safePercent(kpis?.geofence_compliance_pct) + '%' }} />
+                    </div>
+                    <div className="field-quality-row">
+                      <span>On-time check-ins</span>
+                      <strong>{checkinCount > 0 ? (kpis?.on_time_rate_pct ?? 0) + '%' : '—'}</strong>
+                    </div>
+                    <div className="field-quality-row">
+                      <span>Median GPS accuracy</span>
+                      <strong>
+                        {kpis?.median_gps_accuracy_m == null
+                          ? 'No reading'
+                          : '±' + formatNumber(kpis.median_gps_accuracy_m) + ' m'}
+                      </strong>
+                    </div>
+                    <div className="field-quality-row">
+                      <span>Offline sealed punches</span>
+                      <strong>{formatNumber(kpis?.offline_sealed_punches)}</strong>
+                    </div>
+                    <div className="field-quality-note">
+                      <Fingerprint />
+                      {formatNumber(kpis?.ai_liveness_verified)} AI liveness checks passed
+                    </div>
+                  </article>
+
+                  <article className="field-panel field-device-panel">
+                    <div className="field-mini-title">
+                      <span className="field-mini-icon field-mini-icon-amber"><Smartphone /></span>
+                      <div>
+                        <h3>App heartbeat</h3>
+                        <p>Monthly usage and verification activity</p>
+                      </div>
+                    </div>
+                    <div className="field-device-totals" data-testid="app-usage-metrics-grid">
+                      <div>
+                        <span>Sessions</span>
+                        <strong data-testid="public-kpi-app-usage">{formatNumber(totalAppSessions)}</strong>
+                        <small>{formatNumber(kpis?.app_opens_month)} opens · {formatNumber(kpis?.app_resumes_month)} resumes</small>
+                      </div>
+                      <div>
+                        <span>Camera opened</span>
+                        <strong>{formatNumber(kpis?.camera_opens_month)}</strong>
+                        <small>{formatNumber(kpis?.camera_cancels_month)} cancelled</small>
+                      </div>
+                    </div>
+
+                    <div className="field-quality-block">
+                      <div className="field-quality-row">
+                        <span><Camera /> Capture completion</span>
+                        <strong>{kpis?.camera_opens_month ? (kpis.camera_completion_rate_pct ?? 0) + '%' : '—'}</strong>
+                      </div>
+                      <div className="field-quality-track field-quality-track-amber">
+                        <i style={{ width: safePercent(kpis?.camera_completion_rate_pct) + '%' }} />
+                      </div>
+                      <div className="field-quality-row">
+                        <span>Session exit capture</span>
+                        <strong>{kpis?.app_opens_month || kpis?.app_resumes_month ? (kpis?.exit_capture_rate_pct ?? 0) + '%' : '—'}</strong>
+                      </div>
+                      <div className="field-quality-track field-quality-track-blue">
+                        <i style={{ width: safePercent(kpis?.exit_capture_rate_pct) + '%' }} />
+                      </div>
+                    </div>
+                  </article>
+                </div>
+              </section>
+
+              {hourlyCadence.length > 0 && (
+                <section className="field-panel field-hourly-section">
+                  <div className="field-section-heading field-hourly-heading">
+                    <div>
+                      <p className="field-overline">06 / PUNCH WINDOW · IST</p>
+                      <h2>When the field wakes up.</h2>
+                      <p>Check-ins and check-outs, hour by hour from 07:00 to 19:00.</p>
+                    </div>
+                    <div className="field-chart-legend">
+                      <span><i className="is-checkin" /> In</span>
+                      <span><i className="is-checkout" /> Out</span>
+                    </div>
+                  </div>
+                  <div className="field-hourly-chart" aria-label="Hourly check-in and check-out cadence">
+                    {hourlyCadence.map((slot) => {
+                      const checkinHeight = slot.checkins
+                        ? Math.max(5, Math.round((slot.checkins / maxHourlyActivity) * 70))
+                        : 2;
+                      const checkoutHeight = slot.checkouts
+                        ? Math.max(5, Math.round((slot.checkouts / maxHourlyActivity) * 70))
+                        : 2;
+                      const label =
+                        formatHour(slot.hour_ist) + ': ' + slot.checkins +
+                        ' check-ins, ' + slot.checkouts + ' check-outs';
+                      return (
+                        <div
+                          key={slot.hour_ist}
+                          className="field-hour-column"
+                          role="img"
+                          aria-label={label}
+                          title={label}
+                        >
+                          <span className="field-hour-bars">
+                            <i className="field-hour-in" style={{ height: checkinHeight + 'px' }} />
+                            <i className="field-hour-out" style={{ height: checkoutHeight + 'px' }} />
+                          </span>
+                          <span>{formatHour(slot.hour_ist)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              <details id="systems" className="field-panel field-systems-panel scroll-mt-24">
+                <summary>
+                  <span className="field-systems-summary">
+                    <span className="field-mini-icon field-mini-icon-red">
+                      {(kpis?.open_security_alerts ?? 0) > 0 ? <ShieldAlert /> : <BadgeCheck />}
+                    </span>
+                    <span>
+                      <strong>System &amp; security signals</strong>
+                      <small>
+                        {(kpis?.open_security_alerts ?? 0) > 0
+                          ? (kpis?.open_security_alerts ?? 0) + ' open alerts need review'
+                          : 'No open security alerts in ' + selectedMonth}
+                      </small>
+                    </span>
+                  </span>
+                  <ChevronDown className="field-accordion-chevron" />
+                </summary>
+                <div className="field-systems-content">
+                  <div className="field-system-stat">
+                    <span>Open alerts · this month</span>
+                    <strong className={(kpis?.open_security_alerts ?? 0) > 0 ? 'text-amber-300' : 'text-emerald-300'}>
+                      {formatNumber(kpis?.open_security_alerts)}
+                    </strong>
+                  </div>
+                  <div className="field-system-stat">
+                    <span>Resolved alerts · this month</span>
+                    <strong>{formatNumber(kpis?.resolved_security_alerts)}</strong>
+                  </div>
+                  <div className="field-system-stat">
+                    <span>Push-enabled devices</span>
+                    <strong>{formatNumber(kpis?.push_enabled_devices)}</strong>
+                  </div>
+                  <div className="field-system-stat">
+                    <span>Live telemetry events</span>
+                    <strong>{formatNumber(kpis?.telemetry_hot_events)}</strong>
+                  </div>
+                  <div className="field-system-stat">
+                    <span>Daily + monthly rollups</span>
+                    <strong>
+                      {formatNumber((kpis?.daily_summary_rows ?? 0) + (kpis?.monthly_summary_rows ?? 0))}
+                    </strong>
+                  </div>
+                  <div className="field-system-stat">
+                    <span>Telemetry retention</span>
+                    <strong>{formatNumber(summary?.telemetry_retention_days)} days</strong>
+                  </div>
+                </div>
+              </details>
+            </>
+          )}
+
+          {!cleanView && (
+            <footer className="field-footer">
+              <p>
+                Live aggregate report · Personal names, email addresses, HSG IDs,
+                selfies, and precise coordinates are excluded.
+              </p>
+              <nav aria-label="Analytics footer links">
+                <a
+                  href="/privacy"
+                  onClick={(event) => {
+                    if (onOpenLegal) {
+                      event.preventDefault();
+                      onOpenLegal('privacy');
+                    }
+                  }}
+                >
+                  Privacy
+                </a>
+                <a
+                  href="/terms"
+                  onClick={(event) => {
+                    if (onOpenLegal) {
+                      event.preventDefault();
+                      onOpenLegal('terms');
+                    }
+                  }}
+                >
+                  Terms
+                </a>
+                <a
+                  href="/"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onNavigateHome();
+                  }}
+                >
+                  Portal
+                </a>
+              </nav>
+            </footer>
+          )}
+        </main>
+      </div>
+
+      {commandOpen && (
+        <div
+          className="field-command-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setCommandOpen(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="field-command-heading"
+            className="field-command-dialog"
+          >
+            <div className="field-command-search-row">
+              <Search />
+              <label id="field-command-heading" className="sr-only">
+                Find a report section or action
+              </label>
+              <input
+                ref={commandInputRef}
+                value={commandQuery}
+                onChange={(event) => {
+                  setCommandQuery(event.target.value);
+                  setCommandIndex(0);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown' && filteredActions.length) {
+                    event.preventDefault();
+                    setCommandIndex((index) => (index + 1) % filteredActions.length);
+                  } else if (event.key === 'ArrowUp' && filteredActions.length) {
+                    event.preventDefault();
+                    setCommandIndex((index) => (index - 1 + filteredActions.length) % filteredActions.length);
+                  } else if (event.key === 'Enter' && filteredActions[commandIndex]) {
+                    event.preventDefault();
+                    filteredActions[commandIndex].run();
                   }
                 }}
-                className="hover:underline"
+                placeholder="Search the field report…"
+                aria-label="Search report actions"
+              />
+              <kbd className="field-dialog-shortcut"><Command /> K</kbd>
+              <button
+                type="button"
+                aria-label="Close quick actions"
+                onClick={() => setCommandOpen(false)}
+                className="field-dialog-close"
               >
-                Privacy Policy
-              </a>
-              <a
-                href="/terms"
-                onClick={(e) => {
-                  if (onOpenLegal) {
-                    e.preventDefault();
-                    onOpenLegal('terms');
-                  }
-                }}
-                className="hover:underline"
-              >
-                Terms
-              </a>
-              <a
-                href="/"
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigateHome();
-                }}
-                className="hover:underline"
-              >
-                Portal
-              </a>
-            </nav>
-          </footer>
-        )}
-      </main>
+                <X />
+              </button>
+            </div>
+
+            <div className="field-command-results" role="listbox" aria-label="Quick actions">
+              <p>QUICK ACTIONS</p>
+              {filteredActions.length ? filteredActions.map((action, index) => {
+                const Icon = action.icon;
+                return (
+                  <button
+                    key={action.label}
+                    type="button"
+                    role="option"
+                    aria-selected={commandIndex === index}
+                    onMouseEnter={() => setCommandIndex(index)}
+                    onClick={action.run}
+                    className={commandIndex === index ? 'is-highlighted' : ''}
+                  >
+                    <span className="field-action-icon"><Icon /></span>
+                    <span className="field-action-copy">
+                      <strong>{action.label}</strong>
+                      <small>{action.detail}</small>
+                    </span>
+                    <ArrowRight />
+                  </button>
+                );
+              }) : (
+                <div className="field-command-empty">
+                  No matching action. Try “attendance” or “district”.
+                </div>
+              )}
+            </div>
+            <div className="field-command-foot">
+              <span>Navigate the report without losing your place.</span>
+              <span><kbd>↑</kbd><kbd>↓</kbd> move <kbd>↵</kbd> open <kbd>Esc</kbd> close</span>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

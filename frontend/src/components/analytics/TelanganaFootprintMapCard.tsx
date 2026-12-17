@@ -414,10 +414,10 @@ export const TelanganaFootprintMapCard: React.FC<
   return (
     <section
       data-testid="telangana-district-map-card"
-      className="overflow-hidden rounded-xl border border-[#EAEAEA] bg-white"
+      className="field-map-card"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAEAEA] px-5 py-4 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D9DDCF] bg-white/35 px-5 py-4 sm:px-6">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#C6E7D1] bg-[#EDF7F0] text-[#15803D]">
             <MapPin className="h-4 w-4" strokeWidth={2} />
@@ -444,7 +444,7 @@ export const TelanganaFootprintMapCard: React.FC<
       </div>
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-1 divide-y divide-[#EAEAEA] border-b border-[#EAEAEA] bg-[#FBFBFA] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+      <div className="grid grid-cols-1 divide-y divide-[#D9DDCF] border-b border-[#D9DDCF] bg-[#E9ECDF] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
         <div className="px-5 py-3">
           <span className="block text-[11px] text-slate-500">
             Mapped District Campuses
@@ -501,7 +501,7 @@ export const TelanganaFootprintMapCard: React.FC<
           </div>
 
           {/* Right 5: Interactive District Inspector & Searchable 33-District Panel */}
-          <aside className="flex flex-col justify-between rounded-xl border border-[#E7EEE8] bg-[#FBFBFA] p-4 lg:col-span-5">
+          <aside className="flex flex-col justify-between rounded-xl border border-white/80 bg-white/45 p-4 backdrop-blur-lg lg:col-span-5">
             <div>
               <div className="flex items-center justify-between gap-2">
                 <div>
